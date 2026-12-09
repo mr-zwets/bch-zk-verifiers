@@ -1,0 +1,73 @@
+{
+ "vector": "m1-s7-0-Z128_cap5.json",
+ "opt": {
+  "ptree": true,
+  "hpart": "16:23",
+  "dagChunk": 75,
+  "per": true,
+  "pub": true,
+  "compact": "prof",
+  "lq": 50
+ },
+ "txBytes": 92467,
+ "inputs": 12,
+ "roles": {
+  "HEAD": {
+   "push": 14,
+   "proof": 6376,
+   "(caps)": 4096,
+   "statement": 64,
+   "tx": 43,
+   "inputs": 1
+  },
+  "CODE": {
+   "push": 11,
+   "code": 12092,
+   "published": 312,
+   "tx": 86,
+   "inputs": 2
+  },
+  "FIN": {
+   "push": 6,
+   "proof": 6144,
+   "published": 312,
+   "tx": 43,
+   "inputs": 1
+  },
+  "QRY": {
+   "push": 144,
+   "proof": 22464,
+   "hint": 192,
+   "(salts)": 4224,
+   "paths": 43776,
+   "tx": 344,
+   "inputs": 8
+  }
+ },
+ "total": {
+  "proof": 34984,
+  "paths": 43776,
+  "hint": 192,
+  "statement": 64,
+  "published": 624,
+  "code": 12092,
+  "pad": 0,
+  "push": 175,
+  "tx": 560
+ },
+ "code": {
+  "total": 12092,
+  "logic": 6842,
+  "constants": 4630,
+  "framing": 590,
+  "dispatch": 30,
+  "functions": 140
+ },
+ "txFixed": 44,
+ "notes": {
+  "caps": 4096,
+  "saltsInProof": 4224,
+  "queries": 24,
+  "pathDigestsPerQuery": 57
+ }
+}

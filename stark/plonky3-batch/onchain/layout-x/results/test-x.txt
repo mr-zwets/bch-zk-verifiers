@@ -1,0 +1,8 @@
+test-x [ptree,hpart=16:23,dagChunk=75,per,pub,compact=prof,lq=50] (plan 1tx, harness: CTX a witness item): 36 files, 2387 cases, 0 unexpected, 33 n/a, 0 refused by the statement layer/generator, 276 malformed (69 encoder-only), 2 files skipped
+35 not run on chain (short-circuit, counted as rejects: {"statement":33,"vk_variant":2}); 69 encoder-only relabels (reference rejects; script accepts the valid witness; inside the ok count)
+test-x [ptree,hpart=19:25,dagChunk=75,compact=prof,lq=50,lc=25] (plan 1tx, harness: CTX a witness item): 36 files, 2387 cases, 0 unexpected, 33 n/a, 0 refused by the statement layer/generator, 276 malformed (69 encoder-only), 2 files skipped
+35 not run on chain (short-circuit, counted as rejects: {"statement":33,"vk_variant":2}); 69 encoder-only relabels (reference rejects; script accepts the valid witness; inside the ok count)
+test-x [ptree,hpart=19:25,dagChunk=75,compact=prof,lq=50,lc=25] (plan 1tx, production: CTX from the final transaction): 26 files, 4233 cases, 0 unexpected, 26 n/a, 0 refused by the statement layer/generator, 200 malformed (55 encoder-only), 2 files skipped
+0 not run on chain (short-circuit, counted as rejects: {}); 55 encoder-only relabels (reference rejects; script accepts the valid witness; inside the ok count)
+test-x [ptree,hpart=16:23,dagChunk=75,per,pub,compact=prof,lq=50] (plan 1tx, production: CTX from the final transaction): 26 files, 4571 cases, 0 unexpected, 26 n/a, 0 refused by the statement layer/generator, 200 malformed (55 encoder-only), 2 files skipped
+0 not run on chain (short-circuit, counted as rejects: {}); 55 encoder-only relabels (reference rejects; script accepts the valid witness; inside the ok count)

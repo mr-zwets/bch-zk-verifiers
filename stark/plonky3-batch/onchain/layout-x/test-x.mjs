@@ -1,0 +1,290 @@
+#!/usr/bin/env node
+// test-x.mjs: test-a.mjs (the layout a' accept/reject sweep) for the layout experiment (genx.mjs, layoutx.mjs,
+// --opt). Same cases, same three verdicts per case (chain, model, reference), plus the family 'xopt' with cases for
+// the experiment options (per-tree path pieces, HEAD's own constraint range). Without --opt it is test-a.mjs.
+// usage: node test-x.mjs [--opt a,b] [--plan 1tx|2tx] [--harness] [--layout] [--out FILE] CASEFILE...
+import {writeFileSync, existsSync} from 'node:fs';
+import {readVector} from '../layoutn.mjs';
+import {vkxA, verifyModelA, encodeA, P, sha} from '../modela.mjs';
+import {applyTamper} from '../modeln.mjs';
+import {makePlanA, spendA, evaluateTxA, verifyTxA, CATEGORY, parseOpt, allParts} from './layoutx.mjs';
+import {threadCommit} from './genx.mjs';
+import {runCase, vkFromVector, parse as strictParse} from '../../verifier/verify-batch.mjs';
+import {ctxOf} from '../ctx.mjs';
+
+const args = process.argv.slice(2);
+const opt = (k, d) => { const i = args.indexOf(k); return i >= 0 ? args[i + 1] : d; };
+const HARNESS = args.includes('--harness'), LAYOUT = args.includes('--layout'), PLAN = opt('--plan', '1tx');
+const outFile = opt('--out', null);
+const files = args.filter((a, i) => !a.startsWith('--') && !['--out', '--plan', '--opt'].includes(args[i - 1]));
+const OPT = parseOpt(opt('--opt', ''));
+const M64 = 1n << 64n;
+const outputsOf = (v) => (v.s4_outputs ?? [{lockingBytecode: '76a914' + '00'.repeat(20) + '88ac', valueSatoshis: '900000'}]).map((o) => ({lockingBytecode: Uint8Array.from(Buffer.from(o.lockingBytecode, 'hex')), valueSatoshis: BigInt(o.valueSatoshis)}));
+const altOutputs = (outs) => outs.map((o, i) => (i === 0 ? {...o, valueSatoshis: o.valueSatoshis - 1n} : o));
+const countsOf = (vk, which) => { const per = Array.from({length: Math.ceil(vk.Q / 3)}, (_, i) => Math.min(3, vk.Q - 3 * i)); return which === '1tx' ? [per] : [per.slice(0, -1), per.slice(-1)]; };
+const planOf = (vk) => makePlanA(vk, countsOf(vk, PLAN), {...(HARNESS ? {ctx: 'witness'} : {}), opt: OPT});
+
+const stats = {plan: PLAN, harness: HARNESS, files: 0, cases: 0, unexpected: 0, na: 0, refused: 0, encoderOnly: 0, malformed: 0, families: {}, list: [], skippedFiles: []};
+const fam = (f) => (stats.families[f] ??= {cases: 0, chainReject: 0, accept: 0, unexpected: 0});
+// kind: undefined (the chain ran), 'notRun' (the statement layer or the generator short-circuits: no script runs, the
+// case is counted apart, not as a chain rejection), 'encoderOnly' (malformed p3b-v1 that the encoder refuses; the
+// script sees the valid proof's witness and accepts; expect relabelled to true; counted apart from the totals)
+function record(file, family, name, expect, chain, model, ref, extra = '', kind) {
+  const F = fam(family); F.cases++; stats.cases++;
+  const ok = chain === expect && (model === null || model === expect) && (ref === null || ref === expect);
+  if (kind === 'notRun') { F.notRunOnChain = (F.notRunOnChain ?? 0) + 1; stats.notRunOnChain = (stats.notRunOnChain ?? 0) + 1; }
+  else if (kind === 'encoderOnly') { F.encoderOnlyRelabel = (F.encoderOnlyRelabel ?? 0) + 1; stats.encoderOnlyRelabel = (stats.encoderOnlyRelabel ?? 0) + 1; }
+  else if (chain) F.accept++; else F.chainReject++;
+  if (!ok) { F.unexpected++; stats.unexpected++; stats.list.push({file, family, name, expect, chain, model, ref, extra, kind}); }
+  console.log(`${ok ? 'ok  ' : 'FAIL'} ${file} [${family}] ${name}: chain ${kind === 'notRun' ? 'NOT RUN (reject)' : chain ? 'ACCEPT' : 'reject'}${model === null ? '' : ` model ${model ? 'ACCEPT' : 'reject'}`}${ref === null ? '' : ` ref ${ref ? 'ACCEPT' : 'reject'}`} ${extra}`);
+}
+// the chain verdict of a plan: valid -> bchStd + bchCons on every input and whole-tx verify; reject -> loose VM
+function chainRun(vk, plan, buf, pis, outs, expectValid, {mutate, txMutate, ...o} = {}) {
+  const sp = spendA(vk, plan, buf, pis, outs, o, mutate);
+  let txs = sp.txs;
+  if (txMutate) txs = txMutate(txs.map((tx) => ({...tx, transaction: {...tx.transaction, inputs: [...tx.transaction.inputs], outputs: [...tx.transaction.outputs]}, sourceOutputs: [...tx.sourceOutputs]})), sp) ?? txs;
+  let acc = true, err = null;
+  for (const [t, tx] of txs.entries()) {
+    if (expectValid) {
+      for (const vm of ['bchStd', 'bchCons']) { const r = evaluateTxA(tx, vm); const bad = r.findIndex((x) => !x.accepted); if (bad >= 0) { acc = false; err ??= `tx${t} in${bad} ${vm}: ${r[bad].error}`; } }
+      if (acc) { const w = verifyTxA(tx, 'bchStd'); if (w !== true) { acc = false; err = `tx${t} whole-tx: ${w}`; } }
+    } else {
+      const r = evaluateTxA(tx, 'looseStd', {stopAtReject: true}); const bad = r.findIndex((x) => !x.accepted);
+      if (bad >= 0) { acc = false; err = `tx${t} in${bad}: ${r[bad].error}`; break; }
+    }
+  }
+  return {acc, err, sp, txs};
+}
+const same = (wa, wb) => wa.length === wb.length && wa.every((tx, t) => tx.length === wb[t].length && tx.every((it, i) => it.length === wb[t][i].length && it.every((x, k) => Buffer.compare(Buffer.from(x), Buffer.from(wb[t][i][k])) === 0)));
+const flip = (b, at) => { const c = Buffer.from(b); c[at < 0 ? c.length + at : at] ^= 1; return c; };
+const cloneWit = (w) => w.map((tx) => tx.map((it) => it.map((x) => Buffer.from(x))));
+
+// ---------------- the a' layout families on one valid proof ----------------
+function layoutCases(vk, plan, v, file, dir, base, outs) {
+  const C = []; const add = (family, nm, o) => C.push({family, nm, ...o});
+  const nc = plan.nc, FIN = nc + 1, Q0 = nc + 2, T = plan.txs.length;
+  const hIdx = (k) => ['ROOTS', 'OOD', 'BPOW', 'FROOTS', 'CPOW', 'QPOW', 'NF', 'CTXW'].indexOf(k);
+  const m = (f) => (w) => { const x = cloneWit(w); f(x); return x; };
+  const A = (j) => (OPT.pub && j === 1 ? 2 : 1);   // index of ACC among CODE j's items (opt.pub: CODE 1 = blob, PER, ACC)
+  // constants: TBL fields (FIN checks its own push), ACC (each CODE input checks its own), CTXW (final HEAD)
+  let o = 0;
+  for (const [nm, n, w] of vk.tblLayout) {
+    const at = o; o += n * w;
+    add('constants', `FIN: TBL field ${nm} byte 0 flipped`, {mutate: m((x) => { x[0][FIN][1] = flip(x[0][FIN][1], at); })});
+    if (nm === 'idx') add('constants', 'FIN: TBL idx_0 replaced by idx_1 (another valid index)', {mutate: m((x) => { const b = Buffer.from(x[0][FIN][1]); b.copy(b, 0, w, 2 * w); x[0][FIN][1] = b; })});
+  }
+  add('constants', 'FIN: TBL truncated by one byte', {mutate: m((x) => { x[0][FIN][1] = x[0][FIN][1].subarray(0, -1); })});
+  add('constants', 'FIN: TBL extended by one byte', {mutate: m((x) => { x[0][FIN][1] = Buffer.concat([x[0][FIN][1], Buffer.alloc(1)]); })});
+  for (let j = 1; j <= nc; j++) add('constants', `CODE ${j}: ACC byte 3 flipped`, {mutate: m((x) => { x[0][j][A(j)] = flip(x[0][j][A(j)], 3); })});
+  add('constants', 'CODE 1 and CODE 2: ACC values swapped', {mutate: m((x) => { [x[0][1][A(1)], x[0][2][A(2)]] = [x[0][2][A(2)], x[0][1][A(1)]]; })});
+  // ACC_1 + delta and ACC_2 - alpha^(C - hi_1) delta: HEAD's sum still holds; each CODE input checks its own push
+  add('constants', 'CODE: ACC_1 + 1 and ACC_2 compensated (HEAD sum unchanged)', {mutate: (w, enc) => {
+    const F = vk.F, t = enc.t; const x = cloneWit(w);
+    const rd = (b) => [0, 1, 2].map((k) => b.readBigUInt64LE(8 * k));
+    const wr = (a) => Buffer.concat(a.map((y) => { const b = Buffer.alloc(8); b.writeBigUInt64LE(y); return b; }));
+    const a1 = rd(x[0][1][A(1)]), a2 = rd(x[0][2][A(2)]);
+    const e = BigInt(plan.parts[1][1] - plan.parts[0][1]);   // ACC_j enters HEAD's sum with alpha^(C - hi_j)
+    const d = F.lift(1n);
+    x[0][1][A(1)] = wr(F.add(a1, d)); x[0][2][A(2)] = wr(F.sub(a2, F.mul(d, F.pow(t.alpha, e))));
+    return x;
+  }});
+  add('constants', 'CODE 1: ACC push missing', {mutate: m((x) => { x[0][1] = x[0][1].slice(0, -1); })});
+  add('constants', 'HEAD: CTXW lane 0 byte 0 flipped', {mutate: m((x) => { for (const tx of x) tx[0][hIdx('CTXW')] = flip(tx[0][hIdx('CTXW')], 0); })});
+  add('constants', 'HEAD: NF lane 0 byte 0 flipped', {mutate: m((x) => { for (const tx of x) tx[0][hIdx('NF')] = flip(tx[0][hIdx('NF')], 0); })});
+  // HEAD and FIN proof data
+  for (const [k, at] of [['ROOTS', 5], ['ROOTS', vk.capOff.quotient + 32 * 17 + 2], ['ROOTS', vk.capOff.random + 9], ['OOD', 100], ['BPOW', 0], ['FROOTS', 32 * 31], ['CPOW', 0], ['QPOW', 0]]) add('input', `HEAD: ${k} byte ${at} flipped`, {mutate: m((x) => { x[0][0][hIdx(k)] = flip(x[0][0][hIdx(k)], at); })});
+  add('input', 'FIN: final polynomial byte flipped', {mutate: m((x) => { x[0][FIN][0] = flip(x[0][FIN][0], 1000); })});
+  add('input', 'HEAD: extra empty item', {mutate: m((x) => { x[0][0].push(Buffer.alloc(0)); })});
+  add('input', 'HEAD: CTXW missing', {mutate: m((x) => { x[0][0].pop(); })});
+  // QRY inputs
+  const hintOff = vk.blob.total - 8;
+  add('input', 'QRY: hint T + 1', {mutate: m((x) => { const b = Buffer.from(x[0][Q0][0]); b.writeBigUInt64LE((b.readBigUInt64LE(hintOff) + 1n) % P, hintOff); x[0][Q0][0] = b; })});
+  add('input', 'QRY: hint T of another query', {mutate: m((x) => { const b = Buffer.from(x[0][Q0][0]); x[0][Q0][2].copy(b, hintOff, hintOff, hintOff + 8); x[0][Q0][0] = b; })});
+  add('input', 'QRY: L byte (trace row) flipped', {mutate: m((x) => { x[0][Q0][0] = flip(x[0][Q0][0], 3); })});
+  add('input', 'QRY: L byte (FRI sibling value) flipped', {mutate: m((x) => { x[0][Q0][0] = flip(x[0][Q0][0], vk.blob.total - 8 - 40); })});
+  add('input', 'QRY: path byte (input tree) flipped', {mutate: m((x) => { x[0][Q0][1] = flip(x[0][Q0][1], 100); })});
+  add('input', 'QRY: path byte (FRI tree, last level below the cap) flipped', {mutate: m((x) => { x[0][Q0][1] = flip(x[0][Q0][1], -5); })});
+  add('input', 'QRY: two queries swapped inside an input', {mutate: m((x) => { const a = x[0][Q0]; [a[0], a[2]] = [a[2], a[0]]; [a[1], a[3]] = [a[3], a[1]]; })});
+  add('input', 'QRY: L and path swapped', {mutate: m((x) => { const a = x[0][Q0]; [a[0], a[1]] = [a[1], a[0]]; })});
+  add('input', 'QRY: last query (L, path) missing', {mutate: m((x) => { x[0][Q0] = x[0][Q0].slice(0, -2); })});
+  add('input', 'QRY: extra empty push', {mutate: m((x) => { x[0][Q0].push(Buffer.alloc(0)); })});
+  add('input', 'QRY: paths of two queries swapped', {mutate: m((x) => { const a = x[0][Q0]; [a[1], a[3]] = [a[3], a[1]]; })});
+  add('input', 'QRY: two QRY inputs swapped (witnesses)', {mutate: m((x) => { [x[0][Q0], x[0][Q0 + 1]] = [x[0][Q0 + 1], x[0][Q0]]; })});
+  // experiment options: the path item (cut into one piece per tree by opt.ptree) and the constraint ranges
+  { let o = 0;
+    vk.trees.forEach((tr, ti) => {
+      const len = (tr.depth - tr.capH) * 32, at = o;
+      add('xopt', `QRY: path, tree ${ti}: first byte flipped`, {mutate: m((x) => { x[0][Q0][1] = flip(x[0][Q0][1], at); })});
+      add('xopt', `QRY: path, tree ${ti}: last byte flipped`, {mutate: m((x) => { x[0][Q0][1] = flip(x[0][Q0][1], at + len - 1); })});
+      if (ti) add('xopt', `QRY: path, the last digest of tree ${ti - 1} and the first of tree ${ti} swapped`, {mutate: m((x) => { const b = Buffer.from(x[0][Q0][1]); const t = Buffer.from(b.subarray(at - 32, at)); b.copy(b, at - 32, at, at + 32); t.copy(b, at); x[0][Q0][1] = b; })});
+      o += len;
+    });
+    add('xopt', 'QRY: path one byte short', {mutate: m((x) => { x[0][Q0][1] = x[0][Q0][1].subarray(0, -1); })});
+    add('xopt', 'QRY: path one byte long', {mutate: m((x) => { x[0][Q0][1] = Buffer.concat([x[0][Q0][1], Buffer.alloc(1)]); })});
+    add('xopt', 'QRY: path of the first tree rotated by one digest', {mutate: m((x) => { const b = Buffer.from(x[0][Q0][1]); const l0 = (vk.trees[0].depth - vk.trees[0].capH) * 32; const t = Buffer.concat([b.subarray(32, l0), b.subarray(0, 32)]); t.copy(b, 0); x[0][Q0][1] = b; })});
+    if (OPT.pub) {
+      // PER (CODE 1's second item): CODE 1 owns it; `owner: 1` asserts that input 1 itself rejects
+      const per = (f) => ({owner: 1, mutate: m((x) => { x[0][1][1] = f(Buffer.from(x[0][1][1])); })});
+      add('xopt', 'CODE 1: PER byte 0 flipped', per((b) => flip(b, 0)));
+      add('xopt', 'CODE 1: PER last byte flipped', per((b) => flip(b, -1)));
+      add('xopt', 'CODE 1: PER byte 100 flipped', per((b) => flip(b, 100)));
+      add('xopt', 'CODE 1: PER lanes 0 and 1 swapped', per((b) => { const t = Buffer.from(b.subarray(0, 8)); b.copy(b, 0, 8, 16); t.copy(b, 8); return b; }));
+      add('xopt', 'CODE 1: PER, first and last value swapped', per((b) => { const t = Buffer.from(b.subarray(0, 8)); b.copy(b, 0, b.length - 8); t.copy(b, b.length - 8); return b; }));
+      // (a lane v has a second 8-byte encoding v + p only if v < 2^32 - 1; the owner compares bytes, so it would be rejected)
+      add('xopt', 'CODE 1: PER lane 0 replaced by 2^64 - 1 (not below p)', per((b) => { b.fill(0xff, 0, 8); return b; }));
+      add('xopt', 'CODE 1: PER replaced by zeros', per((b) => Buffer.alloc(b.length)));
+      add('xopt', 'CODE 1: PER one byte short', per((b) => b.subarray(0, -1)));
+      add('xopt', 'CODE 1: PER one byte long', per((b) => Buffer.concat([b, Buffer.alloc(1)])));
+      add('xopt', 'CODE 1: PER push missing', {owner: 1, mutate: m((x) => { x[0][1].splice(1, 1); })});
+      add('xopt', 'CODE 1: PER and ACC pushed in the other order', {owner: 1, mutate: m((x) => { [x[0][1][1], x[0][1][2]] = [x[0][1][2], x[0][1][1]]; })});
+      add('xopt', 'CODE 2: an extra PER push (CODE 2 does not own one)', {owner: 2, mutate: m((x) => { x[0][2].splice(1, 0, Buffer.from(x[0][1][1])); })});
+    }
+    for (let j = 1; j <= nc; j++) add('xopt', `CODE ${j}: ACC limb 2 + 1`, {owner: j, mutate: m((x) => { const b = Buffer.from(x[0][j][A(j)]); b.writeBigUInt64LE((b.readBigUInt64LE(16) + 1n) % P, 16); x[0][j][A(j)] = b; })});
+    add('xopt', 'CODE 2: ACC replaced by zero', {mutate: m((x) => { x[0][2][A(2)] = Buffer.alloc(24); })});
+    add('xopt', 'CODE 1: ACC + p in limb 0 (non-canonical)', {mutate: m((x) => { const b = Buffer.from(x[0][1][A(1)]); const v = b.readBigUInt64LE(0) + P; if (v < (1n << 64n)) b.writeBigUInt64LE(v, 0); else b[0] ^= 1; x[0][1][A(1)] = b; })});
+  }
+  // the input graph and the code
+  add('graph', 'CODE 1: code blob byte flipped', {mutate: m((x) => { x[0][1][0] = flip(x[0][1][0], 500); })});
+  add('graph', 'CODE 2: code blob truncated by one byte', {mutate: m((x) => { x[0][2][0] = x[0][2][0].subarray(0, -1); })});
+  const swapIn = (a, b) => (txs) => { const tx = txs[0]; const i = tx.transaction.inputs; [i[a], i[b]] = [i[b], i[a]]; [tx.sourceOutputs[a], tx.sourceOutputs[b]] = [tx.sourceOutputs[b], tx.sourceOutputs[a]]; return txs; };
+  add('graph', 'inputs HEAD and FIN swapped (order)', {txMutate: swapIn(0, FIN)});
+  add('graph', 'inputs CODE 1 and CODE 2 swapped (order)', {txMutate: swapIn(1, 2)});
+  add('graph', 'two QRY inputs swapped (order)', {txMutate: swapIn(Q0, Q0 + 1)});
+  add('graph', 'one input with another locking (R + one byte)', {txMutate: (txs) => { const so = txs[0].sourceOutputs; so[Q0] = {...so[Q0], lockingBytecode: Uint8Array.from([...so[Q0].lockingBytecode, 0x61])}; return txs; }});
+  add('graph', 'extra input (a copy of a QRY input)', {txMutate: (txs) => { const tx = txs[0]; tx.transaction.inputs.push({...tx.transaction.inputs[Q0], outpointIndex: 99}); tx.sourceOutputs.push(tx.sourceOutputs[Q0]); return txs; }});
+  add('graph', 'last QRY input missing', {txMutate: (txs) => { const tx = txs[0]; tx.transaction.inputs.pop(); tx.sourceOutputs.pop(); return txs; }});
+  // mixing: inputs from another proof
+  const others = [];
+  const seed2 = `${dir}/${file.replace(/\.json$/, '-seed2.json')}`;
+  if (existsSync(seed2)) others.push(['another proof of the same statement (other ZK seed)', seed2]);
+  const nb = file.replace(/-(\d+)-Z128_cap5\.json$/, (_, i) => `-${(+i + 1) % 24}-Z128_cap5.json`);
+  if (nb !== file && existsSync(`${dir}/${nb}`)) others.push(['another statement', `${dir}/${nb}`]);
+  for (const [label, path] of others) {
+    const ov = readVector(path), op = ov.public_values.flat().map(BigInt);
+    const ow = () => spendA(vk, plan, Buffer.from(ov.proof_hex, 'hex'), op, outs).wit;
+    add('mix', `HEAD from ${label}`, {mutate: (w) => { const x = cloneWit(w), y = ow(); x[0][0] = y[0][0]; return x; }});
+    add('mix', `FIN from ${label}`, {mutate: (w) => { const x = cloneWit(w), y = ow(); x[0][FIN] = y[0][FIN]; return x; }});
+    add('mix', `HEAD and FIN from ${label}`, {mutate: (w) => { const x = cloneWit(w), y = ow(); x[0][0] = y[0][0]; x[0][FIN] = y[0][FIN]; return x; }});
+    if (OPT.pub) add('mix', `PER of CODE 1 from ${label}`, {mutate: (w) => { const x = cloneWit(w), y = ow(); x[0][1][1] = y[0][1][1]; return x; }});
+    add('mix', `ACC of CODE 1 from ${label}`, {mutate: (w) => { const x = cloneWit(w), y = ow(); x[0][1][A(1)] = y[0][1][A(1)]; return x; }});
+    add('mix', `one QRY input from ${label}`, {mutate: (w) => { const x = cloneWit(w), y = ow(); x[0][Q0 + 1] = y[0][Q0 + 1]; return x; }});
+    if (T > 1) add('mix', `transaction 1 (all inputs) from ${label}, the NFT of this proof (replay)`, {mutate: (w) => { const x = cloneWit(w), y = ow(); x[1] = y[1]; return x; }});
+    if (label.startsWith('another proof')) {
+      add('control', `control: ${label} verifies on its own (same VK)`, {other: [ov, op], expect: true});
+    }
+  }
+  // thread (2-transaction plans): the NFT links tx0 to tx k
+  if (T > 1) {
+    const tok = (cap, commit, cat = CATEGORY) => ({amount: 0n, category: Uint8Array.from(cat).reverse(), nft: {capability: cap, commitment: Uint8Array.from(commit)}});
+    const setIn0 = (t, f) => (txs, sp) => { const so = txs[t].sourceOutputs; so[0] = {...so[0], token: f(so[0].token, sp)}; if (f.null) delete so[0].token; return txs; };
+    const G = () => null;
+    void G;
+    add('thread', 'tx1: spends an NFT minted for another proof (commitment of another G)', {txMutate: (txs) => { const so = txs[1].sourceOutputs; so[0] = {...so[0], token: tok('none', threadCommit(sha(Buffer.from('another proof')), 1))}; return txs; }});
+    add('thread', 'tx1: NFT commitment index byte 2 (k = 2)', {txMutate: (txs, sp) => { const so = txs[1].sourceOutputs; const c = Buffer.from(so[0].token.nft.commitment); c[0] = 2; so[0] = {...so[0], token: tok('none', c)}; return txs; }});
+    add('thread', 'tx1: NFT of another category', {txMutate: (txs) => { const so = txs[1].sourceOutputs; so[0] = {...so[0], token: tok('none', so[0].token.nft.commitment, flip(CATEGORY, 0))}; return txs; }});
+    add('thread', 'tx1: input 0 NFT is mutable', {txMutate: (txs) => { const so = txs[1].sourceOutputs; so[0] = {...so[0], token: tok('mutable', so[0].token.nft.commitment)}; return txs; }});
+    add('thread', 'tx1: input 0 without the NFT', {txMutate: (txs) => { const so = txs[1].sourceOutputs; const {token, ...rest} = so[0]; void token; so[0] = rest; return txs; }});
+    add('thread', 'tx1: the NFT passed on to an extra output', {txMutate: (txs) => { const tx = txs[1]; tx.transaction.outputs.push({lockingBytecode: tx.sourceOutputs[0].lockingBytecode, valueSatoshis: 5000n, token: tx.sourceOutputs[0].token}); return txs; }});
+    add('thread', 'tx1: another input carries a token of the category', {txMutate: (txs) => { const so = txs[1].sourceOutputs; so[1] = {...so[1], token: {amount: 1n, category: Uint8Array.from(CATEGORY).reverse()}}; return txs; }});
+    add('thread', 'tx1: outputs changed (value - 1, so CTX differs)', {txMutate: (txs) => { const tx = txs[1]; tx.transaction.outputs = altOutputs(tx.transaction.outputs); return txs; }});
+    add('thread', 'tx1: a QRY input of tx0 (queries 0-2) instead of its own', {mutate: m((x) => { x[1][Q0] = x[0][Q0]; })});
+    add('thread', 'tx0: baton returned to another locking', {txMutate: (txs) => { const o = txs[0].transaction.outputs; o[0] = {...o[0], lockingBytecode: Uint8Array.from([0x6a])}; return txs; }});
+    add('thread', 'tx0: baton not returned (output 0 is the NFT only)', {txMutate: (txs) => { const o = txs[0].transaction.outputs; o.shift(); return txs; }});
+    add('thread', 'tx0: thread NFT with another commitment', {txMutate: (txs) => { const o = txs[0].transaction.outputs; o[1] = {...o[1], token: tok('none', flip(o[1].token.nft.commitment, 5))}; return txs; }});
+    add('thread', 'tx0: thread NFT minted mutable', {txMutate: (txs) => { const o = txs[0].transaction.outputs; o[1] = {...o[1], token: tok('mutable', o[1].token.nft.commitment)}; return txs; }});
+    add('thread', 'tx0: an extra NFT minted (extra token output)', {txMutate: (txs) => { const o = txs[0].transaction.outputs; o.push({...o[1]}); return txs; }});
+    add('thread', 'tx0: input 0 without the minting baton', {txMutate: (txs) => { const so = txs[0].sourceOutputs; const {token, ...rest} = so[0]; void token; so[0] = rest; return txs; }});
+    void setIn0;
+  }
+  return C;
+}
+
+for (const f of files) {
+  const v = readVector(f), file = f.split('/').pop(), dir = f.split('/').slice(0, -1).join('/');
+  let vk;
+  try { vk = vkxA(v); if (vk.capHeight !== 5) throw new Error('cap height ' + vk.capHeight + " (layout a' is the cap-5 deployment)"); } catch (e) {
+    const expect = v.s3_valid_expect ?? !v.s3_vk_variant;
+    stats.skippedFiles.push(`${file}: ${e.message}`);
+    if (v.s3_vk_variant) record(file, 'vk_variant', `VK refused by the generator: ${e.message}`, expect, false, null, runCase(vkFromVector(v), v, null).accept, '', 'notRun');
+    else console.log(`skip ${file}: ${e.message}`);
+    continue;
+  }
+  stats.files++;
+  const plan = planOf(vk);
+  const ref0 = vkFromVector(v);
+  const outs = outputsOf(v), base = v.public_values.flat().map(BigInt);
+  const valid0 = spendA(vk, plan, Buffer.from(v.proof_hex, 'hex'), base, outs), validWit = valid0.wit;
+  const cases = [null, ...(v.tampered ?? [])];
+  for (const t of cases) {
+    const family = t ? (t.family ?? 'tampered') : (v.s3_vk_variant ? 'vk_variant' : 'valid');
+    const name = t ? t.name : (v.s3_vk_variant ? `stored proof under VK ${v.s3_vk_variant}` : 'valid');
+    const expect = t ? (t.expect ?? false) : (v.s3_valid_expect ?? true);
+    const buf = t ? applyTamper(v.proof_hex, t) : Buffer.from(v.proof_hex, 'hex');
+    const pvs = t?.public_values ?? v.public_values;
+    const pv = pvs.flat().map(BigInt);
+    const ref = runCase(ref0, v, t).accept;
+    if (pvs.length !== 1 || pvs[0].length !== 12) { stats.refused++; record(file, family, name, expect, false, null, ref, '(public values in another per-instance layout: refused by the statement layer)', 'notRun'); continue; }
+    if (pv.some((x) => x < 0n || x >= M64)) { stats.na++; console.log(`n/a  ${file} [${family}] ${name}: a public value >= 2^64 has no 8-byte encoding`); continue; }
+    if (pv.slice(0, 4).some((x) => x >= P)) { stats.refused++; record(file, family, name, expect, false, null, ref, '(non-canonical ROOT: the generator refuses this statement)', 'notRun'); continue; }
+    let useOuts = outs;
+    if (!HARNESS) { if (pv.slice(8, 12).some((x, k) => x !== base[8 + k])) useOuts = altOutputs(outs); }
+    else if (pv.slice(8, 12).some((x) => x >= 1n << 56n)) { record(file, family, name, expect, false, null, ref, '(CTX lane >= 2^56: not producible by the statement layer)', 'notRun'); continue; }
+    const pvModel = HARNESS ? pv : [...pv.slice(0, 8), ...ctxOf(useOuts).lanes];
+    // malformed-by-length handling applies to tampered copies of a proof that is valid under this VK (not to the
+    // stored proof of a VK-variant file, which is itself the reject case)
+    const validFile = !(v.s3_vk_variant || v.s3_valid_expect === false);
+    let malformed = null; if (t && validFile) try { strictParse(buf, ref0); } catch (e) { if (/truncated|trailing/.test(e.message)) malformed = e.message; }
+    // leftover multiproof siblings count as malformed only under the valid transcript (a tamper that changes the
+    // transcript changes the queried leaves, so the multiproof no longer fits: an ordinary reject)
+    if (!malformed && t && validFile) { const e = encodeA(vk, buf, pv, allParts(plan)); if (e.malformed && e.G.equals(valid0.enc.G)) malformed = e.malformed; }
+    if (malformed) {
+      stats.malformed++;
+      const w = chainRun(vk, plan, buf, pv, useOuts, false);
+      if (same(w.sp.wit, validWit) && pv.every((x, k) => x === base[k])) {
+        stats.encoderOnly++;
+        record(file, family, name, true, w.acc, null, null, `(malformed p3b-v1: ${malformed}; the encoder refuses it; the full-path witness is the valid proof's, so the script accepts it)`, 'encoderOnly');
+        continue;
+      }
+      record(file, family, name, expect, w.acc, verifyModelA(vk, buf, pvModel, allParts(plan)).ok, ref, `(malformed: ${malformed}; encoder refuses; lenient witness rejected)`);
+      continue;
+    }
+    const c = chainRun(vk, plan, buf, pv, useOuts, expect);
+    const model = pvModel.every((x) => x >= 0n && x < P) ? verifyModelA(vk, buf, pvModel, allParts(plan)).ok : false;
+    record(file, family, name, expect, c.acc, model, ref, c.acc === expect ? '' : String(c.err ?? '').slice(0, 100));
+  }
+  if (v.s3_vk_variant || v.s3_valid_expect === false) continue;
+  const buf = Buffer.from(v.proof_hex, 'hex');
+  if (!HARNESS) {
+    const txc = [
+      ['output value - 1 sat', (o) => altOutputs(o)],
+      ['recipient changed (one byte of the locking bytecode)', (o) => o.map((x, i) => (i ? x : {...x, lockingBytecode: Uint8Array.from(x.lockingBytecode.map((b, k) => (k === 5 ? b ^ 1 : b)))}))],
+      ['extra OP_RETURN output', (o) => [...o, {lockingBytecode: Uint8Array.of(0x6a, 1, 7), valueSatoshis: 0n}]],
+      ['token added to the output', (o) => o.map((x, i) => (i ? x : {...x, token: {category: Uint8Array.from(Array(32).fill(9)), amount: 1n}}))],
+    ];
+    for (const [nm, fn] of txc) { const c = chainRun(vk, plan, buf, base, fn(outs), false); record(file, 'tx', nm, false, c.acc, null, null, c.acc ? '' : String(c.err).slice(0, 60)); }
+    { const r = [...base]; r[3] = (r[3] + 1n) % P; const c = chainRun(vk, plan, buf, r, outs, false); record(file, 'root', 'script ROOT[3] + 1', false, c.acc, null, null); }
+  }
+  if (LAYOUT) for (const lc of layoutCases(vk, plan, v, file, dir, base, outs)) {
+    if (lc.other) {
+      const [ov, op] = lc.other; const c = chainRun(vk, plan, Buffer.from(ov.proof_hex, 'hex'), op, outs, true);
+      record(file, lc.family, lc.nm, true, c.acc, null, null, c.acc ? '' : String(c.err).slice(0, 80));
+      continue;
+    }
+    const c = chainRun(vk, plan, buf, base, outs, false, {mutate: lc.mutate, txMutate: lc.txMutate, commitments: lc.commitments});
+    if (lc.family === 'xopt' && same(c.sp.wit, validWit)) throw new Error(`test-x: the case "${lc.nm}" does not change the witness`);
+    // owner: the input that owns the tampered value must reject on its own (not only some reader)
+    if (lc.owner !== undefined) {
+      const ro = evaluateTxA(c.txs[0], 'looseStd')[lc.owner];
+      stats.ownerChecks = (stats.ownerChecks ?? 0) + 1;
+      record(file, lc.family, lc.nm, false, c.acc || ro.accepted, null, null, ro.accepted ? `OWNER input ${lc.owner} ACCEPTS` : `owner input ${lc.owner} rejects: ${String(ro.error).slice(0, 50)}`);
+      continue;
+    }
+    record(file, lc.family, lc.nm, false, c.acc, null, null, c.acc ? '' : String(c.err ?? '').slice(0, 70));
+  }
+}
+console.log(`test-x [${opt('--opt', 'no options')}] (plan ${PLAN}${HARNESS ? ', harness: CTX a witness item' : ', production: CTX from the final transaction'}): ${stats.files} files, ${stats.cases} cases, ${stats.unexpected} unexpected, ${stats.na} n/a, ${stats.refused} refused by the statement layer/generator, ${stats.malformed} malformed (${stats.encoderOnly} encoder-only), ${stats.skippedFiles.length} files skipped`);
+const notRunNote = () => `; ${stats.notRunOnChain ?? 0} not run on chain (short-circuit, counted as rejects: ${JSON.stringify(Object.fromEntries(Object.entries(stats.families).filter(([, x]) => x.notRunOnChain).map(([k, x]) => [k, x.notRunOnChain])))}); ${stats.encoderOnlyRelabel ?? 0} encoder-only relabels (reference rejects; script accepts the valid witness; inside the ok count)`;
+console.log(notRunNote().slice(2));
+console.log(JSON.stringify(stats.families));
+if (outFile) writeFileSync(outFile, JSON.stringify(stats, null, 1) + '\n');
+process.exit(stats.unexpected ? 1 : 0);
