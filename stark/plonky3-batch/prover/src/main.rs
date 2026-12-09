@@ -8,6 +8,7 @@
 //!   pq-stark-batch-prover sets                 print the parameter sets
 //!   pq-stark-batch-prover s2 ...               Track 8 S2 statement-AIR acceptance (src/s2.rs)
 //!   pq-stark-batch-prover tree|vk|stmt|version benchmark interface (src/bench.rs, BENCH.md)
+//!   pq-stark-batch-prover defects ...          defective proofs of a true statement (src/defect.rs)
 //!
 //! Every vector is checked by decoding its bytes back into Plonky3's `BatchProof` and running
 //! Plonky3's own `verify_batch` on the decoded proof, with the transcript hash inputs recorded.
@@ -124,6 +125,8 @@ macro_rules! check_bytes {
         }
     }};
 }
+
+mod defect;
 
 struct Out {
     vector: Value,
@@ -555,6 +558,7 @@ fn main() {
         Some("tree") => bench::cmd_tree(&args[2..]),
         Some("vk") => bench::cmd_vk(&args[2..]),
         Some("stmt") => bench::cmd_stmt(&args[2..]),
+        Some("defects") => defect::cmd_defects(&args[2..]),
         Some("version") => bench::cmd_version(),
         Some("sets") => {
             for s in all_sets() {
@@ -562,7 +566,7 @@ fn main() {
             }
         }
         _ => {
-            eprintln!("usage: prove|accept|check|sets|s2|tree|vk|stmt|version (see src/main.rs, BENCH.md)");
+            eprintln!("usage: prove|accept|check|sets|s2|tree|vk|stmt|defects|version (see src/main.rs, BENCH.md)");
             std::process::exit(2);
         }
     }

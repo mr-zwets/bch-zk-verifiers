@@ -34,6 +34,7 @@ const SOURCES: &[(&str, &[u8])] = &[
     ("src/bench.rs", include_bytes!("bench.rs")),
     ("src/cfg.rs", include_bytes!("cfg.rs")),
     ("src/dag.rs", include_bytes!("dag.rs")),
+    ("src/defect.rs", include_bytes!("defect.rs")),
     ("src/main.rs", include_bytes!("main.rs")),
     ("src/s2.rs", include_bytes!("s2.rs")),
     ("src/shape.rs", include_bytes!("shape.rs")),
@@ -301,7 +302,20 @@ fn sections_with_units(sections: &Value) -> Value {
     Value::Array(out)
 }
 
-pub fn cmd_stmt(args: &[String]) {
+/// What `stmt` and `defects` read from the command line: the statement and where to write.
+pub struct StmtIn {
+    pub tree_id: u64,
+    pub note: u64,
+    pub zk_seed: u64,
+    pub set: Params,
+    pub out: String,
+    /// the outputs in normal form, and SHA-256 of their CTX serialization
+    pub outputs: Value,
+    pub ctx: [u8; 32],
+    pub seed_hex: Option<String>,
+}
+
+pub fn stmt_input(args: &[String]) -> StmtIn {
     let need = |k: &str| arg(args, k).unwrap_or_else(|| fail(format!("{k} is required")));
     let tree_id = num_arg(args, "--tree").unwrap_or(0);
     let note = num_arg(args, "--note").unwrap_or_else(|| fail("--note is required"));
@@ -330,6 +344,50 @@ pub fn cmd_stmt(args: &[String]) {
         }
         hex(&b)
     });
+    StmtIn { tree_id, note, zk_seed, set, out, outputs, ctx, seed_hex }
+}
+
+/// The public values of "note `note` of tree `tree_id`, bound to outputs with this CTX hash":
+/// ROOT[4], NF[4], CTX[4], as decimal strings.
+pub fn statement_pvs(tree_id: u64, note: u64, ctx: &[u8; 32]) -> Vec<String> {
+    let t = tree(tree_id as u32);
+    let mut pv = dec(&t.root());
+    pv.extend(dec(&t.notes[note as usize].nf));
+    pv.extend(dec(&ctx_lanes(ctx)));
+    pv
+}
+
+/// The fields every statement file starts with (`stark-vector-v1`, `stark-defects-v1`).
+pub fn statement_fields(schema: &str, a: &StmtIn, args: &[String], pv: &[String]) -> Map<String, Value> {
+    let mut g = Map::new();
+    g.insert("tree".into(), json!(a.tree_id));
+    g.insert("note".into(), json!(a.note));
+    g.insert("zkSeed".into(), json!(a.zk_seed));
+    if let Some(p) = num_arg(args, "--profile") {
+        g.insert("profile".into(), json!(p));
+    }
+    if let Some(s) = &a.seed_hex {
+        g.insert("seedHex".into(), json!(s));
+    }
+    let mut m = Map::new();
+    m.insert("schema".into(), json!(schema));
+    m.insert("statement".into(), json!(STATEMENT));
+    m.insert("set".into(), json!(a.set.name));
+    if let Some(i) = num_arg(args, "--index") {
+        m.insert("index".into(), json!(i));
+    }
+    m.insert("format".into(), json!(wire::FORMAT));
+    m.insert("prover".into(), prover_json(arg(args, "--rev")));
+    m.insert("gen".into(), Value::Object(g));
+    m.insert("publicValues".into(), json!(pv));
+    m.insert("outputs".into(), a.outputs.clone());
+    m.insert("ctx".into(), json!(hex(&a.ctx)));
+    m
+}
+
+pub fn cmd_stmt(args: &[String]) {
+    let a = stmt_input(args);
+    let (tree_id, note, zk_seed, set, out, ctx) = (a.tree_id, a.note, a.zk_seed, a.set.clone(), a.out.clone(), a.ctx);
 
     let case_name = format!("m1@T{tree_id}@{note}@{}", hex(&ctx));
     let o = run_case(&case_name, &set, "0", zk_seed, false);
@@ -339,39 +397,14 @@ pub fn cmd_stmt(args: &[String]) {
     }
     let v = &o.vector;
     // the statement the proof is for: ROOT of the tree, the note's nullifier, CTX of the outputs
-    let t = tree(tree_id as u32);
-    let mut pv = dec(&t.root());
-    pv.extend(dec(&t.notes[note as usize].nf));
-    pv.extend(dec(&ctx_lanes(&ctx)));
+    let pv = statement_pvs(tree_id, note, &ctx);
     assert_eq!(v["public_values"], json!([pv]), "public values of the proof");
     // the verifying-key data of this proof is the set's, as `vk` writes it
     let vk = vk_value(&set);
     assert!(vk["shape"] == v["shape"] && vk["dag"] == v["dag"] && vk["preprocessedCommitment"] == v["preprocessed_commitment"]);
 
     let proof = unhex(v["proof_hex"].as_str().unwrap());
-    let mut g = Map::new();
-    g.insert("tree".into(), json!(tree_id));
-    g.insert("note".into(), json!(note));
-    g.insert("zkSeed".into(), json!(zk_seed));
-    if let Some(p) = num_arg(args, "--profile") {
-        g.insert("profile".into(), json!(p));
-    }
-    if let Some(s) = seed_hex {
-        g.insert("seedHex".into(), json!(s));
-    }
-    let mut m = Map::new();
-    m.insert("schema".into(), json!(VECTOR_SCHEMA));
-    m.insert("statement".into(), json!(STATEMENT));
-    m.insert("set".into(), json!(set.name));
-    if let Some(i) = num_arg(args, "--index") {
-        m.insert("index".into(), json!(i));
-    }
-    m.insert("format".into(), json!(wire::FORMAT));
-    m.insert("prover".into(), prover_json(arg(args, "--rev")));
-    m.insert("gen".into(), Value::Object(g));
-    m.insert("publicValues".into(), json!(pv));
-    m.insert("outputs".into(), outputs);
-    m.insert("ctx".into(), json!(hex(&ctx)));
+    let mut m = statement_fields(VECTOR_SCHEMA, &a, args, &pv);
     m.insert("proofHex".into(), v["proof_hex"].clone());
     m.insert("proofSha256".into(), json!(hex(&sha256(&[&proof]))));
     m.insert("sections".into(), sections_with_units(&v["sections"]));
