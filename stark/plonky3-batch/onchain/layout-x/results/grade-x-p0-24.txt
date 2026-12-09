@@ -1,0 +1,6 @@
+grade-x 1tx: 24/24 accepted; 1 tx, 12 inputs; tx bytes [[93658,93658]]; total [93658,93658]; op-cost BCHN-adj. total [66525285,66643153]; max input [91.86,91.98]%
+   HEAD: unlocking 6454-6454 B, op (BCHN-adj.) 4587130-4596156, 88.28-88.46% of budget, hash iterations <= 434
+   CODE1: unlocking 6803-6803 B, op (BCHN-adj.) 5029404-5035820, 91.86-91.98% of budget, hash iterations <= 433
+   CODE2: unlocking 6803-6803 B, op (BCHN-adj.) 4807119-4813157, 87.8-87.91% of budget, hash iterations <= 433
+   FIN: unlocking 6462-6462 B, op (BCHN-adj.) 3964330-3975695, 76.2-76.42% of budget, hash iterations <= 433
+   QRY: unlocking 8322-8322 B, op (BCHN-adj.) 6010137-6032651, 89.83-90.17% of budget, hash iterations <= 608

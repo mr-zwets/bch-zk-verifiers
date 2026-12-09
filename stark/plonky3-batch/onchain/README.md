@@ -331,3 +331,13 @@ interpreter; every budget percentage is unchanged to 0.1 point):
   mean 93,612 vs 93,181 at redeem 19,024; b2 M1 tx 97,417 vs about 97,591 at lib 19,468; b2 M2 tx 158,006 vs about
   155,926 at lib 27,759; a′ 98,690 vs 98.5–101.5 KB). All are above S0's modelled ranges because the code came out
   larger than the 13–18 KB (b), 18–24 KB (b2) and 7.5–9 KB (a′) assumed.
+
+# Layout experiment (2026-12-09, `layout-x/`, not reviewed)
+
+`layout-x/` holds a copy of the a′ generator with options, a byte breakdown of the 98,690 B transaction, and the
+results. The files above are unchanged and still give 98,690 B. Measured with the options on (24 statements, 1
+transaction, 12 inputs): 93,658 B without any new cross-input value, 92,467 B with one (the periodic columns at ζ,
+published by CODE 1). All of the saving is code bytes. The pq-wrap layout options (`sib`, `lad`, `state`, `cap`)
+do not help a one-transaction plan. See [`layout-x/NOTES.md`](layout-x/NOTES.md) for the numbers, the arguments
+and what was not built.
+

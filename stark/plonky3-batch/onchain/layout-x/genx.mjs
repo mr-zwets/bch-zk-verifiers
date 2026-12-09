@@ -29,11 +29,11 @@ import {asm, Stk} from '../lib/asm.mjs';
 import {compileSlp, V, K, op, chk, add, sub, mul, modp, sum, ex} from '../lib/slp.mjs';
 import {PB, SB, mulU} from '../gen.mjs';
 import {makeGenN} from '../genn.mjs';
-import {P, inv, g2, sha, OPS} from '../modeln.mjs';
+import {P, inv, g2, sha, pw, md, OPS} from '../modeln.mjs';
 import {ctxCode} from '../ctx.mjs';
 import {encodeDataPush} from '@bitauth/libauth';
 import {readFileSync} from 'node:fs';
-import {compactTable} from './compact.mjs';
+import {compactTable, tokens} from './compact.mjs';
 const PROFILE_FILE = new URL('./exec-profile.json', import.meta.url).pathname;
 const profileKey = (opt = {}) => Object.entries(opt).filter(([k]) => !/^(compact|l[hcfq]|maxN)$/.test(k)).sort().map(([k, v]) => `${k}=${v}`).join(',') || 'base';
 const unrle = (r) => r.flatMap(([x, n]) => Array(n).fill(x));
@@ -71,6 +71,11 @@ export function buildA(vk, pis, plan, opts = {}) {
     if (next !== vk.Q) throw new Error(`plan: query ranges cover [0, ${next})`); }
   const T = plan.txs.length, thread = plan.thread, nc = plan.nc;
   const X = plan.opt ?? {};   // layout experiment options (NOTES.md); none = the baseline generator
+  // opt.pub: CODE 1 publishes PER, the periodic columns at zeta (push between its blob and ACC), and checks it; the
+  // other inputs that evaluate constraints (CODE j > 1, HEAD with opt.hpart) read PER instead of recomputing it
+  const PUB = !!X.pub;
+  if (PUB && T > 1) throw new Error('opt.pub: one-transaction plans only');
+  let perOrder = null;   // periodic column indices in the order of the packed rows (set when AIRPRE is built)
   if (T > 1 && !thread) throw new Error('plan: several transactions need the NFT thread');
   const parts = plan.parts;
   if (parts.length !== nc) throw new Error('plan: one constraint range per CODE input');
@@ -111,6 +116,16 @@ export function buildA(vk, pis, plan, opts = {}) {
     return (F[key] = defFn(key, s.bytes()));
   };
   const parseHead = (S) => S.raw([parser('PARSE_H', 0, hItems), 'INVOKE'], 0, hNames);
+  // opt.pub: PER from CODE 1's unlocking. CODE 1 pins DEPTH 3 and the sizes of PER and ACC, so its unlocking ends
+  // with the PER push and the ACC push (25 B); both push headers are checked here
+  const parsePer = (S) => {
+    if (!F.PARSE_P) {
+      const pf = pushPrefix(perB), s = new Stk([]);
+      s.raw([1, 'INPUTBYTECODE', 'SIZE', pf.length + perB + 25, 'SUB', 'SPLIT', 'NIP', pf.length, 'SPLIT', 'SWAP', Uint8Array.from(pf), 'EQUALVERIFY', perB, 'SPLIT', 1, 'SPLIT', 'DROP', Uint8Array.of(0x18), 'EQUALVERIFY'], 0, ['PERB']);
+      F.PARSE_P = defFn('PARSE_P', s.bytes());
+    }
+    S.raw([F.PARSE_P, 'INVOKE'], 0, ['PERB']);
+  };
   const parseFin = (S) => S.raw([parser('PARSE_F', FIN_IN, fItems), 'INVOKE'], 0, ['FIN', 'TBL']);
   // transcript: NF lanes (< p), CTX lanes (< 2^56), then the S5 transcript (keeps ROOTS OOD FROOTS FIN; G kept)
   const trn = (S) => shared(S, 'TRN', tRegion, (s) => {
@@ -129,9 +144,11 @@ export function buildA(vk, pis, plan, opts = {}) {
   // region [OOD al ze nf0..3] -> [al nf.. Dd sel.. periodic.. opened values]
   const perNames = I.periodic.map((_, k) => names(`pa${k}_`, D));
   const used = new Set(I.dag.nodes.map((nd) => `${nd.op}:${nd.row ?? ''}`));
-  const airPre = (S) => shared(S, 'AIRPRE', ['OOD', ...alpha, ...zeta, ...names('nf', 4)], (s) => {
+  const perB = I.periodic.length * e8;
+  const perItems = () => { if (!perOrder) throw new Error('opt.pub: AIRPRE must be built first'); return Array.from({length: D}, (_, c) => perOrder.map((k) => perNames[k][c])).flat(); };
+  const airPre = (S, read = false) => shared(S, read ? 'AIRPRE2' : 'AIRPRE', ['OOD', ...alpha, ...zeta, ...names('nf', 4), ...(read ? ['PERB'] : [])], (s) => {
     const b = new PB(D, F);
-    const needZ = new Set([I.logN, ...I.periodic.map((pc) => I.logN - pc.lm)]);
+    const needZ = new Set([I.logN, ...(read ? [] : I.periodic.map((pc) => I.logN - pc.lm))]);
     const zp = {0: zeta}; let cur = zeta;
     for (let i = 1; i <= I.logN; i++) { cur = b.sq(cur); zp[i] = cur; }
     const D1 = subBase(b, zeta, 1n);
@@ -144,14 +161,97 @@ export function buildA(vk, pis, plan, opts = {}) {
     bi.mul(zh, D2, names('sf', D)); bi.mul(zh, D1, names('sl', D)); bi.mul(Dd, D2, names('st', D));
     compileSlp(s, bi.prog, {keep: [...s.st, ...Dd, ...names('sf', D), ...names('sl', D), ...names('st', D)]});
     // keep only what the periodic columns still need (zeta^(n / period)); D1 shares ze1, ze2 with zeta
-    const perZ = new Set(I.periodic.map((pc) => I.logN - pc.lm));
+    const perZ = new Set(read ? [] : I.periodic.map((pc) => I.logN - pc.lm));
     if (s.has(D1[0])) s.drop(D1[0]);
     for (const k of Object.keys(zp)) if (!perZ.has(+k)) for (const x of zp[k]) if (s.has(x)) s.drop(x);
     // periodic columns (genn: a loop over the period with run-time packed coefficients)
     const lms = [...new Set(I.periodic.map((c) => c.lm))];
+    if (PUB && lms.length !== 1) throw new Error('opt.pub: one period only');
+    // opt.pub, reader: PERB (CODE 1's PER push, 8-byte lanes; CODE 1 checked that they are the canonical values)
+    if (read) { s.roll('PERB'); s.raw([F.RDV, 'INVOKE'], 1, perItems()); } else
+    if (X.per) for (const lm of lms) {
+      // opt.per: the periodic columns of period m = 2^lm in the Lagrange basis of the order-m subgroup (NOTES.md).
+      //   g_c(y) = sum_r w_{c,r} N_r(y),  N_r(y) = prod_{j != r} (y - om^j),  w_{c,r} = g_c(om^r) om^r / m
+      // Pass 1 (SUF) pushes suf_r = prod_{j > r} (y - om^j) on the alternate stack, r = m-1 .. 0. Pass 2 (LAG) walks
+      // r = 0 .. m-1 with pre_r = prod_{j < r} (y - om^j): N_r = pre_r suf_r, and adds N_r times the packed row r.
+      const m = 1 << lm, y = zp[I.logN - lm];
+      const om = pw(I.gN, BigInt(1 << (I.logN - lm))), omInv = inv(om), mInv = inv(BigInt(m));
+      if (pw(om, BigInt(m)) !== 1n || pw(om, BigInt(m / 2)) !== P - 1n) throw new Error('opt.per: om is not a primitive m-th root of unity');
+      const horner = (coef, x) => { let a = 0n; for (let k = coef.length - 1; k >= 0; k--) a = md(a * x + BigInt(coef[k])); return a; };
+      const all = I.periodic.map((c, k) => [c, k]).filter(([c]) => c.lm === lm);
+      const wOf = new Map(all.map(([c, k]) => [k, Array.from({length: m}, (_, r) => md(horner(c.coef, pw(om, BigInt(r))) * pw(om, BigInt(r)) % P * mInv))]));
+      // the identity, checked at 2m points (two polynomials of degree < m that agree on more than m points are equal)
+      for (let t = 0; t < 2 * m; t++) {
+        const x = md(1234567n + 7919n * BigInt(t) * BigInt(t) + BigInt(t));
+        const N = Array.from({length: m}, (_, r) => { let a = 1n; for (let j = 0; j < m; j++) if (j !== r) a = md(a * md(x - pw(om, BigInt(j)) + P)); return a; });
+        for (const [c, k] of all) { let a = 0n; for (let r = 0; r < m; r++) a = md(a + wOf.get(k)[r] * N[r]); if (a !== horner(c.coef, x)) throw new Error('opt.per: Lagrange form differs from the coefficient form'); }
+      }
+      // column order in the packed rows: trailing zero columns of a row are not stored; a deterministic local search
+      const rowLen = (order, r) => { let n = order.length; while (n > 0 && wOf.get(order[n - 1])[r] === 0n) n--; return Math.max(n, 1); };
+      const costOf = (order) => { let t = 0; for (let r = 0; r < m; r++) { const n = 8 * rowLen(order, r); t += n + (n <= 75 ? 1 : 2); } return t; };
+      let order = all.map(([, k]) => k).sort((a, b) => wOf.get(b).filter((x) => x).length - wOf.get(a).filter((x) => x).length || a - b);
+      for (let better = true; better;) {
+        better = false;
+        for (let i = 0; i < order.length && !better; i++) for (let j = 0; j < order.length && !better; j++) {
+          if (i === j) continue;
+          const o2 = [...order]; const [x] = o2.splice(i, 1); o2.splice(j, 0, x);
+          if (costOf(o2) < costOf(order)) { order = o2; better = true; }
+        }
+      }
+      const cols = order.map((k) => [I.periodic[k], k]), nC = cols.length;
+      perOrder = order;
+      for (let r = m - 1; r >= 0; r--) s.push(Buffer.concat(order.slice(0, rowLen(order, r)).map((k) => le8b(wOf.get(k)[r]))), `ck${lm}_${r}`);
+      // pass 1: suffix products to the alternate stack
+      s.push(1, 's0'); s.push(0, 's1'); s.push(0, 's2'); s.push(pw(om, BigInt(m - 1)), 'wj');
+      y.forEach((x, c) => s.pick(x, 'py' + c));
+      const st1 = [...names('s', D), 'wj', ...names('py', D)];
+      const dOf = (bb) => [bb.red(add(sub(V('py0'), V('wj')), K(P)), 'd0'), ...names('py', D).slice(1)];
+      const k1 = `SUF${lm}`;
+      if (!F[k1]) F[k1] = defFn(k1, localFn([...st1, 'n'], (t) => {
+        for (const x of names('s', D)) { t.pick(x); t.raw(['TOALTSTACK'], 1); }
+        const bb = new PB(D, F);
+        bb.mul(names('s', D), dOf(bb), names('sn', D)); bb.mm('wj', K(omInv), 'wn');
+        compileSlp(t, bb.prog, {keep: names('py', D)});
+        names('sn', D).forEach((x, c) => t.rename(x, 's' + c)); t.rename('wn', 'wj');
+        t.roll('n'); t.raw(['1SUB'], 1, ['n']);
+        t.arrange([...st1, 'n']);
+        return [...st1, 'n'];
+      }));
+      s.raw([m - 1, 'BEGIN', F[k1], 'INVOKE', 'DUP', 'NOT', 'UNTIL', 'DROP'], st1.length, st1);
+      for (const x of names('s', D)) { s.roll(x); s.raw(['TOALTSTACK'], 1); }
+      s.drop('wj');
+      // pass 2: N_r = pre_r suf_r, pk_c += N_r[c] * (row r packed in SB-byte slots)
+      for (let c = 0; c < D; c++) s.push(0, 'pk' + c);
+      s.push(1, 'p0'); s.push(0, 'p1'); s.push(0, 'p2'); s.push(1, 'wj');
+      const st2 = [...names('py', D), ...names('pk', D), ...names('p', D), 'wj'];
+      const k2 = `LAG${lm}`;
+      if (!F[k2]) F[k2] = defFn(k2, localFn(['ck', ...st2, 'n'], (t) => {
+        t.raw(['FROMALTSTACK', 'FROMALTSTACK', 'FROMALTSTACK'], 0, ['u2', 'u1', 'u0']);
+        { const bb = new PB(D, F); bb.mul(names('p', D), names('u', D), names('N', D)); compileSlp(t, bb.prog, {keep: [...names('p', D), ...names('py', D), 'wj']}); }
+        t.roll('ck');
+        t.raw([new Uint8Array(0), 'SWAP', 'BEGIN', 8, 'SPLIT', 'SWAP', new Uint8Array(SB - 8), 'CAT', 'ROT', 'SWAP', 'CAT', 'SWAP', 'SIZE', 'NOT', 'UNTIL', 'DROP', 'BIN2NUM'], 1, ['K']);
+        for (let c = 0; c < D; c++) { t.roll('N' + c); t.pick('K'); t.raw(['MUL'], 2, ['t']); t.roll('pk' + c); t.raw(['ADD'], 2, ['pk' + c]); }
+        t.drop('K');
+        const bb = new PB(D, F);
+        bb.mul(names('p', D), dOf(bb), names('pn', D)); bb.mm('wj', K(om), 'wn');
+        compileSlp(t, bb.prog, {keep: names('py', D)});
+        names('pn', D).forEach((x, c) => t.rename(x, 'p' + c)); t.rename('wn', 'wj');
+        t.roll('n'); t.raw(['1SUB'], 1, ['n']);
+        t.arrange([...st2, 'n']);
+        return [...st2, 'n'];
+      }));
+      s.raw([m, 'BEGIN', F[k2], 'INVOKE', 'DUP', 'NOT', 'UNTIL', 'DROP'], m + st2.length, st2);
+      for (const x of [...names('p', D), 'wj', ...names('py', D)]) s.drop(x);
+      for (let c = 0; c < D; c++) {
+        s.roll('pk' + c);
+        s.raw([SB * nC, 'NUM2BIN', ...Array(nC - 1).fill([SB, 'SPLIT']).flat()], 1, cols.map((_, j) => `ps${j}`));
+        cols.forEach(([, k], j) => { s.roll(`ps${j}`); s.raw(['BIN2NUM', P, 'MOD'], 1, [perNames[k][c]]); });
+      }
+    } else
     for (const lm of lms) {
       const cols = I.periodic.map((c, k) => [c, k]).filter(([c]) => c.lm === lm);
       const m = 1 << lm, nC = cols.length, y = zp[I.logN - lm];
+      perOrder = cols.map(([, k]) => k);
       for (let k = m - 1; k >= 0; k--) s.push(Buffer.concat(cols.map(([c]) => le8b(c.coef[k]))), `ck${lm}_${k}`);
       for (let c = 0; c < D; c++) s.push(0, 'pk' + c);
       s.push(1, 'pc0'); s.push(0, 'pc1'); s.push(0, 'pc2');
@@ -217,7 +317,8 @@ export function buildA(vk, pis, plan, opts = {}) {
       // opt.hpart: HEAD's own range, on copies of OOD, alpha, zeta, NF (AIRPRE consumes its region); leaves ac0_*
       const before = S.st.length;
       for (const x of ['OOD', ...alpha, ...zeta, ...names('nf', 4)]) S.pick(x, x);
-      airPre(S);
+      if (PUB) parsePer(S);
+      airPre(S, PUB);
       g.dagProgram(S, I, leafOf, {alpha, Dd: names('Dd', D)}, {part: hpart});
       const nDrop = S.st.length - 3 - before;
       S.raw(['TOALTSTACK', 'TOALTSTACK', 'TOALTSTACK', nDrop, 'BEGIN', 'NIP', '1SUB', 'DUP', 'NOT', 'UNTIL', 'DROP', 'FROMALTSTACK', 'FROMALTSTACK', 'FROMALTSTACK'], nDrop + 3, names('ac0_', D));
@@ -284,15 +385,27 @@ export function buildA(vk, pis, plan, opts = {}) {
   };
   // CODE (kind 0): constraint range j
   const codeRole = (j) => {
-    const S = new Stk(['BLOB', 'ACC']);
-    S.emit('DEPTH', 2, 'NUMEQUALVERIFY');
+    const owner = PUB && j === 1, reader = PUB && j > 1;
+    const S = new Stk(owner ? ['BLOB', 'PER', 'ACC'] : ['BLOB', 'ACC']);
+    S.emit('DEPTH', S.st.length, 'NUMEQUALVERIFY');
     S.pick('ACC'); S.raw(['SIZE', 'NIP', 24, 'NUMEQUALVERIFY'], 1);
+    if (owner) { S.pick('PER'); S.raw(['SIZE', 'NIP', perB, 'NUMEQUALVERIFY'], 1); }
     parseHead(S); parseFin(S); S.drop('TBL');
     mark(S, 'entry');
     trn(S);
     mark(S, 'transcript');
-    dropAllBut(S, ['BLOB', 'ACC', 'OOD', ...alpha, ...zeta, /^nf\d$/]);
-    airPre(S);
+    dropAllBut(S, ['BLOB', 'PER', 'ACC', 'OOD', ...alpha, ...zeta, /^nf\d$/]);
+    if (reader) parsePer(S);
+    airPre(S, reader);
+    if (owner) {
+      // the own PER push: the 8-byte lanes of the periodic values (reduced, non-negative: BIN2NUM P MOD in AIRPRE)
+      const items = perItems(), i0 = S.st.indexOf(items[0]);
+      if (items.some((x, k) => S.st[i0 + k] !== x)) throw new Error('opt.pub: periodic values are not contiguous');
+      const extra = S.st.length - (i0 + items.length);
+      S.push(new Uint8Array(0), 'pb'); S.push(items.length, 'n');
+      S.raw(['BEGIN', 'DUP', extra + 1, 'ADD', 'PICK', 9, 'NUM2BIN', 8, 'SPLIT', 'DROP', 'ROT', 'SWAP', 'CAT', 'SWAP', '1SUB', 'DUP', 'NOT', 'UNTIL', 'DROP'], 2, ['pb']);
+      S.roll('PER'); S.raw(['EQUALVERIFY'], 2);
+    }
     mark(S, 'air-pre');
     const res = g.dagProgram(S, I, leafOf, {alpha, Dd: names('Dd', D)}, {part: parts[j - 1]});
     mark(S, 'air-dag');
@@ -524,6 +637,9 @@ export function buildA(vk, pis, plan, opts = {}) {
   // D_RUN) keep their values. compactTable checks that inlining the helpers gives this table back, byte for byte.
   let table = [...fns.entries()].map(([name, f]) => ({name, id: f.id, body: f.body}));
   if (X.compact) {
+    // the dispatch is not in the table: it must not call a table function by a literal identifier (it would not be
+    // renumbered); its one OP_INVOKE is the computed role call
+    { const dt = tokens(dispatch); if (dt.some((t) => t.call !== undefined) || dt.filter((t) => t.computed).length !== 1) throw new Error('opt.compact: unexpected call in the dispatch'); }
     const co = typeof X.compact === 'object' ? {...X.compact} : {};
     if (X.maxN) co.maxN = X.maxN;
     if (X.compact === 'prof') {
@@ -543,7 +659,7 @@ export function buildA(vk, pis, plan, opts = {}) {
       reserved: [[100, 113], [ID_CODE, ID_CODE + nc]], hot: hotRe ? table.filter((f) => hotRe.test(f.name)).map((f) => f.name) : [], ...co});
   }
   const defs = table.map((f) => ({name: f.name, bytes: asm(f.body, f.id, 'DEFINE')}));
-  const LIM = 10_000 - 3 - 25;   // a CODE input's unlocking: the blob push and (kind 0) its 25-byte ACC push
+  const LIM = 10_000 - 3 - 25 - (PUB ? pushLen(perB) : 0);   // a CODE input's unlocking: the blob push, (kind 0) its 25-byte ACC push, (opt.pub) PER
   const total = defs.reduce((a, d) => a + d.bytes.length, 0) + dispatch.length;
   const target = Math.min(LIM, Math.ceil(total / nc) + (opts.blobSlack ?? 200));
   const blobs = Array.from({length: nc}, () => []);
@@ -564,7 +680,7 @@ export function buildA(vk, pis, plan, opts = {}) {
     code.map((_, i) => [ID_CODE + i + 1, 'INVOKE']));
   if (redeem.length > 201) throw new Error(`R is ${redeem.length} B > 201 (P2S)`);
   const defineBytes = code.reduce((a, c) => a + c.length, 0) + table.reduce((a, f) => a + f.body.length, 0);
-  return {code, redeem, fns, table, dispatch, g, nc, parts, hItems, fItems, inCount, FIN_IN, QRY0, codeTotal: total, defineBytes,
+  return {code, redeem, fns, table, dispatch, g, nc, parts, pub: PUB, perOrder, hItems, fItems, inCount, FIN_IN, QRY0, codeTotal: total, defineBytes,
     fnSizes: table.map((f) => [f.name, f.body.length]).sort((a, b) => b[1] - a[1])};
 }
 const le8b = (x) => { const b = Buffer.alloc(8); b.writeBigUInt64LE(BigInt(x)); return b; };

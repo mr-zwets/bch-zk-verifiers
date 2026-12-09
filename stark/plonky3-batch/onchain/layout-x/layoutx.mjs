@@ -46,12 +46,24 @@ export function programA(vk, pis, plan, opts = {}) {
   return cache.get(key);
 }
 
+// opt.pub: PER, the periodic columns at zeta (modela airPartsN's evaluation), lane by lane in the order of the packed
+// rows: for c in 0..2, for k in perOrder: 8 bytes LE. A proof whose transcript is rejected gets zeros.
+export function perBytes(vk, enc, perOrder) {
+  const F = vk.F, I = vk.inst[0];
+  if (!enc.c) return Buffer.alloc(I.periodic.length * 24);
+  const per = I.periodic.map(({lm, coef}) => {
+    const y = F.pow(enc.c.zeta, 1n << BigInt(I.logN - lm));
+    let acc = F.zero(); for (let k = coef.length - 1; k >= 0; k--) acc = F.add(F.mul(acc, y), F.lift(coef[k]));
+    return acc;
+  });
+  return Buffer.concat([0, 1, 2].flatMap((c) => perOrder.map((k) => { const b = Buffer.alloc(8); b.writeBigUInt64LE(per[k][c]); return b; })));
+}
 // witnesses: per transaction, per input, the pushed items (bottom first)
 export function witnessesA(vk, plan, pg, enc, pis) {
   const nf = u64s(pis.slice(4, 8)), ctx = u64s(pis.slice(8, 12));
   return plan.txs.map((tx, t) => [
     pg.hItems.map(([k]) => (k === 'NF' ? nf : k === 'CTXW' ? ctx : enc.PT[k])),
-    ...pg.code.map((c, j) => (t === 0 ? [c, enc.ACC[j]] : [c])),
+    ...pg.code.map((c, j) => (t === 0 ? [c, ...(pg.pub && j === 0 ? [perBytes(vk, enc, pg.perOrder)] : []), enc.ACC[j]] : [c])),
     [enc.PT.FIN, enc.TBL],
     ...tx.qry.map(([lo, hi]) => { const it = []; for (let q = lo; q < hi; q++) it.push(enc.L[q], enc.PTH[q]); return it; }),
   ]);

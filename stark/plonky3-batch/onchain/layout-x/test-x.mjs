@@ -65,6 +65,7 @@ function layoutCases(vk, plan, v, file, dir, base, outs) {
   const nc = plan.nc, FIN = nc + 1, Q0 = nc + 2, T = plan.txs.length;
   const hIdx = (k) => ['ROOTS', 'OOD', 'BPOW', 'FROOTS', 'CPOW', 'QPOW', 'NF', 'CTXW'].indexOf(k);
   const m = (f) => (w) => { const x = cloneWit(w); f(x); return x; };
+  const A = (j) => (OPT.pub && j === 1 ? 2 : 1);   // index of ACC among CODE j's items (opt.pub: CODE 1 = blob, PER, ACC)
   // constants: TBL fields (FIN checks its own push), ACC (each CODE input checks its own), CTXW (final HEAD)
   let o = 0;
   for (const [nm, n, w] of vk.tblLayout) {
@@ -74,20 +75,20 @@ function layoutCases(vk, plan, v, file, dir, base, outs) {
   }
   add('constants', 'FIN: TBL truncated by one byte', {mutate: m((x) => { x[0][FIN][1] = x[0][FIN][1].subarray(0, -1); })});
   add('constants', 'FIN: TBL extended by one byte', {mutate: m((x) => { x[0][FIN][1] = Buffer.concat([x[0][FIN][1], Buffer.alloc(1)]); })});
-  for (let j = 1; j <= nc; j++) add('constants', `CODE ${j}: ACC byte 3 flipped`, {mutate: m((x) => { x[0][j][1] = flip(x[0][j][1], 3); })});
-  add('constants', 'CODE 1 and CODE 2: ACC values swapped', {mutate: m((x) => { [x[0][1][1], x[0][2][1]] = [x[0][2][1], x[0][1][1]]; })});
+  for (let j = 1; j <= nc; j++) add('constants', `CODE ${j}: ACC byte 3 flipped`, {mutate: m((x) => { x[0][j][A(j)] = flip(x[0][j][A(j)], 3); })});
+  add('constants', 'CODE 1 and CODE 2: ACC values swapped', {mutate: m((x) => { [x[0][1][A(1)], x[0][2][A(2)]] = [x[0][2][A(2)], x[0][1][A(1)]]; })});
   // ACC_1 + delta and ACC_2 - alpha^(C - hi_1) delta: HEAD's sum still holds; each CODE input checks its own push
   add('constants', 'CODE: ACC_1 + 1 and ACC_2 compensated (HEAD sum unchanged)', {mutate: (w, enc) => {
     const F = vk.F, t = enc.t; const x = cloneWit(w);
     const rd = (b) => [0, 1, 2].map((k) => b.readBigUInt64LE(8 * k));
     const wr = (a) => Buffer.concat(a.map((y) => { const b = Buffer.alloc(8); b.writeBigUInt64LE(y); return b; }));
-    const a1 = rd(x[0][1][1]), a2 = rd(x[0][2][1]);
+    const a1 = rd(x[0][1][A(1)]), a2 = rd(x[0][2][A(2)]);
     const e = BigInt(plan.parts[1][1] - plan.parts[0][1]);   // ACC_j enters HEAD's sum with alpha^(C - hi_j)
     const d = F.lift(1n);
-    x[0][1][1] = wr(F.add(a1, d)); x[0][2][1] = wr(F.sub(a2, F.mul(d, F.pow(t.alpha, e))));
+    x[0][1][A(1)] = wr(F.add(a1, d)); x[0][2][A(2)] = wr(F.sub(a2, F.mul(d, F.pow(t.alpha, e))));
     return x;
   }});
-  add('constants', 'CODE 1: ACC push missing', {mutate: m((x) => { x[0][1] = [x[0][1][0]]; })});
+  add('constants', 'CODE 1: ACC push missing', {mutate: m((x) => { x[0][1] = x[0][1].slice(0, -1); })});
   add('constants', 'HEAD: CTXW lane 0 byte 0 flipped', {mutate: m((x) => { for (const tx of x) tx[0][hIdx('CTXW')] = flip(tx[0][hIdx('CTXW')], 0); })});
   add('constants', 'HEAD: NF lane 0 byte 0 flipped', {mutate: m((x) => { for (const tx of x) tx[0][hIdx('NF')] = flip(tx[0][hIdx('NF')], 0); })});
   // HEAD and FIN proof data
@@ -121,9 +122,26 @@ function layoutCases(vk, plan, v, file, dir, base, outs) {
     add('xopt', 'QRY: path one byte short', {mutate: m((x) => { x[0][Q0][1] = x[0][Q0][1].subarray(0, -1); })});
     add('xopt', 'QRY: path one byte long', {mutate: m((x) => { x[0][Q0][1] = Buffer.concat([x[0][Q0][1], Buffer.alloc(1)]); })});
     add('xopt', 'QRY: path of the first tree rotated by one digest', {mutate: m((x) => { const b = Buffer.from(x[0][Q0][1]); const l0 = (vk.trees[0].depth - vk.trees[0].capH) * 32; const t = Buffer.concat([b.subarray(32, l0), b.subarray(0, 32)]); t.copy(b, 0); x[0][Q0][1] = b; })});
-    for (let j = 1; j <= nc; j++) add('xopt', `CODE ${j}: ACC limb 2 + 1`, {mutate: m((x) => { const b = Buffer.from(x[0][j][1]); b.writeBigUInt64LE((b.readBigUInt64LE(16) + 1n) % P, 16); x[0][j][1] = b; })});
-    add('xopt', 'CODE 2: ACC replaced by zero', {mutate: m((x) => { x[0][2][1] = Buffer.alloc(24); })});
-    add('xopt', 'CODE 1: ACC + p in limb 0 (non-canonical)', {mutate: m((x) => { const b = Buffer.from(x[0][1][1]); const v = b.readBigUInt64LE(0) + P; if (v < (1n << 64n)) b.writeBigUInt64LE(v, 0); else b[0] ^= 1; x[0][1][1] = b; })});
+    if (OPT.pub) {
+      // PER (CODE 1's second item): CODE 1 owns it; `owner: 1` asserts that input 1 itself rejects
+      const per = (f) => ({owner: 1, mutate: m((x) => { x[0][1][1] = f(Buffer.from(x[0][1][1])); })});
+      add('xopt', 'CODE 1: PER byte 0 flipped', per((b) => flip(b, 0)));
+      add('xopt', 'CODE 1: PER last byte flipped', per((b) => flip(b, -1)));
+      add('xopt', 'CODE 1: PER byte 100 flipped', per((b) => flip(b, 100)));
+      add('xopt', 'CODE 1: PER lanes 0 and 1 swapped', per((b) => { const t = Buffer.from(b.subarray(0, 8)); b.copy(b, 0, 8, 16); t.copy(b, 8); return b; }));
+      add('xopt', 'CODE 1: PER, first and last value swapped', per((b) => { const t = Buffer.from(b.subarray(0, 8)); b.copy(b, 0, b.length - 8); t.copy(b, b.length - 8); return b; }));
+      // (a lane v has a second 8-byte encoding v + p only if v < 2^32 - 1; the owner compares bytes, so it would be rejected)
+      add('xopt', 'CODE 1: PER lane 0 replaced by 2^64 - 1 (not below p)', per((b) => { b.fill(0xff, 0, 8); return b; }));
+      add('xopt', 'CODE 1: PER replaced by zeros', per((b) => Buffer.alloc(b.length)));
+      add('xopt', 'CODE 1: PER one byte short', per((b) => b.subarray(0, -1)));
+      add('xopt', 'CODE 1: PER one byte long', per((b) => Buffer.concat([b, Buffer.alloc(1)])));
+      add('xopt', 'CODE 1: PER push missing', {owner: 1, mutate: m((x) => { x[0][1].splice(1, 1); })});
+      add('xopt', 'CODE 1: PER and ACC pushed in the other order', {owner: 1, mutate: m((x) => { [x[0][1][1], x[0][1][2]] = [x[0][1][2], x[0][1][1]]; })});
+      add('xopt', 'CODE 2: an extra PER push (CODE 2 does not own one)', {owner: 2, mutate: m((x) => { x[0][2].splice(1, 0, Buffer.from(x[0][1][1])); })});
+    }
+    for (let j = 1; j <= nc; j++) add('xopt', `CODE ${j}: ACC limb 2 + 1`, {owner: j, mutate: m((x) => { const b = Buffer.from(x[0][j][A(j)]); b.writeBigUInt64LE((b.readBigUInt64LE(16) + 1n) % P, 16); x[0][j][A(j)] = b; })});
+    add('xopt', 'CODE 2: ACC replaced by zero', {mutate: m((x) => { x[0][2][A(2)] = Buffer.alloc(24); })});
+    add('xopt', 'CODE 1: ACC + p in limb 0 (non-canonical)', {mutate: m((x) => { const b = Buffer.from(x[0][1][A(1)]); const v = b.readBigUInt64LE(0) + P; if (v < (1n << 64n)) b.writeBigUInt64LE(v, 0); else b[0] ^= 1; x[0][1][A(1)] = b; })});
   }
   // the input graph and the code
   add('graph', 'CODE 1: code blob byte flipped', {mutate: m((x) => { x[0][1][0] = flip(x[0][1][0], 500); })});
@@ -147,7 +165,8 @@ function layoutCases(vk, plan, v, file, dir, base, outs) {
     add('mix', `HEAD from ${label}`, {mutate: (w) => { const x = cloneWit(w), y = ow(); x[0][0] = y[0][0]; return x; }});
     add('mix', `FIN from ${label}`, {mutate: (w) => { const x = cloneWit(w), y = ow(); x[0][FIN] = y[0][FIN]; return x; }});
     add('mix', `HEAD and FIN from ${label}`, {mutate: (w) => { const x = cloneWit(w), y = ow(); x[0][0] = y[0][0]; x[0][FIN] = y[0][FIN]; return x; }});
-    add('mix', `ACC of CODE 1 from ${label}`, {mutate: (w) => { const x = cloneWit(w), y = ow(); x[0][1][1] = y[0][1][1]; return x; }});
+    if (OPT.pub) add('mix', `PER of CODE 1 from ${label}`, {mutate: (w) => { const x = cloneWit(w), y = ow(); x[0][1][1] = y[0][1][1]; return x; }});
+    add('mix', `ACC of CODE 1 from ${label}`, {mutate: (w) => { const x = cloneWit(w), y = ow(); x[0][1][A(1)] = y[0][1][A(1)]; return x; }});
     add('mix', `one QRY input from ${label}`, {mutate: (w) => { const x = cloneWit(w), y = ow(); x[0][Q0 + 1] = y[0][Q0 + 1]; return x; }});
     if (T > 1) add('mix', `transaction 1 (all inputs) from ${label}, the NFT of this proof (replay)`, {mutate: (w) => { const x = cloneWit(w), y = ow(); x[1] = y[1]; return x; }});
     if (label.startsWith('another proof')) {
@@ -253,6 +272,13 @@ for (const f of files) {
     }
     const c = chainRun(vk, plan, buf, base, outs, false, {mutate: lc.mutate, txMutate: lc.txMutate, commitments: lc.commitments});
     if (lc.family === 'xopt' && same(c.sp.wit, validWit)) throw new Error(`test-x: the case "${lc.nm}" does not change the witness`);
+    // owner: the input that owns the tampered value must reject on its own (not only some reader)
+    if (lc.owner !== undefined) {
+      const ro = evaluateTxA(c.txs[0], 'looseStd')[lc.owner];
+      stats.ownerChecks = (stats.ownerChecks ?? 0) + 1;
+      record(file, lc.family, lc.nm, false, c.acc || ro.accepted, null, null, ro.accepted ? `OWNER input ${lc.owner} ACCEPTS` : `owner input ${lc.owner} rejects: ${String(ro.error).slice(0, 50)}`);
+      continue;
+    }
     record(file, lc.family, lc.nm, false, c.acc, null, null, c.acc ? '' : String(c.err ?? '').slice(0, 70));
   }
 }
