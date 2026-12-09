@@ -285,6 +285,38 @@ chain, the a′ model and the S3 reference (the last two only for proof-level ca
 - Assumption: the minting baton is created at deployment under R.
 - Replaying one valid proof in two final transactions is the nullifier set's job (Track 9), as for layouts b and b2.
 
+# Leaderboard entry: layout a′ for the benchmark tree T0 (`export-entry.mjs`)
+
+`export-entry.mjs` writes layout a′ as an entry directory for the STARK leaderboard of zk-verifier-bench
+(`stark/RULES.md` §3 there). It is the board's baseline entry.
+
+```sh
+node stark/plonky3-batch/onchain/export-entry.mjs <zk-verifier-bench checkout>            # writes stark/submission/<board>/layout-a-1tx-cap5
+node stark/plonky3-batch/onchain/export-entry.mjs <zk-verifier-bench checkout> --check    # rebuilds and compares every file
+node stark/plonky3-batch/onchain/export-entry.mjs <zk-verifier-bench checkout> --plan 2tx --out <dir>   # the 2-transaction plan (a test fixture of the bench)
+```
+
+- **Inputs** come from the bench's statement package: `vk/Z128+cap=5.json` (set, shape, constraint DAG) and
+  `tree.json` (ROOT of T0). ROOT is the only statement value in the code, so one code set serves every
+  statement of the tree. NF and CTX are witness items, as before.
+- **Output:** `plan.json`, `code/R.hex`, `code/blob1.hex`, `code/blob2.hex`, `encode.mjs` (from `entry/encode.mjs`),
+  `layout.json`, `vk.json`, `lib/` (the model files the encoder imports, byte-identical), `claims.json`,
+  `ARGUMENT.md` (from `entry/ARGUMENT.md`) and `SOURCE.json` (hashes of the inputs, the generator files and the
+  copies). The output has no time or commit id in it: the same inputs give the same bytes.
+- **The generator is unchanged.** With the ROOT of S7 statement 0 the same call gives R and both blobs
+  byte-identical to the code of the S7 and S8b suites (checked 2026-12-09). The T0 code differs in the four ROOT
+  lanes and in R's two blob hashes.
+- **Statement tokens.** The 1-transaction plan marks funding output 0 with `statementTokens`: when a statement pays
+  out a token, the bench puts that token on the coin of input 0. R does not read input tokens. The token output is
+  bound through CTX. The 2-transaction plan's final transaction forbids token outputs (NFT thread), so it rejects
+  such statements.
+- **Measured by the bench's scorer** (`pnpm stark:score`, 24 public and 16 fresh statements of T0, 2026-12-09):
+  every gate passes; 98,690 / 98,724 / 98,734 / 98,770 B of transaction for the four output profiles; score
+  100,340 B with the 12 funding outputs; the same unlocking lengths in all 40 runs; QRY inputs at 90.40–91.02 % of
+  their op-cost budget; 51,008 tampered runs rejected, none accepted. The suites of this folder (`test-a.mjs`) were
+  not run on the T0 code.
+- The checkout must resolve `@bitauth/libauth` (push encoding only).
+
 # Track 8 S8b: interpreter residue fix and the post-fix re-run
 
 test-b.json, test-b2-prod.json, test-ctx.txt and model-agree-n.txt were regenerated post-fix with identical output (logs dated after 12d47d4), so git shows no change for them.
