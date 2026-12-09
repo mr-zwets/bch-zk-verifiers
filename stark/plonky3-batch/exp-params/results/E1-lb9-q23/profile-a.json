@@ -1,0 +1,554 @@
+{
+ "vector": "m1-x-0-Z128_cap5_q23_qpow26_cpow10_bpow20.json",
+ "plan": [
+  {
+   "qry": [
+    [
+     0,
+     3
+    ],
+    [
+     3,
+     6
+    ],
+    [
+     6,
+     9
+    ],
+    [
+     9,
+     12
+    ],
+    [
+     12,
+     15
+    ],
+    [
+     15,
+     18
+    ],
+    [
+     18,
+     21
+    ],
+    [
+     21,
+     23
+    ]
+   ]
+  }
+ ],
+ "parts": [
+  [
+   0,
+   21
+  ],
+  [
+   21,
+   53
+  ]
+ ],
+ "code": [
+  9297,
+  9299
+ ],
+ "redeem": 118,
+ "fnSizes": [
+  [
+   "AIRPRE",
+   3762
+  ],
+  [
+   "QA",
+   3198
+  ],
+  [
+   "ROLE0_0",
+   2033
+  ],
+  [
+   "FINR",
+   1806
+  ],
+  [
+   "CODE1",
+   1675
+  ],
+  [
+   "CODE2",
+   1519
+  ],
+  [
+   "TRN",
+   967
+  ],
+  [
+   "QROLE",
+   746
+  ],
+  [
+   "PER5_11",
+   251
+  ],
+  [
+   "FOLD3",
+   159
+  ],
+  [
+   "PAIRK",
+   153
+  ],
+  [
+   "TBL4",
+   118
+  ],
+  [
+   "D_SUBL",
+   105
+  ],
+  [
+   "MULE",
+   103
+  ],
+  [
+   "D_RSUBL",
+   102
+  ],
+  [
+   "D_SUB",
+   83
+  ],
+  [
+   "SUBE",
+   81
+  ],
+  [
+   "F4",
+   80
+  ],
+  [
+   "PARSE_H",
+   79
+  ],
+  [
+   "AS2_0",
+   78
+  ],
+  [
+   "D_NEG",
+   74
+  ],
+  [
+   "D_ADDL",
+   72
+  ],
+  [
+   "HG",
+   68
+  ],
+  [
+   "AS2_1",
+   66
+  ],
+  [
+   "PKL",
+   63
+  ],
+  [
+   "TBL3",
+   57
+  ],
+  [
+   "D_MK1",
+   57
+  ],
+  [
+   "D_MK8",
+   57
+  ],
+  [
+   "COLSK",
+   55
+  ],
+  [
+   "D_ADD",
+   50
+  ],
+  [
+   "ADDE",
+   48
+  ],
+  [
+   "MULF",
+   47
+  ],
+  [
+   "KR_1",
+   47
+  ],
+  [
+   "F2",
+   44
+  ],
+  [
+   "KR_0",
+   43
+  ],
+  [
+   "PARSE_F",
+   28
+  ],
+  [
+   "D_MULL",
+   27
+  ],
+  [
+   "F1",
+   26
+  ],
+  [
+   "D_LD",
+   24
+  ],
+  [
+   "ENC",
+   23
+  ],
+  [
+   "POPB",
+   18
+  ],
+  [
+   "D_LDB",
+   18
+  ],
+  [
+   "POP8",
+   16
+  ],
+  [
+   "PW",
+   14
+  ],
+  [
+   "RDV",
+   13
+  ],
+  [
+   "MM",
+   12
+  ],
+  [
+   "D_CK1",
+   12
+  ],
+  [
+   "D_CK8",
+   12
+  ],
+  [
+   "SQE",
+   9
+  ],
+  [
+   "D_RUN",
+   9
+  ],
+  [
+   "ROLE0_10",
+   7
+  ],
+  [
+   "ROLE0_11",
+   7
+  ],
+  [
+   "ROLE0_9",
+   6
+  ],
+  [
+   "F8",
+   5
+  ],
+  [
+   "F16",
+   5
+  ],
+  [
+   "D_MUL",
+   5
+  ],
+  [
+   "ROLE0_4",
+   5
+  ],
+  [
+   "ROLE0_5",
+   5
+  ],
+  [
+   "ROLE0_6",
+   5
+  ],
+  [
+   "ROLE0_7",
+   5
+  ],
+  [
+   "ROLE0_8",
+   5
+  ],
+  [
+   "ROLE0_1",
+   3
+  ],
+  [
+   "ROLE0_2",
+   3
+  ],
+  [
+   "ROLE0_3",
+   3
+  ]
+ ],
+ "dag": [
+  {
+   "instance": 0,
+   "part": [
+    0,
+    21
+   ],
+   "steps": 372,
+   "progBytes": 1218,
+   "chunks": 32,
+   "registers": 32,
+   "leafCopies": 33,
+   "stackAtStart": 189,
+   "maxDepth": 285
+  },
+  {
+   "instance": 0,
+   "part": [
+    21,
+    53
+   ],
+   "steps": 322,
+   "progBytes": 1079,
+   "chunks": 28,
+   "registers": 20,
+   "leafCopies": 33,
+   "stackAtStart": 189,
+   "maxDepth": 249
+  }
+ ],
+ "rows": [
+  {
+   "input": 0,
+   "role": "HEAD",
+   "unlocking": 6454,
+   "opStd": 1267514,
+   "opBchnAdjusted": 1304386,
+   "phases": {
+    "entry": 238082,
+    "transcript": 218647,
+    "air": 792840,
+    "cleanup": 17945
+   }
+  },
+  {
+   "input": 1,
+   "role": "CODE1",
+   "unlocking": 9325,
+   "opStd": 5433770,
+   "opBchnAdjusted": 5470642,
+   "phases": {
+    "entry": 258543,
+    "transcript": 218647,
+    "air-pre": 1514283,
+    "air-dag": 3376697,
+    "cleanup": 65600
+   }
+  },
+  {
+   "input": 2,
+   "role": "CODE2",
+   "unlocking": 9327,
+   "opStd": 4943345,
+   "opBchnAdjusted": 4980217,
+   "phases": {
+    "entry": 258545,
+    "transcript": 218647,
+    "air-pre": 1514283,
+    "air-dag": 2886271,
+    "cleanup": 65599
+   }
+  },
+  {
+   "input": 3,
+   "role": "FIN",
+   "unlocking": 6459,
+   "opStd": 3716163,
+   "opBchnAdjusted": 3753035,
+   "phases": {
+    "entry": 240499,
+    "transcript": 218646,
+    "deep-points": 96706,
+    "a-sums": 3105967,
+    "tbl": 53643,
+    "cleanup": 702
+   }
+  },
+  {
+   "input": 4,
+   "role": "QRY",
+   "unlocking": 8322,
+   "opStd": 6035440,
+   "opBchnAdjusted": 6072312,
+   "phases": {
+    "entry": 317621,
+    "row-keys": 1403716,
+    "unpack": 1262674,
+    "consts": 0,
+    "q-x": 664740,
+    "q-deep": 776038,
+    "q-folds": 381471,
+    "q-final+paths": 814168,
+    "queries": 312731,
+    "cleanup": 102281
+   }
+  },
+  {
+   "input": 5,
+   "role": "QRY",
+   "unlocking": 8322,
+   "opStd": 6032706,
+   "opBchnAdjusted": 6069578,
+   "phases": {
+    "entry": 317623,
+    "row-keys": 1403716,
+    "unpack": 1262674,
+    "consts": 0,
+    "q-x": 665089,
+    "q-deep": 775134,
+    "q-folds": 381893,
+    "q-final+paths": 812387,
+    "queries": 311909,
+    "cleanup": 102281
+   }
+  },
+  {
+   "input": 6,
+   "role": "QRY",
+   "unlocking": 8322,
+   "opStd": 6036457,
+   "opBchnAdjusted": 6073329,
+   "phases": {
+    "entry": 317623,
+    "row-keys": 1403716,
+    "unpack": 1262674,
+    "consts": 0,
+    "q-x": 668114,
+    "q-deep": 775788,
+    "q-folds": 381104,
+    "q-final+paths": 814843,
+    "queries": 310314,
+    "cleanup": 102281
+   }
+  },
+  {
+   "input": 7,
+   "role": "QRY",
+   "unlocking": 8322,
+   "opStd": 6035328,
+   "opBchnAdjusted": 6072200,
+   "phases": {
+    "entry": 317623,
+    "row-keys": 1403716,
+    "unpack": 1262674,
+    "consts": 0,
+    "q-x": 665319,
+    "q-deep": 775591,
+    "q-folds": 380341,
+    "q-final+paths": 814686,
+    "queries": 313097,
+    "cleanup": 102281
+   }
+  },
+  {
+   "input": 8,
+   "role": "QRY",
+   "unlocking": 8322,
+   "opStd": 6036052,
+   "opBchnAdjusted": 6072924,
+   "phases": {
+    "entry": 317623,
+    "row-keys": 1403716,
+    "unpack": 1262674,
+    "consts": 0,
+    "q-x": 663569,
+    "q-deep": 775178,
+    "q-folds": 381310,
+    "q-final+paths": 816114,
+    "queries": 313587,
+    "cleanup": 102281
+   }
+  },
+  {
+   "input": 9,
+   "role": "QRY",
+   "unlocking": 8322,
+   "opStd": 6035269,
+   "opBchnAdjusted": 6072141,
+   "phases": {
+    "entry": 317623,
+    "row-keys": 1403716,
+    "unpack": 1262674,
+    "consts": 0,
+    "q-x": 664070,
+    "q-deep": 775658,
+    "q-folds": 381033,
+    "q-final+paths": 817543,
+    "queries": 310671,
+    "cleanup": 102281
+   }
+  },
+  {
+   "input": 10,
+   "role": "QRY",
+   "unlocking": 8322,
+   "opStd": 6032973,
+   "opBchnAdjusted": 6069845,
+   "phases": {
+    "entry": 317623,
+    "row-keys": 1403716,
+    "unpack": 1262674,
+    "consts": 0,
+    "q-x": 664828,
+    "q-deep": 777181,
+    "q-folds": 380832,
+    "q-final+paths": 813423,
+    "queries": 310415,
+    "cleanup": 102281
+   }
+  },
+  {
+   "input": 11,
+   "role": "QRY",
+   "unlocking": 5548,
+   "opStd": 5050261,
+   "opBchnAdjusted": 5087133,
+   "phases": {
+    "entry": 314655,
+    "row-keys": 1403716,
+    "unpack": 1262674,
+    "consts": 0,
+    "q-x": 338892,
+    "q-deep": 517250,
+    "q-folds": 254562,
+    "q-final+paths": 543381,
+    "queries": 312850,
+    "cleanup": 102281
+   }
+  }
+ ]
+}

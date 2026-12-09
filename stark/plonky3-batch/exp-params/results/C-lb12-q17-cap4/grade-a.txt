@@ -1,0 +1,44 @@
+m1-x-0-Z128_cap4_lb12_q17_qpow28_cpow15_bpow24.json 1tx: ACCEPTED 1 tx, 10 inputs, 85691 B, whole-tx true, max 99.71% of an input's budget, op-cost (BCHN-adj.) 52412647, spec true
+m1-x-0-Z128_cap4_lb12_q17_qpow28_cpow15_bpow24.json 2tx: ACCEPTED 2 tx, 14 inputs, 79810 + 36548 B, whole-tx true/true, max 99.74% of an input's budget, op-cost (BCHN-adj.) 57106070, spec true
+m1-x-10-Z128_cap4_lb12_q17_qpow28_cpow15_bpow24.json 1tx: ACCEPTED 1 tx, 10 inputs, 85691 B, whole-tx true, max 99.72% of an input's budget, op-cost (BCHN-adj.) 52406523, spec true
+m1-x-10-Z128_cap4_lb12_q17_qpow28_cpow15_bpow24.json 2tx: ACCEPTED 2 tx, 14 inputs, 79810 + 36548 B, whole-tx true/true, max 99.74% of an input's budget, op-cost (BCHN-adj.) 57098481, spec true
+m1-x-11-Z128_cap4_lb12_q17_qpow28_cpow15_bpow24.json 1tx: ACCEPTED 1 tx, 10 inputs, 85691 B, whole-tx true, max 99.95% of an input's budget, op-cost (BCHN-adj.) 52492969, spec true
+m1-x-11-Z128_cap4_lb12_q17_qpow28_cpow15_bpow24.json 2tx: ACCEPTED 2 tx, 14 inputs, 79810 + 36548 B, whole-tx true/true, max 99.97% of an input's budget, op-cost (BCHN-adj.) 57195415, spec true
+m1-x-12-Z128_cap4_lb12_q17_qpow28_cpow15_bpow24.json 1tx: ACCEPTED 1 tx, 10 inputs, 85691 B, whole-tx true, max 99.85% of an input's budget, op-cost (BCHN-adj.) 52456889, spec true
+m1-x-12-Z128_cap4_lb12_q17_qpow28_cpow15_bpow24.json 2tx: ACCEPTED 2 tx, 14 inputs, 79810 + 36548 B, whole-tx true/true, max 99.87% of an input's budget, op-cost (BCHN-adj.) 57155134, spec true
+m1-x-13-Z128_cap4_lb12_q17_qpow28_cpow15_bpow24.json 1tx: ACCEPTED 1 tx, 10 inputs, 85691 B, whole-tx true, max 99.61% of an input's budget, op-cost (BCHN-adj.) 52369607, spec true
+m1-x-13-Z128_cap4_lb12_q17_qpow28_cpow15_bpow24.json 2tx: ACCEPTED 2 tx, 14 inputs, 79810 + 36548 B, whole-tx true/true, max 99.63% of an input's budget, op-cost (BCHN-adj.) 57056185, spec true
+m1-x-14-Z128_cap4_lb12_q17_qpow28_cpow15_bpow24.json 1tx: ACCEPTED 1 tx, 10 inputs, 85691 B, whole-tx true, max 99.84% of an input's budget, op-cost (BCHN-adj.) 52463165, spec true
+m1-x-14-Z128_cap4_lb12_q17_qpow28_cpow15_bpow24.json 2tx: ACCEPTED 2 tx, 14 inputs, 79810 + 36548 B, whole-tx true/true, max 99.86% of an input's budget, op-cost (BCHN-adj.) 57162885, spec true
+m1-x-15-Z128_cap4_lb12_q17_qpow28_cpow15_bpow24.json 1tx: ACCEPTED 1 tx, 10 inputs, 85691 B, whole-tx true, max 99.82% of an input's budget, op-cost (BCHN-adj.) 52449245, spec true
+m1-x-15-Z128_cap4_lb12_q17_qpow28_cpow15_bpow24.json 2tx: ACCEPTED 2 tx, 14 inputs, 79810 + 36548 B, whole-tx true/true, max 99.84% of an input's budget, op-cost (BCHN-adj.) 57146299, spec true
+m1-x-1-Z128_cap4_lb12_q17_qpow28_cpow15_bpow24.json 1tx: ACCEPTED 1 tx, 10 inputs, 85691 B, whole-tx true, max 99.83% of an input's budget, op-cost (BCHN-adj.) 52462857, spec true
+m1-x-1-Z128_cap4_lb12_q17_qpow28_cpow15_bpow24.json 2tx: ACCEPTED 2 tx, 14 inputs, 79810 + 36548 B, whole-tx true/true, max 99.85% of an input's budget, op-cost (BCHN-adj.) 57160766, spec true
+m1-x-2-Z128_cap4_lb12_q17_qpow28_cpow15_bpow24.json 1tx: ACCEPTED 1 tx, 10 inputs, 85691 B, whole-tx true, max 99.87% of an input's budget, op-cost (BCHN-adj.) 52449450, spec true
+m1-x-2-Z128_cap4_lb12_q17_qpow28_cpow15_bpow24.json 2tx: ACCEPTED 2 tx, 14 inputs, 79810 + 36548 B, whole-tx true/true, max 99.89% of an input's budget, op-cost (BCHN-adj.) 57147746, spec true
+m1-x-3-Z128_cap4_lb12_q17_qpow28_cpow15_bpow24.json 1tx: ACCEPTED 1 tx, 10 inputs, 85691 B, whole-tx true, max 99.86% of an input's budget, op-cost (BCHN-adj.) 52466633, spec true
+m1-x-3-Z128_cap4_lb12_q17_qpow28_cpow15_bpow24.json 2tx: ACCEPTED 2 tx, 14 inputs, 79810 + 36548 B, whole-tx true/true, max 99.88% of an input's budget, op-cost (BCHN-adj.) 57166386, spec true
+m1-x-4-Z128_cap4_lb12_q17_qpow28_cpow15_bpow24.json 1tx: ACCEPTED 1 tx, 10 inputs, 85691 B, whole-tx true, max 99.73% of an input's budget, op-cost (BCHN-adj.) 52413808, spec true
+m1-x-4-Z128_cap4_lb12_q17_qpow28_cpow15_bpow24.json 2tx: ACCEPTED 2 tx, 14 inputs, 79810 + 36548 B, whole-tx true/true, max 99.76% of an input's budget, op-cost (BCHN-adj.) 57106067, spec true
+m1-x-5-Z128_cap4_lb12_q17_qpow28_cpow15_bpow24.json 1tx: ACCEPTED 1 tx, 10 inputs, 85691 B, whole-tx true, max 99.76% of an input's budget, op-cost (BCHN-adj.) 52424871, spec true
+m1-x-5-Z128_cap4_lb12_q17_qpow28_cpow15_bpow24.json 2tx: ACCEPTED 2 tx, 14 inputs, 79810 + 36548 B, whole-tx true/true, max 99.78% of an input's budget, op-cost (BCHN-adj.) 57118568, spec true
+m1-x-6-Z128_cap4_lb12_q17_qpow28_cpow15_bpow24.json 1tx: ACCEPTED 1 tx, 10 inputs, 85691 B, whole-tx true, max 99.74% of an input's budget, op-cost (BCHN-adj.) 52420980, spec true
+m1-x-6-Z128_cap4_lb12_q17_qpow28_cpow15_bpow24.json 2tx: ACCEPTED 2 tx, 14 inputs, 79810 + 36548 B, whole-tx true/true, max 99.77% of an input's budget, op-cost (BCHN-adj.) 57113798, spec true
+m1-x-7-Z128_cap4_lb12_q17_qpow28_cpow15_bpow24.json 1tx: ACCEPTED 1 tx, 10 inputs, 85691 B, whole-tx true, max 99.84% of an input's budget, op-cost (BCHN-adj.) 52450251, spec true
+m1-x-7-Z128_cap4_lb12_q17_qpow28_cpow15_bpow24.json 2tx: ACCEPTED 2 tx, 14 inputs, 79810 + 36548 B, whole-tx true/true, max 99.86% of an input's budget, op-cost (BCHN-adj.) 57148099, spec true
+m1-x-8-Z128_cap4_lb12_q17_qpow28_cpow15_bpow24.json 1tx: ACCEPTED 1 tx, 10 inputs, 85691 B, whole-tx true, max 99.82% of an input's budget, op-cost (BCHN-adj.) 52436296, spec true
+m1-x-8-Z128_cap4_lb12_q17_qpow28_cpow15_bpow24.json 2tx: ACCEPTED 2 tx, 14 inputs, 79810 + 36548 B, whole-tx true/true, max 99.84% of an input's budget, op-cost (BCHN-adj.) 57131050, spec true
+m1-x-9-Z128_cap4_lb12_q17_qpow28_cpow15_bpow24.json 1tx: ACCEPTED 1 tx, 10 inputs, 85691 B, whole-tx true, max 99.79% of an input's budget, op-cost (BCHN-adj.) 52471314, spec true
+m1-x-9-Z128_cap4_lb12_q17_qpow28_cpow15_bpow24.json 2tx: ACCEPTED 2 tx, 14 inputs, 79810 + 36548 B, whole-tx true/true, max 99.82% of an input's budget, op-cost (BCHN-adj.) 57169811, spec true
+grade-a 1tx: 16/16 accepted; 1 tx, 10 inputs; tx bytes [[85691,85691]]; total [85691,85691]; op-cost BCHN-adj. total [52369607,52492969]; max input [99.61,99.95]%
+   HEAD: unlocking 4406-4406 B, op (BCHN-adj.) 1255795-1257736, 35.3-35.35% of budget, hash iterations <= 478
+   CODE1: unlocking 9253-9253 B, op (BCHN-adj.) 5413906-5423632, 72.81-72.95% of budget, hash iterations <= 477
+   CODE2: unlocking 9255-9255 B, op (BCHN-adj.) 4924083-4933292, 66.21-66.34% of budget, hash iterations <= 477
+   FIN: unlocking 6441-6441 B, op (BCHN-adj.) 3691046-3706895, 71.18-71.48% of budget, hash iterations <= 477
+   QRY: unlocking 6572-9858 B, op (BCHN-adj.) 5269640-6381886, 80.33-99.95% of budget, hash iterations <= 782
+grade-a 2tx: 16/16 accepted; 2 tx, 14 inputs; tx bytes [[79810,79810],[36548,36548]]; total [116358,116358]; op-cost BCHN-adj. total [57056185,57195415]; max input [99.63,99.97]%
+   HEAD: unlocking 4406-4406 B, op (BCHN-adj.) 473383-1262438, 13.31-35.49% of budget, hash iterations <= 485
+   CODE1: unlocking 9433-9458 B, op (BCHN-adj.) 232300-5430087, 3.06-71.46% of budget, hash iterations <= 483
+   CODE2: unlocking 9437-9462 B, op (BCHN-adj.) 232304-4939749, 3.06-64.98% of budget, hash iterations <= 483
+   FIN: unlocking 6441-6441 B, op (BCHN-adj.) 3692248-3713145, 71.2-71.6% of budget, hash iterations <= 483
+   QRY: unlocking 6572-9858 B, op (BCHN-adj.) 5270842-6388136, 80.41-99.97% of budget, hash iterations <= 788

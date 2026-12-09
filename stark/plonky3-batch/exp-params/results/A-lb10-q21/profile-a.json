@@ -1,0 +1,527 @@
+{
+ "vector": "m1-x-0-Z128_cap5_lb10_q21_qpow25_cpow10_bpow20.json",
+ "plan": [
+  {
+   "qry": [
+    [
+     0,
+     3
+    ],
+    [
+     3,
+     6
+    ],
+    [
+     6,
+     9
+    ],
+    [
+     9,
+     12
+    ],
+    [
+     12,
+     15
+    ],
+    [
+     15,
+     18
+    ],
+    [
+     18,
+     21
+    ]
+   ]
+  }
+ ],
+ "parts": [
+  [
+   0,
+   21
+  ],
+  [
+   21,
+   53
+  ]
+ ],
+ "code": [
+  9269,
+  9263
+ ],
+ "redeem": 118,
+ "fnSizes": [
+  [
+   "AIRPRE",
+   3762
+  ],
+  [
+   "QA",
+   3174
+  ],
+  [
+   "ROLE0_0",
+   2033
+  ],
+  [
+   "FINR",
+   1794
+  ],
+  [
+   "CODE1",
+   1667
+  ],
+  [
+   "CODE2",
+   1511
+  ],
+  [
+   "TRN",
+   967
+  ],
+  [
+   "QROLE",
+   746
+  ],
+  [
+   "PER5_11",
+   251
+  ],
+  [
+   "FOLD3",
+   159
+  ],
+  [
+   "PAIRK",
+   153
+  ],
+  [
+   "TBL4",
+   118
+  ],
+  [
+   "D_SUBL",
+   105
+  ],
+  [
+   "MULE",
+   103
+  ],
+  [
+   "D_RSUBL",
+   102
+  ],
+  [
+   "D_SUB",
+   83
+  ],
+  [
+   "SUBE",
+   81
+  ],
+  [
+   "F4",
+   80
+  ],
+  [
+   "PARSE_H",
+   79
+  ],
+  [
+   "AS2_0",
+   78
+  ],
+  [
+   "D_NEG",
+   74
+  ],
+  [
+   "D_ADDL",
+   72
+  ],
+  [
+   "HG",
+   68
+  ],
+  [
+   "AS2_1",
+   66
+  ],
+  [
+   "PKL",
+   63
+  ],
+  [
+   "TBL3",
+   57
+  ],
+  [
+   "D_MK1",
+   57
+  ],
+  [
+   "D_MK8",
+   57
+  ],
+  [
+   "COLSK",
+   55
+  ],
+  [
+   "D_ADD",
+   50
+  ],
+  [
+   "ADDE",
+   48
+  ],
+  [
+   "MULF",
+   47
+  ],
+  [
+   "KR_1",
+   47
+  ],
+  [
+   "F2",
+   44
+  ],
+  [
+   "KR_0",
+   43
+  ],
+  [
+   "PARSE_F",
+   28
+  ],
+  [
+   "D_MULL",
+   27
+  ],
+  [
+   "F1",
+   26
+  ],
+  [
+   "D_LD",
+   24
+  ],
+  [
+   "ENC",
+   23
+  ],
+  [
+   "POPB",
+   18
+  ],
+  [
+   "D_LDB",
+   18
+  ],
+  [
+   "POP8",
+   16
+  ],
+  [
+   "PW",
+   14
+  ],
+  [
+   "RDV",
+   13
+  ],
+  [
+   "MM",
+   12
+  ],
+  [
+   "D_CK1",
+   12
+  ],
+  [
+   "D_CK8",
+   12
+  ],
+  [
+   "SQE",
+   9
+  ],
+  [
+   "D_RUN",
+   9
+  ],
+  [
+   "ROLE0_10",
+   7
+  ],
+  [
+   "ROLE0_9",
+   6
+  ],
+  [
+   "F8",
+   5
+  ],
+  [
+   "F16",
+   5
+  ],
+  [
+   "D_MUL",
+   5
+  ],
+  [
+   "ROLE0_4",
+   5
+  ],
+  [
+   "ROLE0_5",
+   5
+  ],
+  [
+   "ROLE0_6",
+   5
+  ],
+  [
+   "ROLE0_7",
+   5
+  ],
+  [
+   "ROLE0_8",
+   5
+  ],
+  [
+   "ROLE0_1",
+   3
+  ],
+  [
+   "ROLE0_2",
+   3
+  ],
+  [
+   "ROLE0_3",
+   3
+  ]
+ ],
+ "dag": [
+  {
+   "instance": 0,
+   "part": [
+    0,
+    21
+   ],
+   "steps": 372,
+   "progBytes": 1218,
+   "chunks": 32,
+   "registers": 32,
+   "leafCopies": 33,
+   "stackAtStart": 189,
+   "maxDepth": 285
+  },
+  {
+   "instance": 0,
+   "part": [
+    21,
+    53
+   ],
+   "steps": 322,
+   "progBytes": 1079,
+   "chunks": 28,
+   "registers": 20,
+   "leafCopies": 33,
+   "stackAtStart": 189,
+   "maxDepth": 249
+  }
+ ],
+ "rows": [
+  {
+   "input": 0,
+   "role": "HEAD",
+   "unlocking": 6454,
+   "opStd": 1258048,
+   "opBchnAdjusted": 1294797,
+   "phases": {
+    "entry": 235809,
+    "transcript": 213077,
+    "air": 792019,
+    "cleanup": 17143
+   }
+  },
+  {
+   "input": 1,
+   "role": "CODE1",
+   "unlocking": 9297,
+   "opStd": 5421260,
+   "opBchnAdjusted": 5458009,
+   "phases": {
+    "entry": 256242,
+    "transcript": 213077,
+    "air-pre": 1512571,
+    "air-dag": 3373770,
+    "cleanup": 65600
+   }
+  },
+  {
+   "input": 2,
+   "role": "CODE2",
+   "unlocking": 9291,
+   "opStd": 4932742,
+   "opBchnAdjusted": 4969491,
+   "phases": {
+    "entry": 256236,
+    "transcript": 213077,
+    "air-pre": 1512571,
+    "air-dag": 2885259,
+    "cleanup": 65599
+   }
+  },
+  {
+   "input": 3,
+   "role": "FIN",
+   "unlocking": 6453,
+   "opStd": 3716743,
+   "opBchnAdjusted": 3753492,
+   "phases": {
+    "entry": 238244,
+    "transcript": 213076,
+    "deep-points": 96526,
+    "a-sums": 3115952,
+    "tbl": 52243,
+    "cleanup": 702
+   }
+  },
+  {
+   "input": 4,
+   "role": "QRY",
+   "unlocking": 8706,
+   "opStd": 6104226,
+   "opBchnAdjusted": 6140975,
+   "phases": {
+    "entry": 313981,
+    "row-keys": 1413654,
+    "unpack": 1262621,
+    "consts": 0,
+    "q-x": 708575,
+    "q-deep": 775396,
+    "q-folds": 381444,
+    "q-final+paths": 814821,
+    "queries": 332257,
+    "cleanup": 101477
+   }
+  },
+  {
+   "input": 5,
+   "role": "QRY",
+   "unlocking": 8706,
+   "opStd": 6102966,
+   "opBchnAdjusted": 6139715,
+   "phases": {
+    "entry": 313983,
+    "row-keys": 1413654,
+    "unpack": 1262621,
+    "consts": 0,
+    "q-x": 708006,
+    "q-deep": 776539,
+    "q-folds": 381532,
+    "q-final+paths": 811254,
+    "queries": 333900,
+    "cleanup": 101477
+   }
+  },
+  {
+   "input": 6,
+   "role": "QRY",
+   "unlocking": 8706,
+   "opStd": 6104334,
+   "opBchnAdjusted": 6141083,
+   "phases": {
+    "entry": 313983,
+    "row-keys": 1413654,
+    "unpack": 1262621,
+    "consts": 0,
+    "q-x": 707948,
+    "q-deep": 775729,
+    "q-folds": 381530,
+    "q-final+paths": 814507,
+    "queries": 332885,
+    "cleanup": 101477
+   }
+  },
+  {
+   "input": 7,
+   "role": "QRY",
+   "unlocking": 8706,
+   "opStd": 6107411,
+   "opBchnAdjusted": 6144160,
+   "phases": {
+    "entry": 313983,
+    "row-keys": 1413654,
+    "unpack": 1262621,
+    "consts": 0,
+    "q-x": 707323,
+    "q-deep": 776924,
+    "q-folds": 381623,
+    "q-final+paths": 814459,
+    "queries": 335347,
+    "cleanup": 101477
+   }
+  },
+  {
+   "input": 8,
+   "role": "QRY",
+   "unlocking": 8706,
+   "opStd": 6106995,
+   "opBchnAdjusted": 6143744,
+   "phases": {
+    "entry": 313983,
+    "row-keys": 1413654,
+    "unpack": 1262621,
+    "consts": 0,
+    "q-x": 709277,
+    "q-deep": 775237,
+    "q-folds": 380917,
+    "q-final+paths": 814208,
+    "queries": 335621,
+    "cleanup": 101477
+   }
+  },
+  {
+   "input": 9,
+   "role": "QRY",
+   "unlocking": 8706,
+   "opStd": 6099407,
+   "opBchnAdjusted": 6136156,
+   "phases": {
+    "entry": 313983,
+    "row-keys": 1413654,
+    "unpack": 1262621,
+    "consts": 0,
+    "q-x": 706329,
+    "q-deep": 776027,
+    "q-folds": 381677,
+    "q-final+paths": 810754,
+    "queries": 332885,
+    "cleanup": 101477
+   }
+  },
+  {
+   "input": 10,
+   "role": "QRY",
+   "unlocking": 8706,
+   "opStd": 6106978,
+   "opBchnAdjusted": 6143727,
+   "phases": {
+    "entry": 313983,
+    "row-keys": 1413654,
+    "unpack": 1262621,
+    "consts": 0,
+    "q-x": 705546,
+    "q-deep": 776714,
+    "q-folds": 381438,
+    "q-final+paths": 816088,
+    "queries": 335457,
+    "cleanup": 101477
+   }
+  }
+ ]
+}

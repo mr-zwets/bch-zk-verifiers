@@ -1,0 +1,18 @@
+{
+ "setVector": "m1-x-0-Z128_cap5_lb12_q18_qpow23_cpow13_bpow28.json",
+ "set": "Z128+cap=5+lb=12+q=18+qpow=23+cpow=13+bpow=28",
+ "powBits": {
+  "batch": 28,
+  "commit": 13,
+  "query": 23
+ },
+ "ownProofAccepted": true,
+ "compiledPowChecks": [
+  13,
+  23,
+  28
+ ],
+ "compiledPowChecksEqualSet": true,
+ "rows": [],
+ "unexpected": 0
+}
