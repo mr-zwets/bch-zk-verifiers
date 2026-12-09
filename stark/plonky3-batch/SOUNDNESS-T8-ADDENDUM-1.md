@@ -809,3 +809,30 @@ identical.
 HEAD's output-count limit; 3. the S3 harness sweep and the promotion set, and with it a node run of
 the promotion statements; 4. powers batching, internally reviewed only, with the batch site at the
 28-bit cap.
+
+**15.5 Correction to 15.2, from the re-review before the merge (2026-12-09).** The 16 rejections of
+15.2 were measured through the entry's own encoder, and for ten of them that does not show which
+check rejected. `encodeA` (`onchain/modela.mjs`) runs the model first. When the model's transcript
+rejects (a PoW witness that is not ground) it writes zeroes for ACC, TBL, PER, the query indices and
+the hints; when the model rejects a query (`fold`, `deep`) it builds the commit-phase paths from
+empty leaf digests. Measured on public statement 0, the candidate and the baseline alike:
+
+| defective proof | inputs that reject, entry's encoder | inputs that reject, proof values passed on unjudged |
+|---|---|---|
+| a changed trace cell (3) | HEAD only | HEAD only (same bytes from both encoders) |
+| PoW witness not ground (batch, commit, query) | every input, the query inputs too | HEAD, CODE 1, CODE 2, FIN; no query input |
+| fold with β + 1 | every query input | every query input (5 of 6 get other path bytes; baseline 8 of 8) |
+| openings batched with α′ + 1 | every query input | every query input |
+
+The right column is a copy of the entry with two lines of `lib/.../modeln.mjs` changed, so that the
+model reads the PoW word and the folded value without judging them; the scripts are the entry's
+committed bytes. It agrees with the owner table of §9: TRN runs in HEAD, CODE 1, CODE 2 and FIN and
+each of them checks every PoW; the fold comparison and the reduced opening are in QRY; the constraint
+check is HEAD's comparison. So the checks are in the deployed bytes. What does not hold is the reading
+of 15.2 that the bench's gate tests them: with this encoder a script without a PoW check would be
+rejected all the same, by the query inputs, whose witness the encoder had built for query index 0
+with zero hints (reasoned from the measurement; no such script was built). Of the eight cases, only
+the three trace-cell cases get the same bytes from both encoders, so only they are certain to test
+the script through the gate. To do (bench RULES §11 item 7): `encodeA` writes the proof's values and
+the hints computed from them whatever the model's verdict, and both entries are exported and scored
+again.
