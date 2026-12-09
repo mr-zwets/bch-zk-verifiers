@@ -4,7 +4,7 @@ Date: 2026-11-01. Stage S7a of DESIGN-T9 §6 (zk-verifier-bench `research/pq-poo
 Research only; not a leaderboard entry. Constructive: every claim below is backed by an argument from the scripts and
 by plain acceptance/rejection tests; no attack was constructed.
 
-- **Code under argument:** groth16_cashscript `wip/pool9b` at 2f8f931 (S4 head), folder `research/pq-pool/`:
+- **Code under argument:** bch-zk-verifiers `wip/pool9b` at 2f8f931 (S4 head), folder `research/pq-pool/`:
   - `d/dcov.mjs` (`buildD`, `flushBlob`, `workerBlob`, `workerLocking`): the D state, the flush coordinator and the
     flush workers;
   - `w/wcov.mjs` (`buildW` with `flushBranch`, `smtCode`): the W state and the nullifier SMT;

@@ -5,7 +5,7 @@ This folder holds the off-chain side of the pq-hash track:
 - two independent reference verifiers;
 - test vectors for every parameter set.
 
-It implements SPEC.md (zk-verifier-bench, branch `wip/pq-hash-design`, commit c3497a1). Branch: `wip/pq-hash-prover` (groth16_cashscript). **Research only: not a leaderboard entry.**
+It implements SPEC.md (zk-verifier-bench, branch `wip/pq-hash-design`, commit c3497a1). Branch: `wip/pq-hash-prover` (bch-zk-verifiers). **Research only: not a leaderboard entry.**
 
 The protocol is a DEEP-ALI STARK with batched DEEP-FRI:
 - Field: Goldilocks, with the extension F_p[u]/(u^e − 7).

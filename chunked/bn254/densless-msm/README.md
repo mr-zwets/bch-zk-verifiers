@@ -1,7 +1,7 @@
 # BN254 PairFold-5 densless with a sound vk_x
 
 > **Withdrawn (2026-10-26).** The densless author has withdrawn the full-verifier soundness
-> claims for the submitted densless constructions ([#28 reply](https://github.com/mr-zwets/groth16_cashscript/issues/28), [#32](https://github.com/mr-zwets/groth16_cashscript/issues/32) F6,
+> claims for the submitted densless constructions ([#28 reply](https://github.com/mr-zwets/bch-zk-verifiers/issues/28), [#32](https://github.com/mr-zwets/bch-zk-verifiers/issues/32) F6,
 > [zk-verifier-bench#49](https://github.com/mr-zwets/zk-verifier-bench/issues/49)): the shared `millerEvent` consumes slopes without the
 > tangent/chord equations, the terminal's carried-R predicate compares a value with itself
 > instead of checking the B endpoint. (The further finding that line/root values are not bound
@@ -19,7 +19,7 @@ claimed public inputs: a real proof with the true vk_x and forged public inputs 
 accepted (see `docs/public-input-binding.md` in zk-verifier-bench).
 
 This variant starts from the reconstructed densless verifier (`../densless-recovered`,
-kallisti's public-only source from the withdrawn groth16_cashscript PR #17), removes the dead
+kallisti's public-only source from the withdrawn bch-zk-verifiers PR #17), removes the dead
 predicate from its genesis and recomputes vk_x itself, in the spare op budget of the five inputs
 the verifier already has:
 

@@ -12,16 +12,16 @@ per-input op budget `(10,000 + unlockingLen) × 800`, benchmark score
 ## Why
 
 The single-input BN254 draft (densless-msm-spec-single, 28,433 B; draft PRs
-groth16_cashscript#29 and zk-verifier-bench#46) inherits the densless polynomial folding. In
+bch-zk-verifiers#29 and zk-verifier-bench#46) inherits the densless polynomial folding. In
 densless, the prover supplies the fixed-table words and the per-checkpoint evaluations at the
 Fiat–Shamir point `z` *after* `z` is known, and only a linear fingerprint of each committed
 state is hashed. When this design work started, whether that freedom is exploitable was open
-(groth16_cashscript#28).
+(bch-zk-verifiers#28).
 
 **Update (2026-10-26):** the densless author has since withdrawn the full-verifier soundness
 claims for the submitted densless constructions
-([#28 reply](https://github.com/mr-zwets/groth16_cashscript/issues/28),
-[#32 F6](https://github.com/mr-zwets/groth16_cashscript/issues/32),
+([#28 reply](https://github.com/mr-zwets/bch-zk-verifiers/issues/28),
+[#32 F6](https://github.com/mr-zwets/bch-zk-verifiers/issues/32),
 [zk-verifier-bench#49](https://github.com/mr-zwets/zk-verifier-bench/issues/49)). The reasons given are:
 
 - the shared `millerEvent` consumes prover-supplied slopes without the tangent/chord

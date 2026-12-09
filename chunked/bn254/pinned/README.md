@@ -212,7 +212,7 @@ itself; only the template rejects.
 zk-verifier-bench `research/node-check` on branch `wip/pinned-template` (`export-pinned.mjs`, `run-t12.sh`). Stock
 BCHN 29.1.0, regtest, fresh localhost-only nodes, each stopped afterwards. The timing node uses block validation;
 the policy node runs `POLICY=1`, i.e. `testmempoolaccept` with `acceptnonstdtxn=0`. Run `t12c`
-(groth16_cashscript a7edd02, the fix-round build with the self-payment guard; load average 0.6–2.0): **108 Track 12
+(bch-zk-verifiers a7edd02, the fix-round build with the self-payment guard; load average 0.6–2.0): **108 Track 12
 workloads, all as expected, BCHN = libauth on every one.** Both nodes were stopped afterwards.
 
 | workload | n | BCHN block | testmempoolaccept (POLICY=1) | Verify ms/tx (median of 11, K = 10) | worst input std + DEFINE |
@@ -319,7 +319,7 @@ const {hex} = cov.buildSpend({proof: proofHex /* proof.bytes() */, outputs, utxo
 ## Reproduce
 
 ```sh
-# groth16_cashscript, this directory (node_modules: zk-verifier-bench's, with the libauth OP_DEFINE patch)
+# bch-zk-verifiers, this directory (node_modules: zk-verifier-bench's, with the libauth OP_DEFINE patch)
 node fold-risc0.mjs                                   # risc0-v3.fixtures.json (noble checks, released control root)
 node pinned-test.mjs test test.pinned.report.json     # ~26 s; also: sp1-v5, risc0, risc0-v3
 node covenant-cost.mjs                                # template block bytes / op cost

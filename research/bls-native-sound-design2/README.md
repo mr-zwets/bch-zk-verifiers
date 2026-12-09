@@ -446,7 +446,7 @@ Read from `chunked/bls12-381/README.md` and the bench entry's header only.
   4. Independent review.
 
 ## 10. Files and reproduce
-Run from this directory in the groth16_cashscript worktree (dependencies from the repository's `node_modules`).
+Run from this directory in the bch-zk-verifiers worktree (dependencies from the repository's `node_modules`).
 
 ```sh
 node -e "import('./blsmath.mjs')"          # facts and constants against noble (throws on any mismatch)

@@ -10,7 +10,7 @@ by `onchain/rerun-s8b-resume.sh` on 2026-11-01; results committed with this docu
 ACC canonicity argument; Lemma 10 describes the transactions as built; §7/§9.2 list three more deviations (raw PoW
 witness lanes, ACC canonicity via CODE, the extra ζ^n ≠ −1 check) and the new generator/VK asserts.
 
-- **Code under argument:** groth16_cashscript `wip/stark-usable`: scripts and generators at 12d47d4 (S7 head 14b9862
+- **Code under argument:** bch-zk-verifiers `wip/stark-usable`: scripts and generators at 12d47d4 (S7 head 14b9862
   plus the §9.1 fix and asserts; unchanged since, apart from `grade-b.mjs`'s BCHN gate, which has no effect on any
   verdict), with the complete post-fix results committed in the commit named in PROGRESS.md (S8b entry), folder
   `stark/plonky3-batch/` (`research/pq-stark-batch/` at those commits): prover (`prover/`, p3b-v1), reference verifier (`verifier/verify-batch.mjs`), on-chain

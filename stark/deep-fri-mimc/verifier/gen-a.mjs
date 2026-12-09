@@ -1,5 +1,5 @@
 // Layout (a): today's standard rules (<= 10,000 B unlocking per input, 100,000 B per transaction, budget
-// (41 + unlocking) * 800 per input). Pattern of the bn-native-sound entries (groth16_cashscript chunked/bn254/
+// (41 + unlocking) * 800 per input). Pattern of the bn-native-sound entries (bch-zk-verifiers chunked/bn254/
 // bn-native-sound/README.md): one shared P2SH32 redeem R in every input; R reads the code blob from input 1, checks
 // its hash, defines it as MAIN and invokes it. MAIN defines every function, pins the input graph (input count and
 // every input's locking bytecode equal to its own) and dispatches on the input index to a role:

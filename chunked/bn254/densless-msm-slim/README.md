@@ -1,7 +1,7 @@
 # BN254 PairFold-5 densless with a sound vk_x: slim MSM state
 
 > **Withdrawn (2026-10-26).** The densless author has withdrawn the full-verifier soundness
-> claims for the submitted densless constructions ([#28 reply](https://github.com/mr-zwets/groth16_cashscript/issues/28), [#32](https://github.com/mr-zwets/groth16_cashscript/issues/32) F6,
+> claims for the submitted densless constructions ([#28 reply](https://github.com/mr-zwets/bch-zk-verifiers/issues/28), [#32](https://github.com/mr-zwets/bch-zk-verifiers/issues/32) F6,
 > [zk-verifier-bench#49](https://github.com/mr-zwets/zk-verifier-bench/issues/49)): the shared `millerEvent` consumes slopes without the
 > tangent/chord equations, the terminal's carried-R predicate compares a value with itself
 > instead of checking the B endpoint, and, at the #22 / bench#42 head (densless-msm-slim), line/root

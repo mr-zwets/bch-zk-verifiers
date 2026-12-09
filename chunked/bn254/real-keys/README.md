@@ -134,7 +134,7 @@ staple runs, and every covenant rejection).
   The mempool script error is `mandatory-script-verify-flag-failed` for each. This comes from the **timing node's**
   testmempoolaccept (acceptnonstdtxn=1). The POLICY=1 node runs only the valid workloads; these are consensus
   failures, so policy cannot change them.
-- Fix round (t11c, groth16_cashscript 8a9fa1c, fresh nodes, both stopped): 152 workloads. 6/6 valid accepted and
+- Fix round (t11c, bch-zk-verifiers 8a9fa1c, fresh nodes, both stopped): 152 workloads. 6/6 valid accepted and
   allowed. SP1 v5 72/72 and RISC Zero 74/74 rejected (`blk-bad-inputs`). This adds each key's section-10b
   false-statement run (BCHN: false top stack element at the end, i.e. cleanup) and each key's covenant pinned to
   another program (BCHN: `OP_NUMEQUALVERIFY`). BCHN = libauth on every workload. Verify takes 3.49–3.50 ms per tx on
@@ -202,7 +202,7 @@ Margins stay at 6%.
 ## Reproduce
 
 ```sh
-# groth16_cashscript, this directory (node_modules: zk-verifier-bench's, with the libauth OP_DEFINE patch)
+# bch-zk-verifiers, this directory (node_modules: zk-verifier-bench's, with the libauth OP_DEFINE patch)
 node extract.mjs                                    # VKs + fixtures from upstream/, noble checks
 node build-key.mjs sp1-v5 && node build-key.mjs risc0                         # writes <key>.build.json
 node build-key.mjs sp1-v5 --covenant && node build-key.mjs risc0 --covenant   # writes <key>.cov.build.json

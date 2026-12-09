@@ -25,7 +25,7 @@ BCH 2026 VM:
   is **8 inputs in one standard transaction, 77,193 bytes**. On the proposed `bch-spec` VM,
   [`chunked/bn254/sound-si-gls`](chunked/bn254/sound-si-gls/README.md) verifies in **one
   input at 21,915 bytes**. The 35,143-byte densless-msm-slim entry previously listed here is
-  withdrawn: its author withdrew the densless soundness claims ([#28](https://github.com/mr-zwets/groth16_cashscript/issues/28), [#32](https://github.com/mr-zwets/groth16_cashscript/issues/32) F6).
+  withdrawn: its author withdrew the densless soundness claims ([#28](https://github.com/mr-zwets/bch-zk-verifiers/issues/28), [#32](https://github.com/mr-zwets/bch-zk-verifiers/issues/32) F6).
 - **BLS12-381** — the singleton verifier (baseline and op-optimized), on the **same
   curve as the nChain reference** so the benchmark gets a true apples-to-apples
   comparison (7,347 B vs nChain's 522,564 B, formerly cited as ~71× smaller; that baseline singleton and its
@@ -39,7 +39,7 @@ BCH 2026 VM:
 This has grown into a whole family of verifiers across two curves, two forms, and
 baseline/op-optimized variants — **[verifiers.md](verifiers.md) is the map** of which is
 which and where each deployable frontier sits, and which entries are withdrawn
-([#32](https://github.com/mr-zwets/groth16_cashscript/issues/32), [bench#49](https://github.com/mr-zwets/zk-verifier-bench/issues/49)).
+([#32](https://github.com/mr-zwets/bch-zk-verifiers/issues/32), [bench#49](https://github.com/mr-zwets/zk-verifier-bench/issues/49)).
 
 The deterministic BN254 and BLS12-381 verifier.cash fixtures are equation-execution
 benchmarks, not circuit-generated proofs: their setup scalars are published so the harness

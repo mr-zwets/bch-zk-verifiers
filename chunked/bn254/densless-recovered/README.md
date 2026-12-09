@@ -1,7 +1,7 @@
 # BN254 densless verifier: low-ID bounded-slice candidate 32,457
 
 > **Withdrawn (2026-10-26).** The densless author has withdrawn the full-verifier soundness
-> claims for the submitted densless constructions ([#28 reply](https://github.com/mr-zwets/groth16_cashscript/issues/28), [#32](https://github.com/mr-zwets/groth16_cashscript/issues/32) F6,
+> claims for the submitted densless constructions ([#28 reply](https://github.com/mr-zwets/bch-zk-verifiers/issues/28), [#32](https://github.com/mr-zwets/bch-zk-verifiers/issues/32) F6,
 > [zk-verifier-bench#49](https://github.com/mr-zwets/zk-verifier-bench/issues/49)): the shared `millerEvent` consumes slopes without the
 > tangent/chord equations, the terminal's carried-R predicate compares a value with itself
 > instead of checking the B endpoint. (The further finding that line/root values are not bound
