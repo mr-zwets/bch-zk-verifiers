@@ -83,7 +83,7 @@ export function buildA(vk, pis, plan, opts = {}) {
   // and HEAD's range must partition [0, C) in order
   const hpart = X.hpart ? plan.hpart : null;
   { const all = hpart ? [...parts, hpart] : parts; let next = 0;
-    for (const r of all) { if (!Array.isArray(r) || r.length !== 2 || r[0] !== next || !(r[1] > r[0])) throw new Error(`plan: constraint ranges must partition [0, ${vk.C}) in order; got ${JSON.stringify(all)}`); next = r[1]; }
+    for (const r of all) { if (!Array.isArray(r) || r.length !== 2 || !r.every(Number.isInteger) || r[0] !== next || !(r[1] > r[0])) throw new Error(`plan: constraint ranges must partition [0, ${vk.C}) in order; got ${JSON.stringify(all)}`); next = r[1]; }
     if (next !== vk.C) throw new Error(`plan: constraint ranges cover [0, ${next}) of ${vk.C}`); }
   const stmt = {mode: 'pool', root: pis.slice(0, 4), ctx: 'witness'};
   // opt.dagChunk: bytes per pushed chunk of the constraint program (genn default 40; a generator option)
@@ -326,7 +326,7 @@ export function buildA(vk, pis, plan, opts = {}) {
       mark(S, 'air-own');
     }
     if (kind === 0) {
-      // the CODE inputs' accumulators: the last push of their unlocking (0x18 ‖ 24 bytes; they pin DEPTH 2 and its size)
+      // the CODE inputs' accumulators: the last push of their unlocking (0x18 ‖ 24 bytes; they pin DEPTH, 2 or with opt.pub 3 for CODE 1, and its size)
       for (let j = 1; j <= nc; j++) S.raw([j, 'INPUTBYTECODE', 'SIZE', 25, 'SUB', 'SPLIT', 'NIP', 1, 'SPLIT', 'SWAP', Uint8Array.of(0x18), 'EQUALVERIFY', F.RDV, 'INVOKE'], 0, names(`ac${j}_`, D));
       const b = new PB(D, F);
       const zp = {0: zeta}; let cur = zeta;

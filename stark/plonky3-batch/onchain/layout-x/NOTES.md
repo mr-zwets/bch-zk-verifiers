@@ -1,6 +1,7 @@
 # Layout experiment for the private-spend verifier (layout a′, one transaction)
 
 Research only. Nothing here is deployed, reviewed or registered in the benchmark. Branch `wip/exp-layout`.
+**Label for P0 and P1: measured, not reviewed** (§8 says what an independent check covered and what is open).
 
 The baseline is layout a′ of `stark/plonky3-batch/onchain` (statement M1, Z128, Merkle cap 5): 1 transaction,
 12 inputs, 98,690 B. The baseline files (`gena.mjs`, `layouta.mjs`, `grade-a.mjs`, ...) are not changed. This folder
@@ -11,7 +12,7 @@ holds a copy of the generator with options. Without options the copy gives the b
 
 | build | options | bytes | inputs | worst input, op-cost % of budget | 24 statements |
 |---|---|--:|--:|--:|---|
-| baseline | none | 98,690 | 12 | 90.9 (QRY) | 24/24 |
+| baseline | none | 98,690 | 12 | 91.0 (QRY) | 24/24 |
 | P0 | `ptree,hpart=19:25,dagChunk=75,compact=prof,lq=50,lc=25` | **93,658** | 12 | 92.0 (CODE 1) | 24/24 |
 | P1 | `ptree,hpart=16:23,dagChunk=75,per,pub,compact=prof,lq=50` | **92,467** | 12 | 90.4 (CODE 2) | 24/24 |
 
@@ -96,10 +97,11 @@ Per-role figures for P0 and P1: `results/grade-x-p0.txt`, `results/grade-x-p1.tx
 | HEAD | 6,454 / 25.2 | 6,454 / 88.5 | 6,454 / 80.6 |
 | CODE 1 | 9,322 / 73.1 | 6,803 / 92.0 | 6,341 / 80.1 |
 | CODE 2 | 9,316 / 66.6 | 6,803 / 87.9 | 6,074 / 90.4 |
-| FIN | 6,462 / 72.2 | 6,462 / 76.4 | 6,462 / 75.8 |
-| QRY (×8) | 8,322 / 90.9 | 8,322 / 90.2 | 8,322 / 90.0 |
+| FIN | 6,462 / 72.4 | 6,462 / 76.4 | 6,462 / 75.8 |
+| QRY (×8) | 8,322 / 91.0 | 8,322 / 90.2 | 8,322 / 90.0 |
 
-(% = highest op-cost share of the input's budget over the 24 statements.)
+(% = highest op-cost share of the input's budget over the 24 statements. Baseline over 24 statements:
+`results/grade-x-base-24.txt`; `results/grade-x-base.txt` holds the three committed statements only, 90.9% there.)
 
 ### Rejection sweeps
 
@@ -205,7 +207,8 @@ What changes: how `AIRPRE` computes the 11 periodic columns at ζ. The values ar
   and throws on a difference (two polynomials of degree < 32 that agree on 64 points are equal).
 - **Arithmetic.** N_r = pre_r·suf_r with prefix and suffix products of (y − ω^j), all through the existing `MULE`
   and `MM` (results reduced, non-negative). y − ω^j is computed as (y_0 − ω^j + p) mod p; both terms are below p.
-  The packed accumulation is the baseline's: slot = Σ_r N_r[c]·w < 32·2^64·2^64 = 2^133, slots are 136 bits.
+  The packed accumulation is the baseline's: slot = Σ_r N_r[c]·w < 32·2^64·2^64 = 2^133. A slot is 17 bytes and is read with the signed
+  `BIN2NUM`, so it must stay below 2^135; it does.
 - Pass 1 pushes 3·32 items on the alternate stack and pass 2 pops 3·32. Loop counts are constants.
 - **Owner of w:** the verifying key. They are script constants computed at build time from the VK's coefficients.
 - Evidence beyond the identity: CODE j accepts only if its range value equals ACC_j, which the JS model computes
@@ -259,7 +262,8 @@ What changes: CODE 2 and HEAD no longer compute the periodic values; they read P
 - Op-cost uses the `grade-a.mjs` formula (libauth + OP_DEFINE body bytes). P0 and P1 define 130 and 140 functions
   against 64. Cross-check done: with the patched libauth build of this repo (`patches/`, which charges the
   OP_DEFINE bytes itself) the raw op-cost of every input of statement 0 equals the adjusted figure, for the
-  baseline, P0 and P1. Not checked on a BCHN node for these builds.
+  baseline, P0 and P1. The review (§8) repeated this on all 24 statements. Not checked on a BCHN node for these
+  builds.
 - `exec-profile.json` is an input of the P0 and P1 builds. It is committed. `profile-exec.mjs --opt ... VECTOR`
   regenerates an entry.
 - The prices (`lq`, `lc`) and the range cuts (`hpart`) were chosen by hand from a few measured candidates so that
@@ -281,5 +285,54 @@ node grade-x.mjs $V/*.json                                      # baseline throu
 node grade-x.mjs --opt $P0 $V/*.json                            # 93658 B
 node grade-x.mjs --opt $P1 $V/*.json                            # 92467 B
 node test-x.mjs --opt $P1 --plan 1tx --layout <S7 cases>/*.json # the sweep (case files: ../gen-s7.sh, step 2)
-node ../grade-a.mjs $V/m1-s7-0-Z128_cap5.json                   # the untouched baseline: 98690 B
+node ../grade-a.mjs $V/m1-s7-0-Z128_cap5.json                   # the untouched baseline: 98690 B (rewrites ../results/grade-a.json)
+node check-trace.mjs --opt $P1 $V/*.json                        # compacted and uncompacted builds execute the same instructions
 ```
+
+## 8. Independent check (2026-12-09)
+
+Done by a second agent that did not build the experiment. Constructive only: no attack was built or searched for.
+Raw output: `results/review-2026-12-09.txt`.
+
+**Measurement, repeated.** libauth 3.1.0-next.8 unpatched, 24 cached statements, standard and consensus,
+whole-transaction check:
+
+| build | bytes | inputs | worst input (BCHN-adjusted) | worst input, patched libauth (raw) | accepted |
+|---|--:|--:|--:|--:|--:|
+| baseline, `../grade-a.mjs` (3 committed statements) | 98,690 | 12 | 90.86% | | 3/3 |
+| baseline through this copy | 98,690 | 12 | 91.01% (QRY) | 91.01% | 24/24 |
+| P0 | 93,658 | 12 | 91.98% (CODE 1) | 91.98% | 24/24 |
+| P1 | 92,467 | 12 | 90.38% (CODE 2) | 90.38% | 24/24 |
+
+- Without options this copy and the baseline generator give byte-identical transactions and R for all 24
+  statements, in the 1-transaction and the 2-transaction plan (48/48).
+- The rejection sweeps were repeated: see `results/review-2026-12-09.txt` for the counts.
+- No proof parameter changes. Proofs, verifying key, queries, PoW bits, cap and digest are the baseline's (Z128,
+  cap 5). The calculator on the S7 vectors gives λ_IOP 128.06 (rounds: ali 174.94, deep 155.17, batch 136.33,
+  fold1 128.06, query 128.70), λ = 128, strict digest 127.21: unchanged. Label as in SOUNDNESS-T8: calculated, not
+  proved; powers batching internally reviewed only.
+
+**Every difference from the reviewed baseline (SOUNDNESS-T8.md §7 owner table, §8.3 Lemma 9).**
+
+| difference | in | acceptance-affecting value and its owner | does SOUNDNESS-T8 cover it? |
+|---|---|---|---|
+| `dagChunk=75` | P0, P1 | the constraint program bytes: verifying key, in the blobs (R holds their SHA-256) | yes. Same byte string, cut at instruction boundaries. Row V "constraint DAG and its emission order". |
+| `ptree` | P0, P1 | PTH: the QRY input's own item, bound by the climb to HEAD's caps | yes, row Q7. Same bytes in the same order; each piece must be empty after its climb. |
+| `hpart` | P0, P1 | ranges [0,19) [19,25) [25,53) (P0), [0,16) [16,23) [23,53) (P1): constants in the blobs. ACC_1: CODE 1. ACC_2: CODE 2. The third range value never leaves HEAD. | Lemma 9's ACC argument, with three ranges in place of two. The owner table's range entry and Lemma 9's text need the edit. Checked here: the build throws unless the ranges are integers that partition [0, 53) in order, and HEAD adds its own value with exponent 0. |
+| `compact=prof` | P0, P1 | the function table: R, through the blob hashes. Identifiers reached by computed calls: the 12 roles (1000..1011, from the input index after the input count is pinned to 12) and the 14 constraint-program ops (100..113, bytes of script constants). | **no.** It needs one new lemma (§4.1). Checked here: the barred list holds every opcode whose effect depends on its position or on control flow; no table body holds OP_DEFINE; `D_RUN` is the only body with a computed call; all 26 computed targets keep their identifiers, and no other function has an identifier in 100..113 or at 990 and above; libauth's OP_INVOKE keeps both stacks and returns after the call; `check-trace.mjs` shows the same executed instructions with and without `compact` on 3 statements. Open: the same on a BCHN node. |
+| `per` | P1 | the Lagrange weights and ω constants: verifying key (script constants built from its coefficients) | **no.** New arithmetic in `AIRPRE` (§4.5). Checked here: the identity; the build-time comparison at 64 points; no proof-supplied lane enters (only ζ-derived values and constants), so §9.1 of SOUNDNESS-T8 is not touched; slot bound 2^133 < 2^135. |
+| `pub` | P1 | PER (264 B): **CODE 1**, which recomputes it and compares bytes. Readers: CODE 2 and HEAD. | **no.** A new cross-input value (§4.6). It follows Lemma 9's ACC pattern. Checked here: CODE 1 pins DEPTH 3 and the sizes 264 and 24, so its unlocking ends with `4d0801 ‖ PER ‖ 18 ‖ ACC`; the readers take exactly those bytes of input 1; only canonical lanes pass CODE 1. |
+
+Not changed: R's structure (118 B; the blob lengths and hashes in it differ, so the address differs), the dispatch
+(byte-identical), the transcript, every
+PoW check, the query function apart from the path cut, FIN, TBL, CTX, the statement items.
+
+**Result.** No gap was found in §4. P0 and P1 stay **measured, not reviewed**:
+- §4.1, §4.5 and §4.6 are new arguments. They are not in SOUNDNESS-T8.md and have had one reader.
+- Neither build has run on a BCHN node. Op-cost with 130 and 140 defined functions rests on libauth (unpatched plus
+  the formula, and the patched build).
+- The 2-transaction plan was not built or swept with these options.
+
+**Small fixes made in the check.** Baseline worst input corrected to 91.0% and baseline FIN to 72.4% (the 24-statement
+figures; the table had the 3-statement ones); `results/grade-x-base-24.txt` added; the slot bound wording in §4.5;
+a guard that range cuts are integers; a stale comment in `genx.mjs`; `check-trace.mjs` added.
