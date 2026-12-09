@@ -756,3 +756,56 @@ promotion set; the full text of ePrint 2026/2326; the preprint sensitivity figur
 review; 2. a BCHN node run (139 functions, about 19,300 calls per transaction); 3. an op-cost bound (worst 90.58 %,
 CODE 2) and HEAD's output-count limit; 4. the S3 harness sweep and the promotion set for the candidate; 5. powers
 batching, internally reviewed only, with the batch site at the 28-bit cap of RULES §7.
+
+## 15. After the second review: the node run and the defective proofs (2026-12-09, fix phase)
+
+Added by the fix phase that followed §14. It changes no lemma and no verifier byte. It records two
+things that were open in §13 and §14 and are now measured, and one correction to SOUNDNESS-T8.
+
+**15.1 BCHN node run (open item 2 of §14).** The bench has `pnpm stark:node-check` (zk-verifier-bench
+`stark/DEVIATIONS.md` §22). Run on this candidate at its current score, on stock BCHN v29.1.0 in
+regtest with mainnet relay policy: 40 of 40 scored runs accepted by relay policy and by block connect,
+98 tampered transactions refused, libauth and the node agree on every verdict. 10 of the 40 runs pay a
+token and were replayed as "token twins" (the same statement with the rig's token category and a
+proof of its own); for those, sizes are compared and op-cost is not. BCHN reports no per-input
+op-cost, so op-cost agrees by acceptance only. This answers the conformance question of §4.4 for the
+transactions that were run (139 definitions, about 19,300 calls each). It is not a proof that the two
+implementations agree on every script.
+
+**15.2 Defective proofs (bench RULES §6).** The prover has a `defects` command
+(`prover/BENCH.md`, "Defective proofs"): proofs of a true statement with one deviation of the prover
+and an otherwise honest run, so that the transcript is consistent and exactly one check rejects each.
+The bench scores every entry against eight of them per statement, for public statement 0 and for the
+first fresh statement. The candidate rejects all 16:
+
+| defective proof | the check that must reject it | owner in this layout (§9) |
+|---|---|---|
+| a changed trace cell (three cells per statement) | the constraint check at ζ | CODE 1, CODE 2 and HEAD: the three partial sums and their fold (Lemma 9′) |
+| batch, commit and query PoW witness not ground | that PoW check | the transcript code of inputs 0 to 3 (§3.1) |
+| the prover folds with β + 1 | folded value against the final polynomial | QRY, FIN |
+| the prover batches the openings with α′ + 1 | the reduced opening against the committed codeword | QRY |
+
+Before these vectors existed, every rejection test in this repository and in the bench was a blind
+edit of a valid proof, which the transcript check rejects whether or not the algebra is there. So the
+sweeps of §13 and §14 did not show that the constraint check, the PoW checks or the fold comparison
+are in the deployed bytes; `owner-trace.mjs` showed it on accepting runs only. The defective proofs
+show it on rejecting runs. They do not cover range checks or a single constraint among many, and they
+are evidence, not an argument: the lemmas above are what a reviewer reads.
+
+**15.3 Correction to SOUNDNESS-T8 §4.** It listed the FRI schedule among the things that are not in
+the transcript. At this pin the FRI and PCS separators hold the round count, every PoW bit count, the
+final length and the number of queries. No lemma of T8 or of this addendum used the claim: the scripts
+hold the separators as VK constants. It explains a measurement of the bench review: a proof ground to
+fewer bits is rejected by the transcript, so the `defects` command keeps the bit counts and weakens
+the witness.
+
+**15.4 Re-run in this phase.** `inline-check.mjs` 14/14 and `owner-trace.mjs` 768/768, both identical
+to the committed result files. `exp-params/round-terms.py`: the figures of §2.2. The bench score is
+unchanged at 83,932 B (rules `draft-v2`, with the defective proofs; worst input 90.56 % over the 40
+runs, whose fresh statements were drawn again). `export-entry-x.mjs --check` against the bench entry:
+identical.
+
+**Still open** (as in §14, without the node run): 1. an external review; 2. an op-cost bound and
+HEAD's output-count limit; 3. the S3 harness sweep and the promotion set, and with it a node run of
+the promotion statements; 4. powers batching, internally reviewed only, with the batch site at the
+28-bit cap.

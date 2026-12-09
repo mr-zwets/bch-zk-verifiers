@@ -11,6 +11,9 @@ checked them against the generated code and re-ran the measurements (addendum §
 reader checked them again with independent tools on the deployed bytes (addendum §14: pass with minor
 fixes). Not reviewed externally; the bench status stays `unreviewed` (RULES §8 items 5–7 are open, as
 for the baseline). The text below was written before the addendum; §4 lists what is still open.
+After the reviews the bench gained defective proofs of true statements (a changed trace cell, a PoW
+witness that is not ground, a wrong folding or batching challenge on the prover's side); the candidate
+rejects all of them, and a stock BCHN node agrees on the scored runs (addendum §15).
 
 - Set: `Z128+cap=5+lb=12+q=18+qpow=23+cpow=13+bpow=28` ("B28").
 - Layout options: `ptree,hpart=16:23,dagChunk=75,per,pub,compact=prof,lq=50` ("P1"). P1 fits, so the
@@ -139,7 +142,9 @@ bound; the owner table for this layout. What stays open:
 2. Op-cost bound: measured only (worst 90.58 % over 40 runs, CODE 2). The executed instruction sequence does not
    depend on the proof (`layout-x/trace-invariance.mjs`), but no worst-case pass was made. HEAD fits about 105
    P2PKH outputs (estimate, `layout-x/ctx-cost.mjs`); the baseline about 207.
-3. A BCHN node run (139 defined functions, OP_INVOKE semantics). Not done.
+3. ~~A BCHN node run (139 defined functions, OP_INVOKE semantics).~~ Done for the 40 scored runs with the
+   bench's `pnpm stark:node-check` on stock BCHN v29.1.0 (addendum §15.1): relay policy and block connect accept
+   all 40, 98 tampered transactions are refused. Op-cost agrees by acceptance only. Open for the promotion set.
 4. The S3 harness sweep with 24 statements; the promotion set (100 statements).
 
 ## 5. Reproduce
