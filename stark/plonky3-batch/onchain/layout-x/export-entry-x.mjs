@@ -5,9 +5,12 @@
 // an argument, and only the one-transaction plan is written (opt.pub refuses two transactions).
 // ../export-entry.mjs is unchanged and still writes the baseline entry.
 //
-//   node export-entry-x.mjs <zk-verifier-bench checkout> --set <set> --opt <options> --id <id> [--out <dir>] [--check]
+//   node export-entry-x.mjs <zk-verifier-bench checkout> --set <set> --opt <options> --id <id> [--vk <file>] [--out <dir>] [--check]
 //
-//   --set    a set of the bench's benchmark.json; its vk file is read from the statement package
+//   --set    a set of the bench's benchmark.json; its vk file is read from the statement package.
+//            Or a declared set (bench RULES §2.3), with --vk.
+//   --vk     the stark-vk-v1 file of a declared set, as the bench's scorer makes it with the pinned prover:
+//            <bench>/.cache/stark/sets/<prover source hash>/<set>/vk/<set>.json (pnpm stark:vectors --declared <set>)
 //   --opt    layout options (NOTES.md §3), e.g. ptree,hpart=16:23,dagChunk=75,per,pub,compact=prof,lq=50
 //   --id     entry id (the directory name)
 //   --out    parent directory of the entry (default <bench>/stark/submission/<board>)
@@ -25,10 +28,10 @@ import {makePlanA, programA, allParts, parseOpt} from './layoutx.mjs';
 
 const args = process.argv.slice(2);
 const opt = (name) => { const i = args.indexOf(name); return i >= 0 ? args[i + 1] : undefined; };
-const VALUE_FLAGS = ['--set', '--opt', '--id', '--out'];
+const VALUE_FLAGS = ['--set', '--opt', '--id', '--out', '--vk'];
 const benchArg = args.find((a, i) => !a.startsWith('--') && !VALUE_FLAGS.includes(args[i - 1] ?? ''));
 const SET = opt('--set'), OPTSTR = opt('--opt') ?? '', id = opt('--id');
-if (!benchArg || !SET || !id) { console.error('usage: export-entry-x.mjs <zk-verifier-bench checkout> --set <set> --opt <options> --id <id> [--out <dir>] [--check]'); process.exit(2); }
+if (!benchArg || !SET || !id) { console.error('usage: export-entry-x.mjs <zk-verifier-bench checkout> --set <set> --opt <options> --id <id> [--vk <file>] [--out <dir>] [--check]'); process.exit(2); }
 
 const here = dirname(fileURLToPath(import.meta.url));       // .../onchain/layout-x
 const onchain = resolve(here, '..');
@@ -45,8 +48,10 @@ const exact = (k, x, ctx) => (typeof x === 'number' && !Number.isSafeInteger(x) 
 
 // ---- inputs ----
 const bench = JSON.parse(readFileSync(join(benchStark, 'benchmark.json'), 'utf8'));
-if (!bench.sets?.[SET]) throw new Error(`${SET} is not a set of ${benchStark}/benchmark.json`);
-const vkPath = join(pkg, 'vk', SET + '.json'), treePath = join(pkg, 'tree.json');
+const declared = !bench.sets?.[SET];
+if (declared && !opt('--vk')) throw new Error(`${SET} is not a registered set of ${benchStark}/benchmark.json: for a declared set give --vk <its stark-vk-v1 file>`);
+if (!declared && opt('--vk')) throw new Error(`${SET} is a registered set: its vk file is the package's, --vk is for declared sets`);
+const vkPath = declared ? resolve(opt('--vk')) : join(pkg, 'vk', SET + '.json'), treePath = join(pkg, 'tree.json');
 const vkFile = JSON.parse(readFileSync(vkPath, 'utf8'), exact);
 const tree = JSON.parse(readFileSync(treePath, 'utf8'));
 if (vkFile.schema !== 'stark-vk-v1' || vkFile.set !== SET || vkFile.statement !== 'private-spend/M1' || vkFile.format !== 'p3b-v1') throw new Error(`${vkPath}: not the stark-vk-v1 file of ${SET}`);
@@ -117,7 +122,12 @@ put('SOURCE.json', json({
   repo: 'bch-zk-verifiers', exporter: 'stark/plonky3-batch/onchain/layout-x/export-entry-x.mjs', plan: '1tx', options: OPTSTR,
   differences: 'stark/plonky3-batch/CANDIDATE.md',
   generator: gen.map(([f]) => ({file: `stark/plonky3-batch/onchain/${f}`, sha256: sha256(readFileSync(join(onchain, f)))})),
-  inputs: [{file: `stark/statements/private-spend/vk/${SET}.json`, sha256: sha256(readFileSync(vkPath))}, {file: 'stark/statements/private-spend/tree.json', sha256: sha256(readFileSync(treePath))}],
+  inputs: [
+    declared
+      ? {file: `<cache>/sets/${vkFile.prover.srcSha256.slice(0, 16)}/${SET}/vk/${SET}.json`, note: 'a declared set (RULES §2.3): the vk file the pinned prover and the pinned calculator write; not committed', sha256: sha256(readFileSync(vkPath))}
+      : {file: `stark/statements/private-spend/vk/${SET}.json`, sha256: sha256(readFileSync(vkPath))},
+    {file: 'stark/statements/private-spend/tree.json', sha256: sha256(readFileSync(treePath))},
+  ],
   root: tree.root,
   code: code.map(([name, , bytes]) => ({name, bytes: bytes.length, sha256: sha256(bytes)})),
   defineBytes: pg.defineBytes, functions: pg.table.length,
@@ -133,7 +143,7 @@ function existing(dir, base = dir, out = new Map()) {
   }
   return out;
 }
-const SCORER_FILES = new Set(['score.json', 'fail.json']);
+const SCORER_FILES = new Set(['score.json', 'fail.json', 'node-check.json']);
 if (args.includes('--check')) {
   const have = existing(outDir);
   const diff = [];

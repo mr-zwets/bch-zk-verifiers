@@ -158,7 +158,7 @@ function existing(dir, base = dir, out = new Map()) {
   return out;
 }
 // files the scorer writes into an entry directory are not the exporter's
-const SCORER_FILES = new Set(['score.json', 'fail.json']);
+const SCORER_FILES = new Set(['score.json', 'fail.json', 'node-check.json']);
 if (args.includes('--check')) {
   const have = existing(outDir);
   const diff = [];

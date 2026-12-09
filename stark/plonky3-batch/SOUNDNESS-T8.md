@@ -162,8 +162,24 @@ on every valid vector.
 | 8 | final-polynomial coefficients; query PoW witness | Q query indices | query PoW 24 |
 
 Things not in the transcript but fixed by the VK (Plonky3 does not bind them in batch-stark): periodic columns,
-commitment widths, the constraint DAG, the FRI schedule. In our setting the VK is compiled into the script before
-any proof exists, so they need no binding (§7, group V).
+commitment widths, the constraint DAG. In our setting the VK is compiled into the script before any proof exists,
+so they need no binding (§7, group V).
+
+Correction (2026-12-09). An earlier version of this paragraph also listed the FRI schedule. At this pin the
+schedule is in the transcript, through the two separators of rows 5 and 7:
+- the FRI separator is `FriShape::domain_separator` (p3-fri `transcript.rs`): a fingerprint of the step pattern
+  (one group per commit round, the commit and query PoW bit counts, the final-polynomial length, the number of
+  queries and the width of a query index), then log_blowup, max_log_arity and every round's log-arity;
+- the PCS separator (`pcs_transcript.rs`) is built the same way from the width of every opening and the batch
+  PoW bit count.
+
+The argument does not use this: the scripts hold both separators as VK constants (§7, `SO.pcs`, `SO.fri`), and
+the schedule, the query count and every PoW bit count are constants of the generated code as well. It matters for
+testing. A proof made with fewer PoW bits, another number of queries or another final length has other
+separators, so a verifier's transcript check rejects it whether or not the verifier checks the PoW (measured with
+the reference verifier). A rejection vector for a PoW check must therefore keep the bit counts and carry a
+witness that is not ground: the prover's `defects` command makes such proofs (prover/BENCH.md, "Defective
+proofs").
 
 ## 5. Round terms (DESIGN §6 charges), one lemma each
 
