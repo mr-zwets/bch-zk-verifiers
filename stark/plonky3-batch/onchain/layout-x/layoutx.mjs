@@ -50,10 +50,9 @@ export function programA(vk, pis, plan, opts = {}) {
 }
 
 // opt.pub: PER, the periodic columns at zeta (modela airPartsN's evaluation), lane by lane in the order of the packed
-// rows: for c in 0..2, for k in perOrder: 8 bytes LE. A proof whose transcript is rejected gets zeros.
+// rows: for c in 0..2, for k in perOrder: 8 bytes LE. Computed from the proof's zeta whatever the model's verdict.
 export function perBytes(vk, enc, perOrder) {
   const F = vk.F, I = vk.inst[0];
-  if (!enc.c) return Buffer.alloc(I.periodic.length * 24);
   const per = I.periodic.map(({lm, coef}) => {
     const y = F.pow(enc.c.zeta, 1n << BigInt(I.logN - lm));
     let acc = F.zero(); for (let k = coef.length - 1; k >= 0; k--) acc = F.add(F.mul(acc, y), F.lift(coef[k]));
