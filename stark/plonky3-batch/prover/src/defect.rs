@@ -20,8 +20,9 @@
 //!   pow-commit  difficulty; the transcript goes on from that witness, as a verifier replays it.
 //!   pow-query   Only that PoW check fails. A site with 0 bits has no case.
 //!   fold        the prover folds the first commit round with beta + 1 where the transcript gives
-//!               beta. The final polynomial is then not the fold of the committed codeword: the
-//!               comparison of the folded value with the final polynomial fails, for every query.
+//!               beta. What it commits next (the final polynomial, or the codeword of the second
+//!               round) is then not the fold of the committed codeword: the comparison of the folded
+//!               value fails, for every query.
 //!   deep        the prover batches the openings with alpha + 1 where the transcript gives alpha. The
 //!               committed codeword is then not the reduced opening: a verifier that computes the
 //!               reduced opening itself gets a row that is not under the commit-phase Merkle root.
@@ -293,9 +294,16 @@ pub fn cmd_defects(args: &[String]) {
     let s_beta = honest.samples - D * r;
     let s_alpha = s_beta - D;
 
-    // (kind, deviation, cell, what Plonky3 must say, the first section that differs from the honest
-    // proof, the check that fails)
-    let mut plan: Vec<(String, Deviation, Option<(usize, usize, usize)>, &[&str], &str, &str)> = Vec::new();
+    // Where a proof must first differ from the honest one: a section, and for `fri.roots` the commit
+    // round whose root it is. Everything before that point is the honest proof, so the deviation is
+    // where it was placed. With one commit round the weak commit witness and the wrong fold first show
+    // in `pow.commit` and `final_poly`; with more rounds they first show in the root of round 2, which
+    // the bytes hold before the commit witnesses.
+    let fri_root = |i: usize| ("fri.roots", Some(i));
+    let after_round_1 = |one_round: &'static str| if r == 1 { (one_round, None) } else { fri_root(1) };
+    // (kind, deviation, cell, what Plonky3 must say, where the proof first differs, the check that fails)
+    type First = (&'static str, Option<usize>);
+    let mut plan: Vec<(String, Deviation, Option<(usize, usize, usize)>, &[&str], First, &str)> = Vec::new();
     for k in 0..WITNESS_CASES {
         let cell = pick_cell(&case_name, k);
         plan.push((
@@ -303,15 +311,15 @@ pub fn cmd_defects(args: &[String]) {
             Deviation::default(),
             Some(cell),
             &["OodEvaluationMismatch"],
-            "root.trace",
+            ("root.trace", None),
             "the constraint check at zeta",
         ));
     }
     let mut skipped = Vec::new();
-    let pow: [(&str, Option<usize>, &'static [&'static str], &str, &str); 3] = [
-        ("pow-batch", g_batch, &["InvalidPowWitness(Batch)"], "pow.batch", "the PoW check of the batching challenge"),
-        ("pow-commit", g_commit, &["InvalidPowWitness(CommitPhase)"], "pow.commit", "the PoW check of the folding challenge"),
-        ("pow-query", g_query, &["InvalidPowWitness(Query)"], "pow.query", "the PoW check of the query indices"),
+    let pow: [(&str, Option<usize>, &'static [&'static str], First, &str); 3] = [
+        ("pow-batch", g_batch, &["InvalidPowWitness(Batch)"], ("pow.batch", None), "the PoW check of the batching challenge"),
+        ("pow-commit", g_commit, &["InvalidPowWitness(CommitPhase)"], after_round_1("pow.commit"), "the PoW check of the folding challenge"),
+        ("pow-query", g_query, &["InvalidPowWitness(Query)"], ("pow.query", None), "the PoW check of the query indices"),
     ];
     for (kind, at, expect, first, what) in pow {
         match at {
@@ -323,9 +331,9 @@ pub fn cmd_defects(args: &[String]) {
         "fold".into(),
         Deviation { weak_grind: None, wrong_sample: Some(s_beta) },
         None,
-        &["FinalPolyMismatch"],
-        "final_poly",
-        "the comparison of the folded value with the final polynomial",
+        &["FinalPolyMismatch", "CommitPhaseMmcsError"],
+        after_round_1("final_poly"),
+        "the comparison of the folded value with the final polynomial (with more than one commit round: with the codeword of the next round)",
     ));
     plan.push((
         "deep".into(),
@@ -334,7 +342,7 @@ pub fn cmd_defects(args: &[String]) {
         // Plonky3 walks the fold chain before the shared Merkle check, so it reports the final
         // polynomial first; a verifier that checks the path first reports the path
         &["FinalPolyMismatch", "CommitPhaseMmcsError"],
-        "fri.roots",
+        fri_root(0),
         "the reduced opening against the committed codeword (the commit-phase Merkle path, or the fold that starts from it)",
     ));
 
@@ -350,9 +358,22 @@ pub fn cmd_defects(args: &[String]) {
         }
         // the deviation is where it was placed: everything before it is the honest proof
         let at = p.bytes.iter().zip(&honest.bytes).position(|(x, y)| x != y).unwrap_or(p.bytes.len().min(honest.bytes.len()));
-        let differs = honest.sections.iter().find(|s| at >= s.at && at < s.at + s.len).map(|s| s.name.clone()).unwrap_or_default();
-        if differs != first {
-            die(format!("{kind}: the proof first differs from the honest one in \"{differs}\", expected {first}"));
+        let sec = honest.sections.iter().find(|s| at >= s.at && at < s.at + s.len);
+        let differs = sec.map(|s| s.name.clone()).unwrap_or_default();
+        // `fri.roots` holds one root per commit round, all of one size
+        let round = sec.filter(|s| s.name == "fri.roots").map(|s| {
+            assert!(s.len % r == 0, "fri.roots is not {r} roots of one size");
+            (at - s.at) / (s.len / r)
+        });
+        if differs != first.0 || (first.1.is_some() && round != first.1) {
+            die(format!("{kind}: the proof first differs from the honest one in \"{differs}\" (commit round {round:?}), expected {first:?}"));
+        }
+        if kind == "pow-commit" {
+            // whatever differs first, the witness of the first commit round is the one that was replaced
+            let w = honest.sections.iter().find(|s| s.name == "pow.commit").expect("pow.commit");
+            if p.bytes[w.at..w.at + 8] == honest.bytes[w.at..w.at + 8] {
+                die(format!("{kind}: the commit witness of round 1 is the honest one"));
+            }
         }
         if p.bytes == honest.bytes || (p.grinds, p.samples, p.rounds) != (honest.grinds, honest.samples, honest.rounds) {
             die(format!("{kind}: the run does not have the shape of the honest one"));
