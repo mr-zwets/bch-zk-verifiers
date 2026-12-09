@@ -36,11 +36,11 @@
 // to R in output 0) and mints one immutable NFT per later transaction k with commitment k ‖ SHA256(tag ‖ G ‖ k)
 // (G: the final transcript digest, which binds the whole proof and the statement ROOT, NF, CTX); transaction k spends
 // it in input 0 and burns it. CTX is the final transaction's outputs.
-import {asm, Stk} from '../../pq-stark-batch/onchain/lib/asm.mjs';
-import {compileSlp, V, K, op, chk, add, sub, mul, modp, sum, ex} from '../../pq-stark-batch/onchain/lib/slp.mjs';
-import {PB, SB, mulU} from '../../pq-stark-batch/onchain/gen.mjs';
+import {asm, Stk} from '../../../stark/plonky3-batch/onchain/lib/asm.mjs';
+import {compileSlp, V, K, op, chk, add, sub, mul, modp, sum, ex} from '../../../stark/plonky3-batch/onchain/lib/slp.mjs';
+import {PB, SB, mulU} from '../../../stark/plonky3-batch/onchain/gen.mjs';
 import {makeGenN} from './genn.mjs';
-import {P, inv, g2, sha, OPS} from '../../pq-stark-batch/onchain/modeln.mjs';
+import {P, inv, g2, sha, OPS} from '../../../stark/plonky3-batch/onchain/modeln.mjs';
 import {ctxCode} from './ctx.mjs';
 import {encodeDataPush} from '@bitauth/libauth';
 import {CATEGORY as W_TEST_CATEGORY} from '../w/wtx.mjs';

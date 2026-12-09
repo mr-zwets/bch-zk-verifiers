@@ -9,7 +9,7 @@ preprocessed columns, periodic columns, LogUp lookups, Merkle caps and ZK.
 - **Round-trip check:** every vector's bytes are decoded back into `BatchProof` and passed to Plonky3's
   own `verify_batch`. `decode(encode(proof))` is also checked to equal Plonky3's serde tree exactly.
 
-It extends Track 5's p3s-v1 (`research/pq-stark/prover/FORMAT.md`) and keeps its primitives.
+It extends Track 5's p3s-v1 (`stark/plonky3-uni/prover/FORMAT.md`) and keeps its primitives.
 
 ## Primitives
 

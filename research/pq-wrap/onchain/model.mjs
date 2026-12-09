@@ -4,7 +4,7 @@
 // LIFO Merkle records, constraint DAG multiplied through by (zeta - 1)(zeta - g^-1)), so that model-agree.mjs can
 // check it against the independent reference verifier ../verifier/verify-batch.mjs before the script is generated.
 //
-// Track 5's model (research/pq-stark/verifier/model.mjs, imported read-only) supplies the generic parts: field,
+// Track 5's model (stark/plonky3-uni/verifier/model.mjs, imported read-only) supplies the generic parts: field,
 // DEEP norm/adjugate, query evaluation (runQuery: DEEP, folds, final polynomial), Merkle record programs. p3b-v1
 // differs from p3s-v1 in: no header byte (degree_bits are VK data), the batch-stark transcript prefix (domain
 // separator, degree_bits observed as an extension element), an optional ood PoW (0 bits here), and the AIR, which is
@@ -19,11 +19,11 @@
 //   PT    ROOTS (trace, quotient, random caps), OOD (observation order), [BPOW], FROOTS, [CPOW], FIN, [QPOW]
 //   NF    the nullifier, 32 bytes (4 x u64 LE)
 import {createHash} from 'node:crypto';
-import {extField} from '../../pq-stark/prover/verify.mjs';
+import {extField} from '../../../stark/plonky3-uni/prover/verify.mjs';
 import {
   Reject, md, pw, inv, g2, rev, le8, sha, leNum, normAdj, proofConsts, hintT, runQuery, canonicalTree, lifoPrograms, lifoRun, OPS,
   oodObservationOrder,
-} from '../../pq-stark/verifier/model.mjs';
+} from '../../../stark/plonky3-uni/verifier/model.mjs';
 import {P, vkFromVector, batchSeparator, pcsSeparator, friSeparator, applyTamper} from '../verifier/verify-batch.mjs';
 
 export {P, Reject, md, pw, inv, g2, rev, le8, sha, leNum, OPS, applyTamper};

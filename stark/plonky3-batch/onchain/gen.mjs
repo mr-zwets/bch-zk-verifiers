@@ -1,5 +1,5 @@
 // Code generator: CashVM (BCH 2026) verifier for Plonky3 p3-batch-stark proofs in p3b-v1 (Track 8 S4: one table,
-// one LDE height, Merkle cap 0; SHA-256, Goldilocks, D = 3). Copied from Track 5 research/pq-stark/verifier/gen.mjs
+// one LDE height, Merkle cap 0; SHA-256, Goldilocks, D = 3). Copied from Track 5 stark/plonky3-uni/verifier/gen.mjs
 // (left unchanged there) and adapted: no header byte, the batch-stark transcript prefix, the constraint DAG exported by
 // the prover (with periodic columns and public values) instead of a hand-written AIR, and the M1 statement layer:
 // ROOT is a constant of the script, NF a witness item (each lane < p), CTX the hash of the spending transaction's

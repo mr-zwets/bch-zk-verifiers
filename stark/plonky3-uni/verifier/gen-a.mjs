@@ -1,6 +1,6 @@
 // Layout (a): today's standard rules (<= 10,000 B unlocking per input, <= 10,000 B stack items, 100,000 B per
 // transaction, budget (41 + unlocking) * 800 per input). Pattern of the Track 4 layout (a)
-// (research/pq-hash/verifier/gen-a.mjs): one shared P2SH32 redeem R in every input; R reads the code blobs from
+// (stark/deep-fri-mimc/verifier/gen-a.mjs): one shared P2SH32 redeem R in every input; R reads the code blobs from
 // inputs 1..nc, checks their hashes, defines and invokes them. The code defines every function, pins the input graph
 // (input count and every input's locking bytecode equal to its own) and dispatches on the transaction kind and the
 // input index to a role:

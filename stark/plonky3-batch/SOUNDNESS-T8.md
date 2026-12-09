@@ -13,7 +13,7 @@ witness lanes, ACC canonicity via CODE, the extra ζ^n ≠ −1 check) and the n
 - **Code under argument:** groth16_cashscript `wip/stark-usable`: scripts and generators at 12d47d4 (S7 head 14b9862
   plus the §9.1 fix and asserts; unchanged since, apart from `grade-b.mjs`'s BCHN gate, which has no effect on any
   verdict), with the complete post-fix results committed in the commit named in PROGRESS.md (S8b entry), folder
-  `research/pq-stark-batch/`: prover (`prover/`, p3b-v1), reference verifier (`verifier/verify-batch.mjs`), on-chain
+  `stark/plonky3-batch/` (`research/pq-stark-batch/` at those commits): prover (`prover/`, p3b-v1), reference verifier (`verifier/verify-batch.mjs`), on-chain
   model and generators (`onchain/model*.mjs`, `gen.mjs` (S4), `genn.mjs` (S5/S6), `gena.mjs` (S7)).
 - **Calculator and design text:** zk-verifier-bench `wip/stark-usable-design` at 6050eaf (`params8.py --asbuilt`
   unchanged since c488300; 6050eaf adds the S8b DESIGN §4 and AIR-SPEC §3.6/§4.3/§6 edits),
@@ -663,11 +663,11 @@ refuses a DAG that reads it). It enters only transcript step 1, before every cha
 # zk-verifier-bench, branch wip/stark-usable-design (6050eaf)
 cd research/pq-stark/design-t8
 python3 params8.py                       # S0 tables: tables8-output.{txt,json}
-V=<groth16_cashscript wip/stark-usable>/research/pq-stark-batch/prover/vectors
+V=<verifier repo>/stark/plonky3-batch/prover/vectors   # research/pq-stark-batch/prover/vectors on wip/stark-usable
 python3 params8.py --asbuilt $V/S2 $V/S4 $V/S5 $V/S7 $V/Z128 $V/P3   # asbuilt8-output.{txt,json}, about 1 s
 
-# groth16_cashscript, branch wip/stark-usable (node_modules: symlink to a libauth 3.1.0-next.8 install)
-cd research/pq-stark-batch/onchain && node s8-arith.mjs   # results/s8-arith.json, a few seconds
+# verifier repo (node_modules: symlink to a libauth 3.1.0-next.8 install); on branch wip/stark-usable the folder is research/pq-stark-batch
+cd stark/plonky3-batch/onchain && node s8-arith.mjs   # results/s8-arith.json, a few seconds
 # the S4-S7 node suites on the cached proofs (S8b re-run; one node process, about 2 h)
 S3_CACHE=... S4_CACHE=... S5_CACHE=... S7_CACHE=... ./rerun-s8b.sh
 # rerun-s8b-resume.sh runs the same steps from test-b2-m2p3 onward (used after the first run was interrupted)

@@ -16,7 +16,7 @@
 //     TBL    (FIN input)     query indices, alpha', beta_r, the DEEP point constants and the A sums, checked by FIN;
 //                            the QRY inputs use it instead of re-deriving the transcript and the constants
 import {vkxN, lenientParseN, transcriptN, proofConstsN, hintsN, queryBlob, runQueryN, airCheckN, walkTree, P, Reject, le8, sha, leNum, md, inv} from './modeln.mjs';
-import {canonicalTree, normAdj} from '../../pq-stark/verifier/model.mjs';
+import {canonicalTree, normAdj} from '../../../stark/plonky3-uni/verifier/model.mjs';
 
 export {P, Reject, le8, sha};
 const D = 3, H32 = 32, E8 = 24;

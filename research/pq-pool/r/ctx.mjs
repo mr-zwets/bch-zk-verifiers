@@ -1,7 +1,7 @@
 // Track 9 S2 (copy of Track 8 onchain/ctx.mjs, changed): CTX binds a proof to the spending transaction's outputs
 // [1..] (DESIGN-T9 sec. 0/3: the W-state output at index 0 is excluded, so a proof does not depend on the pool state
 // and a relayer can rebuild the final transaction after a race without re-proving). The serialization is Track 8's
-// (../../pq-stark-batch/prover/FORMAT.md "CTX serialization") applied to the outputs 1 .. n-1 with count n - 1:
+// (../../../stark/plonky3-batch/prover/FORMAT.md "CTX serialization") applied to the outputs 1 .. n-1 with count n - 1:
 //
 //   ser   = u32 LE (output count - 1) ‖ for each output 1 .. n-1, in order:
 //             value          u64 LE (OP_OUTPUTVALUE)
@@ -14,7 +14,7 @@
 //           i.e. the bytes h[7k .. 7k+7) ‖ 0x00.
 // Every field is fixed-length or length-prefixed, so ser is injective in the outputs' introspectable content.
 import {createHash} from 'node:crypto';
-import {asm} from '../../pq-stark-batch/onchain/lib/asm.mjs';
+import {asm} from '../../../stark/plonky3-batch/onchain/lib/asm.mjs';
 
 const B0 = Uint8Array.of(0);
 // script: [] -> [CTXB] (32 bytes: the four CTX lanes as the transcript observes them). The loop runs at least once,

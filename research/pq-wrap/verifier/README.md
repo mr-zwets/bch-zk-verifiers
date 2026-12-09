@@ -4,7 +4,7 @@
 p3b-v1 byte format (`../prover/FORMAT.md`). Plonky3 pin 0d80373; SHA-256, Goldilocks, cubic trinomial extension.
 It is the specification the CashVM generator (S4/S5) follows. It shares no code with Plonky3 or with the Rust
 prover. The field, Keccak and challenger primitives are copied, not imported, from Track 5's
-`research/pq-stark/prover/verify.mjs`. Track 5's files are unchanged.
+`stark/plonky3-uni/prover/verify.mjs`. Track 5's files are unchanged.
 
 ## What it covers (DESIGN-T8 §7 S3)
 

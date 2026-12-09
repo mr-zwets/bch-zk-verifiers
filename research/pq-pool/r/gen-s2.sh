@@ -17,7 +17,7 @@ mkdir -p "$S2_CACHE/full" "$S2_CACHE/light"
 for i in 0 1 2; do ln -sf ../vec/m1-t9-$i-Z128_cap5.json "$S2_CACHE/full/"; done
 for i in $(seq 3 23); do ln -sf ../vec/m1-t9-$i-Z128_cap5.json "$S2_CACHE/light/"; done
 rm -rf "$S2_CACHE/cases"
-nice node "$HERE/../../pq-stark-batch/verifier/gen-cases.mjs" --out "$S2_CACHE/cases" --light-prefix "$S2_CACHE/light/" --light-prefix "$S2_CACHE/ovk/" \
+nice node "$HERE/../../../stark/plonky3-batch/verifier/gen-cases.mjs" --out "$S2_CACHE/cases" --light-prefix "$S2_CACHE/light/" --light-prefix "$S2_CACHE/ovk/" \
   "$S2_CACHE"/full/*.json "$S2_CACHE"/light/*.json "$S2_CACHE"/ovk/*.json | tail -1
 # 3. grading (2tx+W baseline, 1tx+W measured)
 nice node "$HERE/grade-a.mjs" "$S2_CACHE"/vec/*.json > "$S2_CACHE/grade-a.log"

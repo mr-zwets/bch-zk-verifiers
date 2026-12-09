@@ -11,8 +11,8 @@
 // reported as libauth's and BCHN-adjusted (+ the OP_DEFINE body bytes the input executes, Track 8a).
 // Writes results/grade-a.json and prints a summary.  usage: node grade-a.mjs VECTOR.json...
 import {writeFileSync} from 'node:fs';
-import {readVector} from '../../pq-stark-batch/onchain/layoutn.mjs';
-import {vkxA} from '../../pq-stark-batch/onchain/modela.mjs';
+import {readVector} from '../../../stark/plonky3-batch/onchain/layoutn.mjs';
+import {vkxA} from '../../../stark/plonky3-batch/onchain/modela.mjs';
 import {makePlanA, spendA, evaluateTxA, verifyTxA, programA} from './layouta.mjs';
 import {poolOf, genesisState, wSpend} from './pool.mjs';
 import {sha256} from '../w/smt.mjs';

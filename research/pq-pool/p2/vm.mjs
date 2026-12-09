@@ -1,4 +1,4 @@
-// libauth 3.1.0-next.8 virtual machines (copied from Track 5 research/pq-stark/verifier/vm.mjs; regimes renamed):
+// libauth 3.1.0-next.8 virtual machines (copied from Track 5 stark/plonky3-uni/verifier/vm.mjs; regimes renamed):
 //   bch (real BCH 2026 = today's relay rules, standard/consensus), loose (BCH 2026 with every ceiling lifted: a reject
 //   is a failed check), spec (libauth BCH_SPEC: density base 10,000, 100,000 B scripts), r100 (BCH 2026 with the
 //   per-input unlocking, bytecode and stack-item limits raised to 100,000 B; density base 41 and the 100,000 B

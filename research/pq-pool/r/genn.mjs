@@ -17,10 +17,10 @@
 //   full/p0: ROOTS [TERM] [LPOW] OOD [BPOW] FROOTS [CPOW] FIN [QPOW], then the statement items:
 //            pool mode: NF [CTXW (harness)]; witness mode: [PIW]
 //   p1:      TAIL (input 0's unlocking bytecode after its query data: the pushes of the items above)
-import {asm, fresh, Stk} from '../../pq-stark-batch/onchain/lib/asm.mjs';
-import {compileSlp, V, K, op, chk, call, add, sub, mul, modp, sum, ex} from '../../pq-stark-batch/onchain/lib/slp.mjs';
-import {mulE, sqE, mulU, PB, SK, SB, assertPackBounds} from '../../pq-stark-batch/onchain/gen.mjs';
-import {P, pw, inv, g2, rev, le8, OPS} from '../../pq-stark-batch/onchain/modeln.mjs';
+import {asm, fresh, Stk} from '../../../stark/plonky3-batch/onchain/lib/asm.mjs';
+import {compileSlp, V, K, op, chk, call, add, sub, mul, modp, sum, ex} from '../../../stark/plonky3-batch/onchain/lib/slp.mjs';
+import {mulE, sqE, mulU, PB, SK, SB, assertPackBounds} from '../../../stark/plonky3-batch/onchain/gen.mjs';
+import {P, pw, inv, g2, rev, le8, OPS} from '../../../stark/plonky3-batch/onchain/modeln.mjs';
 import {ctxCode} from './ctx.mjs';
 import {encodeDataPush} from '@bitauth/libauth';
 

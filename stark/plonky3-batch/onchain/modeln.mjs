@@ -23,8 +23,8 @@
 // - FRI: after the fold that lands on height h, folded += beta^(arity) * ro_h.
 // - Layout b2: the Q queries are split between two inputs; each input authenticates its own queries' paths with its
 //   own record programs against the same roots.
-import {extField} from '../../pq-stark/prover/verify.mjs';
-import {Reject, md, pw, inv, g2, rev, le8, sha, leNum, normAdj, canonicalTree, lifoPrograms, lifoRun, OPS} from '../../pq-stark/verifier/model.mjs';
+import {extField} from '../../plonky3-uni/prover/verify.mjs';
+import {Reject, md, pw, inv, g2, rev, le8, sha, leNum, normAdj, canonicalTree, lifoPrograms, lifoRun, OPS} from '../../plonky3-uni/verifier/model.mjs';
 import {P, vkFromVector, batchSeparator, pcsSeparator, friSeparator, applyTamper} from '../verifier/verify-batch.mjs';
 
 export {P, Reject, md, pw, inv, g2, rev, le8, sha, leNum, OPS, applyTamper};

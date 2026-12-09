@@ -1,6 +1,6 @@
 # Track 5 field-cost copy of the pq-hash verifier (branch wip/pq-stark-field)
 
-This folder is a copy of the Track 4 verifier (`../../../pq-hash/verifier`). Its generator cuts the field-arithmetic op-cost. The proofs, the Merkle checks and the soundness argument are unchanged: it consumes the same Track 4 vectors, and the rejection suites (`test-b.mjs`, `test-a.mjs`) pass unchanged. **Research only, not a leaderboard entry.** The written report is in zk-verifier-bench `wip/pq-stark-field`, `research/pq-stark/field/REPORT.md`.
+This folder is a copy of the Track 4 verifier (`../../../deep-fri-mimc/verifier`). Its generator cuts the field-arithmetic op-cost. The proofs, the Merkle checks and the soundness argument are unchanged: it consumes the same Track 4 vectors, and the rejection suites (`test-b.mjs`, `test-a.mjs`) pass unchanged. **Research only, not a leaderboard entry.** The written report is in zk-verifier-bench `wip/pq-stark-field`, `research/pq-stark/field/REPORT.md`.
 
 `gen.mjs` takes mode switches through `makeCtx(prm, opts)` / `buildB(prm, statement, opts)`. The default is the Track 5 build.
 
@@ -15,7 +15,7 @@ This folder is a copy of the Track 4 verifier (`../../../pq-hash/verifier`). Its
 
 Results (P128-0, layout b, one input): op-cost 71.54M → **50.05M** (−30.0%), with 64.9% of the base-41 budget under TXv5 rules (Track 4: 90%). Per query: 1,403k → 894k. P100-0: 38.73M → 27.86M (−28.1%). Proof bytes are unchanged, and the redeem is 30 B smaller at P128 and 34 B larger at P100. Under today's standard rules (layout a) the input count does not change (P128: 19 inputs / 2 txs; P100: 10 / 1): query inputs are byte-bound (3 queries per 10,000 B input) and now sit at 81% of their op-cost budget. Tools: `fnprof.mjs` (inclusive op-cost per function), `profile-b.mjs` (per phase; `results/profile-b.json`).
 
-The Track 4 README follows. Its file list and running instructions apply here unchanged (vectors: `../../../pq-hash/prover/vectors`).
+The Track 4 README follows. Its file list and running instructions apply here unchanged (vectors: `../../../deep-fri-mimc/prover/vectors`).
 
 ---
 

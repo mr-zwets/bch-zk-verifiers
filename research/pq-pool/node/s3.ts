@@ -30,9 +30,9 @@ import { execFileSync } from 'node:child_process';
 import { binToHex, encodeTransaction, hash160, hexToBin, lockingBytecodeToCashAddress } from '@bitauth/libauth';
 import { Chain, Rpc, txidInternal } from './rig.ts';
 // @ts-ignore
-import { readVector } from '../../pq-stark-batch/onchain/layoutn.mjs';
+import { readVector } from '../../../stark/plonky3-batch/onchain/layoutn.mjs';
 // @ts-ignore
-import { vkxA } from '../../pq-stark-batch/onchain/modela.mjs';
+import { vkxA } from '../../../stark/plonky3-batch/onchain/modela.mjs';
 // @ts-ignore
 import { makePlanA, spendA, programA, evaluateTxA, verifyTxA } from '../r/layouta.mjs';
 // @ts-ignore

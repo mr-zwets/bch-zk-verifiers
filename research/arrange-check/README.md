@@ -34,7 +34,7 @@ build was affected.
 | research/sound-sz-bls12381-native/prototypes | none (design prototype) | yes | 0 / 0 (worker 4 12 aff, head, glue) | fix applied |
 | research/sound-bn254-native/prototypes, research/bn-native-msi-d2 | none; import the bn254 sound-si-gls asm | (shared) | 0 / 0 (loop affineN 0 65, setup2, glue, proto-tx) | covered by the sound-si-gls fix |
 | research/plonk-kzg/verifier | PLONK research (Track 6/7) | fixed on the Track 7 branch | positive control fires | not touched here |
-| research/pq-hash, pq-stark (lib/asm.mjs `arrange(layout)`), singleton/bn254/recompiler, si-gls-spec / single-identity prototypes, pairfold5-msm vkx-msm-asm | various | no: whole-stack arrange (arrangeAll algorithm) or roll-everything; no greedy prefix | n/a | n/a |
+| stark/deep-fri-mimc, stark/plonky3-uni (lib/asm.mjs `arrange(layout)`), singleton/bn254/recompiler, si-gls-spec / single-identity prototypes, pairfold5-msm vkx-msm-asm | various | no: whole-stack arrange (arrangeAll algorithm) or roll-everything; no greedy prefix | n/a | n/a |
 
 Conclusion: no shipped build ever reached the arrange bug, and the only old-roll cases are two benign clamps at the stack
 bottom. Every leaderboard entry's emitted bytecode and bench vectors are byte-identical with the fixed assembler, so the

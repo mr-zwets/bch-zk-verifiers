@@ -12,7 +12,7 @@ For every proof it writes:
 - **the transcript log** of every SHA-256 input the Fiat-Shamir challenger hashed.
 
 The design is `research/pq-stark/DESIGN-T8.md` (bench repo, branch `wip/stark-usable-design`), §7 S1. This
-crate copies from Track 5's `research/pq-stark/prover` (`cfg.rs`, the encoder pattern) and does not modify it.
+crate copies from Track 5's `stark/plonky3-uni/prover` (`cfg.rs`, the encoder pattern) and does not modify it.
 
 ```
 CARGO_TARGET_DIR=/path/outside/repo ./gen-vectors.sh      # build, all vectors, acceptance, re-check

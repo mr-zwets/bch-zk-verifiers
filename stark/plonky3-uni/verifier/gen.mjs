@@ -1,7 +1,7 @@
 // Code generator: CashVM (BCH 2026) verifier for Plonky3 uni-stark proofs in p3s-v1 (SHA-256, Goldilocks, D = 2 or 3).
-// It follows model.mjs step by step. Approach of the Track 4 generator (groth16_cashscript research/pq-hash/verifier/gen.mjs):
+// It follows model.mjs step by step. Approach of the Track 4 generator (groth16_cashscript stark/deep-fri-mimc/verifier/gen.mjs):
 // shared OP_DEFINE functions, loops, LIFO Merkle records with a depth pin per tree; field arithmetic with the Track 5
-// field-cost techniques (research/pq-stark/field): packed F_p^D values in 26-byte slots, packed rotation columns of
+// field-cost techniques (stark/plonky3-uni/field): packed F_p^D values in 26-byte slots, packed rotation columns of
 // beta for the folds (PAIRK), packed dot products for the DEEP numerators, group-packed final polynomial (gpd),
 // window tables for the query point.
 //

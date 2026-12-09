@@ -1,6 +1,6 @@
 //! Plonky3 configurations for p3-batch-stark: Goldilocks, SHA-256 everywhere (Merkle leaves, Merkle
 //! nodes, Fiat-Shamir, grinding), FRI over Plonky3's cubic trinomial extension (x^3 = x + 1), with
-//! and without the hiding (ZK) PCS. Adapted from Track 5 `research/pq-stark/prover/src/cfg.rs`; the
+//! and without the hiding (ZK) PCS. Adapted from Track 5 `stark/plonky3-uni/prover/src/cfg.rs`; the
 //! changes are: `cap_height` is a parameter (it was fixed at 0), the OOD and lookup grinding sites of
 //! the batch STARK are parameters, and only the cubic extension is built.
 //!

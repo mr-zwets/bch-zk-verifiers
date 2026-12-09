@@ -2,7 +2,7 @@
 
 Research only (wip/pool). This folder holds the pool version of Track 8's layout a′ verifier R (DESIGN-T9 §3, §6 S2)
 and its tests. Track 8's files on main are untouched. The changed ones were copied here, and the unchanged modules are
-imported read-only from `../../pq-stark-batch/`. The W-state covenant is S1's (`../w/`), and it is used unchanged.
+imported read-only from `../../../stark/plonky3-batch/`. The W-state covenant is S1's (`../w/`), and it is used unchanged.
 
 ## What changed in R (`gena.mjs`, `genn.mjs`, `ctx.mjs`, `layouta.mjs`)
 

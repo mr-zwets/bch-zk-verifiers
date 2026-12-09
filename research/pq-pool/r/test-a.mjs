@@ -25,16 +25,16 @@
 // usage: node test-a.mjs [--plan 1tx|2tx] [--harness] [--layout] [--out FILE] CASEFILE...
 //   --harness  CTX is a witness item (S3's generic cap-5 case files, whose statements are not transaction-bound)
 import {writeFileSync, existsSync} from 'node:fs';
-import {readVector} from '../../pq-stark-batch/onchain/layoutn.mjs';
-import {vkxA, verifyModelA, encodeA, P, sha} from '../../pq-stark-batch/onchain/modela.mjs';
-import {applyTamper} from '../../pq-stark-batch/onchain/modeln.mjs';
+import {readVector} from '../../../stark/plonky3-batch/onchain/layoutn.mjs';
+import {vkxA, verifyModelA, encodeA, P, sha} from '../../../stark/plonky3-batch/onchain/modela.mjs';
+import {applyTamper} from '../../../stark/plonky3-batch/onchain/modeln.mjs';
 import {makePlanA, spendA, evaluateTxA, verifyTxA, CATEGORY, programA} from './layouta.mjs';
 import {poolOf, genesisState, wSpend, nextState, G as GEN} from './pool.mjs';
 import {keyOf, nfBytes} from '../w/smt.mjs';
 import {makePool, tokenOf} from '../w/wtx.mjs';
-import {pushes} from '../../pq-stark-batch/onchain/vm.mjs';
+import {pushes} from '../../../stark/plonky3-batch/onchain/vm.mjs';
 import {threadCommit} from './gena.mjs';
-import {runCase, vkFromVector, parse as strictParse} from '../../pq-stark-batch/verifier/verify-batch.mjs';
+import {runCase, vkFromVector, parse as strictParse} from '../../../stark/plonky3-batch/verifier/verify-batch.mjs';
 import {ctxOf} from './ctx.mjs';
 
 const args = process.argv.slice(2);

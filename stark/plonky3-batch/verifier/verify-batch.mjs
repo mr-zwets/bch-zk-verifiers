@@ -7,7 +7,7 @@
 // Merkle multiproof (mixed-height injection, caps, salts), per-height DEEP ladder, FRI fold with
 // roll-ins, LogUp challenge layout, quotient recomposition and the constraint DAG are re-derived here
 // from the spec and the pinned Plonky3 source. Field, Keccak and challenger primitives are copied
-// (not imported) from Track 5's research/pq-stark/prover/verify.mjs.
+// (not imported) from Track 5's stark/plonky3-uni/prover/verify.mjs.
 //
 // Covers: N tables, mixed heights (injection, per-height ladders, roll-ins), preprocessed columns
 // (salted, no random codewords), periodic columns, LogUp (single-terminal layout, global/local buses,

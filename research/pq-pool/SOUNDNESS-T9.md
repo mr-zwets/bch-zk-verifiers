@@ -9,10 +9,10 @@ by plain acceptance/rejection tests; no attack was constructed.
     flush workers;
   - `w/wcov.mjs` (`buildW` with `flushBranch`, `smtCode`): the W state and the nullifier SMT;
   - `r/gena.mjs`, `r/genn.mjs`, `r/ctx.mjs`, `r/layouta.mjs`: the pool's R (Track 8 layout a′ with the Track 9
-    changes); unchanged Track 8 modules are imported read-only from `../pq-stark-batch/`;
+    changes); unchanged Track 8 modules are imported read-only from `../../stark/plonky3-batch/`;
   - `p2/`: Poseidon2-Gl-8 (T∘P) in CashVM, used by the flush workers;
   - JS references: `w/smt.mjs`, `w/genesis.mjs` (`tree()`), `d/dpool.mjs` (`DState`, `WState`, `flushPlan`).
-- **Base:** Track 8's `research/pq-stark-batch/SOUNDNESS-T8.md` (S8b), cited as **T8**. Its λ figures carry the
+- **Base:** Track 8's `stark/plonky3-batch/SOUNDNESS-T8.md` (S8b), cited as **T8**. Its λ figures carry the
   label "JB; powers batching by [BCIKS20] Thm 7.2, FRI step proved in BATCHING-PROOF.md (internally reviewed, not
   externally)" (T8 §6); so does every use of them here.
 - **Input:** the assumptions A1–A5 collected in `README.md` ("Assumptions and known properties"). §6 resolves or
@@ -255,7 +255,7 @@ Track 9 changes are on the script side:
    commitment prefix 0x57 (A3). The thread rules skip input 5 and output 0 (output 0 must not carry TCAT). None of this
    removes a verification check.
 4. **The 2p interpreter fix** of T8 §9.1 is in the pool's copy of the generator (`r/genn.mjs` `D_SUB`, `D_NEG`,
-   `D_SUBL`, `D_RSUBL`, as in `pq-stark-batch/onchain/genn.mjs`).
+   `D_SUBL`, `D_RSUBL`, as in `stark/plonky3-batch/onchain/genn.mjs`).
 5. The prover's explicit-witness case (`m1@LEAF@0@CTX@WIT`) is a witness input, not part of verification.
 
 T8 Lemma 10 leaves two things to the deployment and to Track 9: (a) the thread minting NFT exists only under R

@@ -7,8 +7,8 @@
 //   CTX   is the final transaction's outputs (the statement outputs); the other transactions carry the thread
 import {encodeTransaction, hash256} from '@bitauth/libauth';
 import {buildA, threadCommit} from './gena.mjs';
-import {encodeA, partsOf} from '../../pq-stark-batch/onchain/modela.mjs';
-import {pushes, VMS, evaluate} from '../../pq-stark-batch/onchain/vm.mjs';
+import {encodeA, partsOf} from '../../../stark/plonky3-batch/onchain/modela.mjs';
+import {pushes, VMS, evaluate} from '../../../stark/plonky3-batch/onchain/vm.mjs';
 
 export const CATEGORY = Buffer.from(hash256(Uint8Array.from(Buffer.from('pq-stark-batch/thread category (test genesis outpoint)'))));
 const M64 = (1n << 64n) - 1n;
