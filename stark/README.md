@@ -84,3 +84,9 @@ so they are counted twice. Measured on 2026-12-09 for `m1-s7-0-Z128_cap5`, 1-tra
 patched build. The difference, 442,128, is 12 inputs times the 36,844 `OP_DEFINE` body bytes
 each input executes. The transaction size (98,690 B) and the accept verdict were the same in
 both runs.
+
+A layout that pads inputs to buy op-cost budget also changes size with the patched build, because
+the pad is computed from the op-cost. Measured on 2026-12-09 for `deep-fri-mimc` `P100-0`:
+77,623 B (pad 6,337) with the unpatched build, as in the quick check above, and 77,796 B
+(pad 6,510) with the patched build. `mimc-S128-0` (123,452 B) has no pad and gave the same size
+with both builds.
