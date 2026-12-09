@@ -4,19 +4,25 @@
 // standard and consensus (today's rules: 10,000 B unlocking, 201 B P2S locking, base 41) and bch-spec standard; for
 // every transaction: libauth's whole-transaction verification (standard) and its size (<= 100,000 B). Op-cost is
 // reported as libauth's and BCHN-adjusted (+ the OP_DEFINE body bytes the input executes, Track 8a).
-// Writes results/grade-a.json and prints a summary.  usage: node grade-a.mjs VECTOR.json...
+// Writes results/grade-a.json (or --out FILE) and prints a summary.  usage: node grade-a.mjs [--out FILE] [--per N] VECTOR.json...
+//   --per N  queries per QRY input (default 3)
 import {writeFileSync} from 'node:fs';
 import {readVector} from './layoutn.mjs';
 import {vkxA} from './modela.mjs';
 import {makePlanA, spendA, evaluateTxA, verifyTxA} from './layouta.mjs';
 
+const argv = process.argv.slice(2);
+const flag = (k, d) => (argv.includes(k) ? argv[argv.indexOf(k) + 1] : d);
+const PER = +flag('--per', 3);   // queries per QRY input (the last one takes the rest)
+const perInput = (vk) => Array.from({length: Math.ceil(vk.Q / PER)}, (_, i) => Math.min(PER, vk.Q - PER * i));
 const plans = {
-  '1tx': (vk) => [Array.from({length: Math.ceil(vk.Q / 3)}, (_, i) => Math.min(3, vk.Q - 3 * i))],
-  '2tx': (vk) => { const p = Array.from({length: Math.ceil(vk.Q / 3)}, (_, i) => Math.min(3, vk.Q - 3 * i)); return [p.slice(0, -1), p.slice(-1)]; },
+  '1tx': (vk) => [perInput(vk)],
+  '2tx': (vk) => { const p = perInput(vk); return [p.slice(0, -1), p.slice(-1)]; },
 };
 const roleOf = (plan, i) => (i === 0 ? 'HEAD' : i <= plan.nc ? `CODE${i}` : i === plan.nc + 1 ? 'FIN' : 'QRY');
 const rows = [];
-for (const path of process.argv.slice(2)) {
+const outFile = flag('--out', new URL('./results/grade-a.json', import.meta.url));
+for (const path of argv.filter((a, i) => !['--out', '--per'].includes(a) && !['--out', '--per'].includes(argv[i - 1]))) {
   const v = readVector(path); const vk = vkxA(v); const pis = v.public_values.flat().map(BigInt);
   const outputs = v.s4_outputs.map((o) => ({lockingBytecode: Uint8Array.from(Buffer.from(o.lockingBytecode, 'hex')), valueSatoshis: BigInt(o.valueSatoshis)}));
   for (const [pname, counts] of Object.entries(plans)) {
@@ -53,4 +59,4 @@ for (const p of Object.keys(plans)) {
   console.log(`grade-a ${p}: ${sum[p].accepted}/${sum[p].statements} accepted; ${sum[p].txs} tx, ${sum[p].inputs} inputs; tx bytes ${JSON.stringify(sum[p].txBytes)}; total ${JSON.stringify(sum[p].totalBytes)}; op-cost BCHN-adj. total ${JSON.stringify(sum[p].opTotalBchnAdjusted)}; max input ${JSON.stringify(sum[p].maxPct)}%`);
   for (const [k, x] of Object.entries(sum[p].perRole)) console.log(`   ${k}: unlocking ${x.unlocking.join('-')} B, op (BCHN-adj.) ${x.opBchnAdjusted.join('-')}, ${x.pct.join('-')}% of budget, hash iterations <= ${x.hashIters}`);
 }
-writeFileSync(new URL('./results/grade-a.json', import.meta.url), JSON.stringify({summary: sum, rows}, null, 1) + '\n');
+writeFileSync(outFile, JSON.stringify({summary: sum, rows}, null, 1) + '\n');
