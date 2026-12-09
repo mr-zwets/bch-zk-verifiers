@@ -124,12 +124,17 @@ make the code larger or costlier, never change a check (NOTES §4.1). It was not
 
 ## 4. Open before this could be reviewed
 
-1. Redo SOUNDNESS-T8 §1, §5, §6 with the B28 numbers; write the PoW non-amortization argument.
-2. Add the three new arguments (compaction, `per`, `pub`) to SOUNDNESS-T8, and edit Lemma 9 for three ranges.
-3. Op-cost bound: measured only (worst 90.58 % over 40 runs, CODE 2). No argument bounds it.
-4. A BCHN node run (130+ defined functions, OP_INVOKE semantics). Not done.
-5. The S3 harness sweep with 24 statements; the promotion set (100 statements).
-6. An independent reviewer.
+Items 1 and 2 of the first version of this list are now written in `SOUNDNESS-T8-ADDENDUM-1.md` (one author, not
+reviewed): the B28 numbers of §1, §5, §6; the PoW argument (Lemma P, with assumption A-PoW: no published theorem
+was found and read); Lemma C (compaction), Lemma L (`per`), Lemma PER (`pub`), Lemma 9′ (three ranges); the size
+bound; the owner table for this layout. What stays open:
+
+1. An independent review of the addendum, including A-PoW.
+2. Op-cost bound: measured only (worst 90.58 % over 40 runs, CODE 2). The executed instruction sequence does not
+   depend on the proof (`layout-x/trace-invariance.mjs`), but no worst-case pass was made. HEAD fits about 105
+   P2PKH outputs (estimate, `layout-x/ctx-cost.mjs`); the baseline about 207.
+3. A BCHN node run (139 defined functions, OP_INVOKE semantics). Not done.
+4. The S3 harness sweep with 24 statements; the promotion set (100 statements).
 
 ## 5. Reproduce
 

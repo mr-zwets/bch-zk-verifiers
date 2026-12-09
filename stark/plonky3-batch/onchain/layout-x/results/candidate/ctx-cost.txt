@@ -1,0 +1,16 @@
+outputs  op-cost   hash iterations  error
+      1      17842                1  
+      2      22546                2  
+      4      32242                4  
+     10      63506                8  
+     25     156850               19  
+     50     360466               38  
+     75     624082               57  
+    100     947698               76  
+    110    1093906               83  
+    125    1331250               94  
+    150    1775197              113  
+    200    2842879              151  
+    206    2987093              155  
+    207    3011486              156  
+    300    3036472                0  Program attempted to push a stack item that exceeded the maximum stack item length. Maximum stack item length: 10000; item length: 10036 bytes.

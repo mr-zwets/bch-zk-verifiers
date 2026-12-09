@@ -42,7 +42,9 @@ const vm = createVirtualMachine({...is, operations});
 let bad = 0, total = 0;
 for (const path of files) {
   const v = readVector(path); const vk = vkxA(v); const pis = v.public_values.flat().map(BigInt);
-  const outputs = v.s4_outputs.map((o) => ({lockingBytecode: Uint8Array.from(Buffer.from(o.lockingBytecode, 'hex')), valueSatoshis: BigInt(o.valueSatoshis)}));
+  // a token of a statement output (T0 vectors of output profile 3, t0-vectors.mjs) is kept, as in grade-x.mjs
+  const tok = (t) => ({amount: BigInt(t.amount ?? '0'), category: Uint8Array.from(Buffer.from(t.category, 'hex')), ...(t.capability !== undefined ? {nft: {capability: t.capability, commitment: Uint8Array.from(Buffer.from(t.commitment ?? '', 'hex'))}} : {})});
+  const outputs = v.s4_outputs.map((o) => ({lockingBytecode: Uint8Array.from(Buffer.from(o.lockingBytecode, 'hex')), valueSatoshis: BigInt(o.valueSatoshis), ...(o.token ? {token: tok(o.token)} : {})}));
   const counts = [Array.from({length: Math.ceil(vk.Q / 3)}, (_, i) => Math.min(3, vk.Q - 3 * i))];
   const run = (opt) => {
     const sp = spendA(vk, makePlanA(vk, counts, {opt}), Buffer.from(v.proof_hex, 'hex'), pis, outputs);

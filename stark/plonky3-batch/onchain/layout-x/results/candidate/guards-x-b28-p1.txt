@@ -1,0 +1,19 @@
+ok   A1 the 10 role functions keep identifiers 1000..1009
+ok   A1 the 14 DAG-op functions keep identifiers in 100..113 (100,101,102,103,104,105,106,107,108,109,110,111,112,113)
+ok   A2 the other 115 functions have identifiers outside 100..113 and below 990 (max 140)
+ok   A2 139 functions, 139 distinct identifiers
+ok   A3 74 helper bodies: none holds control flow, a position-dependent opcode or a computed OP_INVOKE
+ok   A4 the only table body with a computed OP_INVOKE is D_RUN (D_RUN)
+ok   A4 the dispatch holds one computed OP_INVOKE and no static call
+ok   A5 the blobs define 139 identifiers, each once
+ok   A6 expandTable gives all 65 uncompacted bodies back byte for byte
+ok   A8 no table body and not the dispatch holds OP_RETURN, OP_NOP, OP_DEFINE, OP_CODESEPARATOR, OP_ACTIVEBYTECODE or a signature check
+ok   A7 deepest static call chain below a role: 7 (plus R's blob call and the role call: 9 OP_INVOKE frames; limit 100)
+ok   B  hpart=16:16 is refused: plan: constraint ranges must partition [0, 53) in order; got [[0,16],[16,16],[16,53]]
+ok   B  hpart=23:16 is refused: plan: constraint ranges must partition [0, 53) in order; got [[0,23],[23,16],[16,53]]
+ok   B  hpart=16:53 is refused: plan: constraint ranges must partition [0, 53) in order; got [[0,16],[16,53],[53,53]]
+ok   B  hpart=16:54 is refused: plan: constraint ranges must partition [0, 53) in order; got [[0,16],[16,54],[54,53]]
+ok   B  hpart=0:23 is refused: plan: constraint ranges must partition [0, 53) in order; got [[0,0],[0,23],[23,53]]
+ok   B  hpart=16.5:23 is refused: plan: constraint ranges must partition [0, 53) in order; got [[0,16.5],[16.5,23],[23,53]]
+ok   C  PoW checks in TRN, in transcript order: [28,13,23] (set: batch 28, commit 13 x 1 round(s), query 23)
+guards-x [ptree,hpart=16:23,dagChunk=75,per,pub,compact=prof,lq=50]: 18/18 checks passed
