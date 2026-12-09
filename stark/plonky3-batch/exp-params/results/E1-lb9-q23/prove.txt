@@ -1,0 +1,6 @@
+m1-x-0-Z128_cap5_q23_qpow26_cpow10_bpow20: leaf 0 wseed 4000 seed 400 ctx cb7bcd40c992fdc3.. 74216 B, 2389 ms
+m1-x-1-Z128_cap5_q23_qpow26_cpow10_bpow20: leaf 1073741823 wseed 4001 seed 401 ctx 476e852c1654fd4f.. 74472 B, 1208 ms
+m1-x-2-Z128_cap5_q23_qpow26_cpow10_bpow20: leaf 118544758 wseed 4002 seed 402 ctx 3ff78f78c75f5a37.. 73832 B, 1516 ms
+m1-x-0-Z128_cap5_q23_qpow26_cpow10_bpow20.json: proof 74216 B, prove 2355 ms, peak RSS after prove 1084860 kB, Plonky3 verify_batch on the decoded bytes: accepted
+m1-x-1-Z128_cap5_q23_qpow26_cpow10_bpow20.json: proof 74472 B, prove 1180 ms, peak RSS after prove 1084668 kB, Plonky3 verify_batch on the decoded bytes: accepted
+m1-x-2-Z128_cap5_q23_qpow26_cpow10_bpow20.json: proof 73832 B, prove 1488 ms, peak RSS after prove 1085976 kB, Plonky3 verify_batch on the decoded bytes: accepted

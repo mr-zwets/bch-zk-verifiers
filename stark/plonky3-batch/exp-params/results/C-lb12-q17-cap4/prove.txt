@@ -1,0 +1,19 @@
+m1-x-0-Z128_cap4_lb12_q17_qpow28_cpow15_bpow24: leaf 0 wseed 4000 seed 400 ctx cb7bcd40c992fdc3.. 63928 B, 12064 ms
+m1-x-1-Z128_cap4_lb12_q17_qpow28_cpow15_bpow24: leaf 1073741823 wseed 4001 seed 401 ctx 476e852c1654fd4f.. 63928 B, 18665 ms
+m1-x-2-Z128_cap4_lb12_q17_qpow28_cpow15_bpow24: leaf 118544758 wseed 4002 seed 402 ctx 3ff78f78c75f5a37.. 63928 B, 28475 ms
+m1-x-0-Z128_cap4_lb12_q17_qpow28_cpow15_bpow24.json: proof 63928 B, prove 12015 ms, peak RSS after prove 8658720 kB, Plonky3 verify_batch on the decoded bytes: accepted
+m1-x-10-Z128_cap4_lb12_q17_qpow28_cpow15_bpow24.json: proof 62008 B, prove 10204 ms, peak RSS after prove 8657684 kB, Plonky3 verify_batch on the decoded bytes: accepted
+m1-x-11-Z128_cap4_lb12_q17_qpow28_cpow15_bpow24.json: proof 61880 B, prove 22961 ms, peak RSS after prove 8656344 kB, Plonky3 verify_batch on the decoded bytes: accepted
+m1-x-12-Z128_cap4_lb12_q17_qpow28_cpow15_bpow24.json: proof 62776 B, prove 10696 ms, peak RSS after prove 8657808 kB, Plonky3 verify_batch on the decoded bytes: accepted
+m1-x-13-Z128_cap4_lb12_q17_qpow28_cpow15_bpow24.json: proof 64312 B, prove 13481 ms, peak RSS after prove 8657292 kB, Plonky3 verify_batch on the decoded bytes: accepted
+m1-x-14-Z128_cap4_lb12_q17_qpow28_cpow15_bpow24.json: proof 63544 B, prove 10908 ms, peak RSS after prove 8652884 kB, Plonky3 verify_batch on the decoded bytes: accepted
+m1-x-15-Z128_cap4_lb12_q17_qpow28_cpow15_bpow24.json: proof 63416 B, prove 22875 ms, peak RSS after prove 8657336 kB, Plonky3 verify_batch on the decoded bytes: accepted
+m1-x-1-Z128_cap4_lb12_q17_qpow28_cpow15_bpow24.json: proof 63928 B, prove 18620 ms, peak RSS after prove 8658844 kB, Plonky3 verify_batch on the decoded bytes: accepted
+m1-x-2-Z128_cap4_lb12_q17_qpow28_cpow15_bpow24.json: proof 63928 B, prove 28424 ms, peak RSS after prove 8658192 kB, Plonky3 verify_batch on the decoded bytes: accepted
+m1-x-3-Z128_cap4_lb12_q17_qpow28_cpow15_bpow24.json: proof 62776 B, prove 26549 ms, peak RSS after prove 8660944 kB, Plonky3 verify_batch on the decoded bytes: accepted
+m1-x-4-Z128_cap4_lb12_q17_qpow28_cpow15_bpow24.json: proof 63288 B, prove 25289 ms, peak RSS after prove 8657536 kB, Plonky3 verify_batch on the decoded bytes: accepted
+m1-x-5-Z128_cap4_lb12_q17_qpow28_cpow15_bpow24.json: proof 61880 B, prove 14087 ms, peak RSS after prove 8656896 kB, Plonky3 verify_batch on the decoded bytes: accepted
+m1-x-6-Z128_cap4_lb12_q17_qpow28_cpow15_bpow24.json: proof 64184 B, prove 12209 ms, peak RSS after prove 8656492 kB, Plonky3 verify_batch on the decoded bytes: accepted
+m1-x-7-Z128_cap4_lb12_q17_qpow28_cpow15_bpow24.json: proof 64440 B, prove 20249 ms, peak RSS after prove 8656480 kB, Plonky3 verify_batch on the decoded bytes: accepted
+m1-x-8-Z128_cap4_lb12_q17_qpow28_cpow15_bpow24.json: proof 62904 B, prove 9953 ms, peak RSS after prove 8657432 kB, Plonky3 verify_batch on the decoded bytes: accepted
+m1-x-9-Z128_cap4_lb12_q17_qpow28_cpow15_bpow24.json: proof 62008 B, prove 9444 ms, peak RSS after prove 8657456 kB, Plonky3 verify_batch on the decoded bytes: accepted

@@ -1,0 +1,1586 @@
+{
+ "summary": {
+  "1tx": {
+   "statements": 3,
+   "accepted": 3,
+   "txs": 1,
+   "inputs": 11,
+   "txBytes": [
+    [
+     92928,
+     92928
+    ]
+   ],
+   "totalBytes": [
+    92928,
+    92928
+   ],
+   "opTotalBchnAdjusted": [
+    58378663,
+    58463269
+   ],
+   "maxPct": [
+    87.68,
+    87.8
+   ],
+   "perRole": {
+    "HEAD": {
+     "unlocking": [
+      6454,
+      6454
+     ],
+     "opBchnAdjusted": [
+      1294038,
+      1294563
+     ],
+     "pct": [
+      24.9,
+      24.91
+     ],
+     "hashIters": 511
+    },
+    "CODE1": {
+     "unlocking": [
+      9284,
+      9284
+     ],
+     "opBchnAdjusted": [
+      5457814,
+      5461563
+     ],
+     "pct": [
+      73.16,
+      73.21
+     ],
+     "hashIters": 510
+    },
+    "CODE2": {
+     "unlocking": [
+      9278,
+      9278
+     ],
+     "opBchnAdjusted": [
+      4967946,
+      4971227
+     ],
+     "pct": [
+      66.64,
+      66.68
+     ],
+     "hashIters": 510
+    },
+    "FIN": {
+     "unlocking": [
+      6453,
+      6453
+     ],
+     "opBchnAdjusted": [
+      3741892,
+      3753310
+     ],
+     "pct": [
+      72.03,
+      72.25
+     ],
+     "hashIters": 510
+    },
+    "QRY": {
+     "unlocking": [
+      8706,
+      8706
+     ],
+     "opBchnAdjusted": [
+      6124310,
+      6143978
+     ],
+     "pct": [
+      87.52,
+      87.8
+     ],
+     "hashIters": 710
+    }
+   }
+  },
+  "2tx": {
+   "statements": 3,
+   "accepted": 3,
+   "txs": 2,
+   "inputs": 15,
+   "txBytes": [
+    [
+     84913,
+     84913
+    ],
+    [
+     40796,
+     40796
+    ]
+   ],
+   "totalBytes": [
+    125709,
+    125709
+   ],
+   "opTotalBchnAdjusted": [
+    63157332,
+    63253361
+   ],
+   "maxPct": [
+    87.76,
+    87.89
+   ],
+   "perRole": {
+    "HEAD": {
+     "unlocking": [
+      6454,
+      6454
+     ],
+     "opBchnAdjusted": [
+      509479,
+      1299265
+     ],
+     "pct": [
+      9.81,
+      25.01
+     ],
+     "hashIters": 518
+    },
+    "CODE1": {
+     "unlocking": [
+      9461,
+      9486
+     ],
+     "opBchnAdjusted": [
+      232998,
+      5468015
+     ],
+     "pct": [
+      3.07,
+      71.74
+     ],
+     "hashIters": 516
+    },
+    "CODE2": {
+     "unlocking": [
+      9463,
+      9488
+     ],
+     "opBchnAdjusted": [
+      233000,
+      4977687
+     ],
+     "pct": [
+      3.06,
+      65.3
+     ],
+     "hashIters": 516
+    },
+    "FIN": {
+     "unlocking": [
+      6453,
+      6453
+     ],
+     "opBchnAdjusted": [
+      3741852,
+      3759560
+     ],
+     "pct": [
+      72.03,
+      72.37
+     ],
+     "hashIters": 516
+    },
+    "QRY": {
+     "unlocking": [
+      8706,
+      8706
+     ],
+     "opBchnAdjusted": [
+      6130560,
+      6150228
+     ],
+     "pct": [
+      87.61,
+      87.89
+     ],
+     "hashIters": 716
+    }
+   }
+  }
+ },
+ "rows": [
+  {
+   "vector": "m1-x-0-Z128_cap5_lb10_q21_qpow25_cpow10_bpow20.json",
+   "plan": "1tx",
+   "txs": 1,
+   "inputs": 11,
+   "totalBytes": 92928,
+   "accepted": true,
+   "proofBytes": 69720,
+   "code": [
+    9256,
+    9250
+   ],
+   "redeem": 118,
+   "defineBytes": 36697,
+   "opTotalBchnAdjusted": 58463269,
+   "maxPct": 87.8,
+   "txsDetail": [
+    {
+     "tx": 0,
+     "bytes": 92928,
+     "inputs": 11,
+     "whole": true,
+     "allStd": true,
+     "allSpec": true,
+     "detail": [
+      {
+       "role": "HEAD",
+       "std": true,
+       "cons": true,
+       "spec": true,
+       "err": null,
+       "unlocking": 6454,
+       "opCost": 1257866,
+       "opBchnAdjusted": 1294563,
+       "budget": 5196000,
+       "pct": 24.91,
+       "bchnWithinBudget": true,
+       "hashIters": 511,
+       "iterLimit": 3247
+      },
+      {
+       "role": "CODE1",
+       "std": true,
+       "cons": true,
+       "spec": true,
+       "err": null,
+       "unlocking": 9284,
+       "opCost": 5421117,
+       "opBchnAdjusted": 5457814,
+       "budget": 7460000,
+       "pct": 73.16,
+       "bchnWithinBudget": true,
+       "hashIters": 510,
+       "iterLimit": 4662
+      },
+      {
+       "role": "CODE2",
+       "std": true,
+       "cons": true,
+       "spec": true,
+       "err": null,
+       "unlocking": 9278,
+       "opCost": 4932599,
+       "opBchnAdjusted": 4969296,
+       "budget": 7455200,
+       "pct": 66.66,
+       "bchnWithinBudget": true,
+       "hashIters": 510,
+       "iterLimit": 4659
+      },
+      {
+       "role": "FIN",
+       "std": true,
+       "cons": true,
+       "spec": true,
+       "err": null,
+       "unlocking": 6453,
+       "opCost": 3716613,
+       "opBchnAdjusted": 3753310,
+       "budget": 5195200,
+       "pct": 72.25,
+       "bchnWithinBudget": true,
+       "hashIters": 510,
+       "iterLimit": 3247
+      },
+      {
+       "role": "QRY",
+       "std": true,
+       "cons": true,
+       "spec": true,
+       "err": null,
+       "unlocking": 8706,
+       "opCost": 6104096,
+       "opBchnAdjusted": 6140793,
+       "budget": 6997600,
+       "pct": 87.76,
+       "bchnWithinBudget": true,
+       "hashIters": 710,
+       "iterLimit": 4373
+      },
+      {
+       "role": "QRY",
+       "std": true,
+       "cons": true,
+       "spec": true,
+       "err": null,
+       "unlocking": 8706,
+       "opCost": 6102836,
+       "opBchnAdjusted": 6139533,
+       "budget": 6997600,
+       "pct": 87.74,
+       "bchnWithinBudget": true,
+       "hashIters": 710,
+       "iterLimit": 4373
+      },
+      {
+       "role": "QRY",
+       "std": true,
+       "cons": true,
+       "spec": true,
+       "err": null,
+       "unlocking": 8706,
+       "opCost": 6104204,
+       "opBchnAdjusted": 6140901,
+       "budget": 6997600,
+       "pct": 87.76,
+       "bchnWithinBudget": true,
+       "hashIters": 710,
+       "iterLimit": 4373
+      },
+      {
+       "role": "QRY",
+       "std": true,
+       "cons": true,
+       "spec": true,
+       "err": null,
+       "unlocking": 8706,
+       "opCost": 6107281,
+       "opBchnAdjusted": 6143978,
+       "budget": 6997600,
+       "pct": 87.8,
+       "bchnWithinBudget": true,
+       "hashIters": 710,
+       "iterLimit": 4373
+      },
+      {
+       "role": "QRY",
+       "std": true,
+       "cons": true,
+       "spec": true,
+       "err": null,
+       "unlocking": 8706,
+       "opCost": 6106865,
+       "opBchnAdjusted": 6143562,
+       "budget": 6997600,
+       "pct": 87.8,
+       "bchnWithinBudget": true,
+       "hashIters": 710,
+       "iterLimit": 4373
+      },
+      {
+       "role": "QRY",
+       "std": true,
+       "cons": true,
+       "spec": true,
+       "err": null,
+       "unlocking": 8706,
+       "opCost": 6099277,
+       "opBchnAdjusted": 6135974,
+       "budget": 6997600,
+       "pct": 87.69,
+       "bchnWithinBudget": true,
+       "hashIters": 710,
+       "iterLimit": 4373
+      },
+      {
+       "role": "QRY",
+       "std": true,
+       "cons": true,
+       "spec": true,
+       "err": null,
+       "unlocking": 8706,
+       "opCost": 6106848,
+       "opBchnAdjusted": 6143545,
+       "budget": 6997600,
+       "pct": 87.8,
+       "bchnWithinBudget": true,
+       "hashIters": 710,
+       "iterLimit": 4373
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "vector": "m1-x-0-Z128_cap5_lb10_q21_qpow25_cpow10_bpow20.json",
+   "plan": "2tx",
+   "txs": 2,
+   "inputs": 15,
+   "totalBytes": 125709,
+   "accepted": true,
+   "proofBytes": 69720,
+   "code": [
+    9458,
+    9460
+   ],
+   "redeem": 118,
+   "defineBytes": 37475,
+   "opTotalBchnAdjusted": 63253361,
+   "maxPct": 87.89,
+   "txsDetail": [
+    {
+     "tx": 0,
+     "bytes": 84913,
+     "inputs": 10,
+     "whole": true,
+     "allStd": true,
+     "allSpec": true,
+     "detail": [
+      {
+       "role": "HEAD",
+       "std": true,
+       "cons": true,
+       "spec": true,
+       "err": null,
+       "unlocking": 6454,
+       "opCost": 1261790,
+       "opBchnAdjusted": 1299265,
+       "budget": 5196000,
+       "pct": 25.01,
+       "bchnWithinBudget": true,
+       "hashIters": 517,
+       "iterLimit": 3247
+      },
+      {
+       "role": "CODE1",
+       "std": true,
+       "cons": true,
+       "spec": true,
+       "err": null,
+       "unlocking": 9486,
+       "opCost": 5426791,
+       "opBchnAdjusted": 5464266,
+       "budget": 7621600,
+       "pct": 71.69,
+       "bchnWithinBudget": true,
+       "hashIters": 516,
+       "iterLimit": 4763
+      },
+      {
+       "role": "CODE2",
+       "std": true,
+       "cons": true,
+       "spec": true,
+       "err": null,
+       "unlocking": 9488,
+       "opCost": 4938281,
+       "opBchnAdjusted": 4975756,
+       "budget": 7623200,
+       "pct": 65.27,
+       "bchnWithinBudget": true,
+       "hashIters": 516,
+       "iterLimit": 4764
+      },
+      {
+       "role": "FIN",
+       "std": true,
+       "cons": true,
+       "spec": true,
+       "err": null,
+       "unlocking": 6453,
+       "opCost": 3722085,
+       "opBchnAdjusted": 3759560,
+       "budget": 5195200,
+       "pct": 72.37,
+       "bchnWithinBudget": true,
+       "hashIters": 516,
+       "iterLimit": 3247
+      },
+      {
+       "role": "QRY",
+       "std": true,
+       "cons": true,
+       "spec": true,
+       "err": null,
+       "unlocking": 8706,
+       "opCost": 6109568,
+       "opBchnAdjusted": 6147043,
+       "budget": 6997600,
+       "pct": 87.85,
+       "bchnWithinBudget": true,
+       "hashIters": 716,
+       "iterLimit": 4373
+      },
+      {
+       "role": "QRY",
+       "std": true,
+       "cons": true,
+       "spec": true,
+       "err": null,
+       "unlocking": 8706,
+       "opCost": 6108308,
+       "opBchnAdjusted": 6145783,
+       "budget": 6997600,
+       "pct": 87.83,
+       "bchnWithinBudget": true,
+       "hashIters": 716,
+       "iterLimit": 4373
+      },
+      {
+       "role": "QRY",
+       "std": true,
+       "cons": true,
+       "spec": true,
+       "err": null,
+       "unlocking": 8706,
+       "opCost": 6109676,
+       "opBchnAdjusted": 6147151,
+       "budget": 6997600,
+       "pct": 87.85,
+       "bchnWithinBudget": true,
+       "hashIters": 716,
+       "iterLimit": 4373
+      },
+      {
+       "role": "QRY",
+       "std": true,
+       "cons": true,
+       "spec": true,
+       "err": null,
+       "unlocking": 8706,
+       "opCost": 6112753,
+       "opBchnAdjusted": 6150228,
+       "budget": 6997600,
+       "pct": 87.89,
+       "bchnWithinBudget": true,
+       "hashIters": 716,
+       "iterLimit": 4373
+      },
+      {
+       "role": "QRY",
+       "std": true,
+       "cons": true,
+       "spec": true,
+       "err": null,
+       "unlocking": 8706,
+       "opCost": 6112337,
+       "opBchnAdjusted": 6149812,
+       "budget": 6997600,
+       "pct": 87.88,
+       "bchnWithinBudget": true,
+       "hashIters": 716,
+       "iterLimit": 4373
+      },
+      {
+       "role": "QRY",
+       "std": true,
+       "cons": true,
+       "spec": true,
+       "err": null,
+       "unlocking": 8706,
+       "opCost": 6104749,
+       "opBchnAdjusted": 6142224,
+       "budget": 6997600,
+       "pct": 87.78,
+       "bchnWithinBudget": true,
+       "hashIters": 716,
+       "iterLimit": 4373
+      }
+     ]
+    },
+    {
+     "tx": 1,
+     "bytes": 40796,
+     "inputs": 5,
+     "whole": true,
+     "allStd": true,
+     "allSpec": true,
+     "detail": [
+      {
+       "role": "HEAD",
+       "std": true,
+       "cons": true,
+       "spec": true,
+       "err": null,
+       "unlocking": 6454,
+       "opCost": 472025,
+       "opBchnAdjusted": 509500,
+       "budget": 5196000,
+       "pct": 9.81,
+       "bchnWithinBudget": true,
+       "hashIters": 518,
+       "iterLimit": 3247
+      },
+      {
+       "role": "CODE1",
+       "std": true,
+       "cons": true,
+       "spec": true,
+       "err": null,
+       "unlocking": 9461,
+       "opCost": 195523,
+       "opBchnAdjusted": 232998,
+       "budget": 7601600,
+       "pct": 3.07,
+       "bchnWithinBudget": true,
+       "hashIters": 296,
+       "iterLimit": 4751
+      },
+      {
+       "role": "CODE2",
+       "std": true,
+       "cons": true,
+       "spec": true,
+       "err": null,
+       "unlocking": 9463,
+       "opCost": 195525,
+       "opBchnAdjusted": 233000,
+       "budget": 7603200,
+       "pct": 3.06,
+       "bchnWithinBudget": true,
+       "hashIters": 296,
+       "iterLimit": 4752
+      },
+      {
+       "role": "FIN",
+       "std": true,
+       "cons": true,
+       "spec": true,
+       "err": null,
+       "unlocking": 6453,
+       "opCost": 3715795,
+       "opBchnAdjusted": 3753270,
+       "budget": 5195200,
+       "pct": 72.24,
+       "bchnWithinBudget": true,
+       "hashIters": 516,
+       "iterLimit": 3247
+      },
+      {
+       "role": "QRY",
+       "std": true,
+       "cons": true,
+       "spec": true,
+       "err": null,
+       "unlocking": 8706,
+       "opCost": 6106030,
+       "opBchnAdjusted": 6143505,
+       "budget": 6997600,
+       "pct": 87.79,
+       "bchnWithinBudget": true,
+       "hashIters": 716,
+       "iterLimit": 4373
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "vector": "m1-x-1-Z128_cap5_lb10_q21_qpow25_cpow10_bpow20.json",
+   "plan": "1tx",
+   "txs": 1,
+   "inputs": 11,
+   "totalBytes": 92928,
+   "accepted": true,
+   "proofBytes": 71512,
+   "code": [
+    9256,
+    9250
+   ],
+   "redeem": 118,
+   "defineBytes": 36697,
+   "opTotalBchnAdjusted": 58392383,
+   "maxPct": 87.68,
+   "txsDetail": [
+    {
+     "tx": 0,
+     "bytes": 92928,
+     "inputs": 11,
+     "whole": true,
+     "allStd": true,
+     "allSpec": true,
+     "detail": [
+      {
+       "role": "HEAD",
+       "std": true,
+       "cons": true,
+       "spec": true,
+       "err": null,
+       "unlocking": 6454,
+       "opCost": 1257341,
+       "opBchnAdjusted": 1294038,
+       "budget": 5196000,
+       "pct": 24.9,
+       "bchnWithinBudget": true,
+       "hashIters": 511,
+       "iterLimit": 3247
+      },
+      {
+       "role": "CODE1",
+       "std": true,
+       "cons": true,
+       "spec": true,
+       "err": null,
+       "unlocking": 9284,
+       "opCost": 5424866,
+       "opBchnAdjusted": 5461563,
+       "budget": 7460000,
+       "pct": 73.21,
+       "bchnWithinBudget": true,
+       "hashIters": 510,
+       "iterLimit": 4662
+      },
+      {
+       "role": "CODE2",
+       "std": true,
+       "cons": true,
+       "spec": true,
+       "err": null,
+       "unlocking": 9278,
+       "opCost": 4934530,
+       "opBchnAdjusted": 4971227,
+       "budget": 7455200,
+       "pct": 66.68,
+       "bchnWithinBudget": true,
+       "hashIters": 510,
+       "iterLimit": 4659
+      },
+      {
+       "role": "FIN",
+       "std": true,
+       "cons": true,
+       "spec": true,
+       "err": null,
+       "unlocking": 6453,
+       "opCost": 3706176,
+       "opBchnAdjusted": 3742873,
+       "budget": 5195200,
+       "pct": 72.04,
+       "bchnWithinBudget": true,
+       "hashIters": 510,
+       "iterLimit": 3247
+      },
+      {
+       "role": "QRY",
+       "std": true,
+       "cons": true,
+       "spec": true,
+       "err": null,
+       "unlocking": 8706,
+       "opCost": 6095070,
+       "opBchnAdjusted": 6131767,
+       "budget": 6997600,
+       "pct": 87.63,
+       "bchnWithinBudget": true,
+       "hashIters": 710,
+       "iterLimit": 4373
+      },
+      {
+       "role": "QRY",
+       "std": true,
+       "cons": true,
+       "spec": true,
+       "err": null,
+       "unlocking": 8706,
+       "opCost": 6091017,
+       "opBchnAdjusted": 6127714,
+       "budget": 6997600,
+       "pct": 87.57,
+       "bchnWithinBudget": true,
+       "hashIters": 710,
+       "iterLimit": 4373
+      },
+      {
+       "role": "QRY",
+       "std": true,
+       "cons": true,
+       "spec": true,
+       "err": null,
+       "unlocking": 8706,
+       "opCost": 6098418,
+       "opBchnAdjusted": 6135115,
+       "budget": 6997600,
+       "pct": 87.67,
+       "bchnWithinBudget": true,
+       "hashIters": 710,
+       "iterLimit": 4373
+      },
+      {
+       "role": "QRY",
+       "std": true,
+       "cons": true,
+       "spec": true,
+       "err": null,
+       "unlocking": 8706,
+       "opCost": 6096311,
+       "opBchnAdjusted": 6133008,
+       "budget": 6997600,
+       "pct": 87.64,
+       "bchnWithinBudget": true,
+       "hashIters": 710,
+       "iterLimit": 4373
+      },
+      {
+       "role": "QRY",
+       "std": true,
+       "cons": true,
+       "spec": true,
+       "err": null,
+       "unlocking": 8706,
+       "opCost": 6088913,
+       "opBchnAdjusted": 6125610,
+       "budget": 6997600,
+       "pct": 87.54,
+       "bchnWithinBudget": true,
+       "hashIters": 710,
+       "iterLimit": 4373
+      },
+      {
+       "role": "QRY",
+       "std": true,
+       "cons": true,
+       "spec": true,
+       "err": null,
+       "unlocking": 8706,
+       "opCost": 6097036,
+       "opBchnAdjusted": 6133733,
+       "budget": 6997600,
+       "pct": 87.65,
+       "bchnWithinBudget": true,
+       "hashIters": 710,
+       "iterLimit": 4373
+      },
+      {
+       "role": "QRY",
+       "std": true,
+       "cons": true,
+       "spec": true,
+       "err": null,
+       "unlocking": 8706,
+       "opCost": 6099038,
+       "opBchnAdjusted": 6135735,
+       "budget": 6997600,
+       "pct": 87.68,
+       "bchnWithinBudget": true,
+       "hashIters": 710,
+       "iterLimit": 4373
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "vector": "m1-x-1-Z128_cap5_lb10_q21_qpow25_cpow10_bpow20.json",
+   "plan": "2tx",
+   "txs": 2,
+   "inputs": 15,
+   "totalBytes": 125709,
+   "accepted": true,
+   "proofBytes": 71512,
+   "code": [
+    9458,
+    9460
+   ],
+   "redeem": 118,
+   "defineBytes": 37475,
+   "opTotalBchnAdjusted": 63172017,
+   "maxPct": 87.76,
+   "txsDetail": [
+    {
+     "tx": 0,
+     "bytes": 84913,
+     "inputs": 10,
+     "whole": true,
+     "allStd": true,
+     "allSpec": true,
+     "detail": [
+      {
+       "role": "HEAD",
+       "std": true,
+       "cons": true,
+       "spec": true,
+       "err": null,
+       "unlocking": 6454,
+       "opCost": 1261265,
+       "opBchnAdjusted": 1298740,
+       "budget": 5196000,
+       "pct": 24.99,
+       "bchnWithinBudget": true,
+       "hashIters": 517,
+       "iterLimit": 3247
+      },
+      {
+       "role": "CODE1",
+       "std": true,
+       "cons": true,
+       "spec": true,
+       "err": null,
+       "unlocking": 9486,
+       "opCost": 5430540,
+       "opBchnAdjusted": 5468015,
+       "budget": 7621600,
+       "pct": 71.74,
+       "bchnWithinBudget": true,
+       "hashIters": 516,
+       "iterLimit": 4763
+      },
+      {
+       "role": "CODE2",
+       "std": true,
+       "cons": true,
+       "spec": true,
+       "err": null,
+       "unlocking": 9488,
+       "opCost": 4940212,
+       "opBchnAdjusted": 4977687,
+       "budget": 7623200,
+       "pct": 65.3,
+       "bchnWithinBudget": true,
+       "hashIters": 516,
+       "iterLimit": 4764
+      },
+      {
+       "role": "FIN",
+       "std": true,
+       "cons": true,
+       "spec": true,
+       "err": null,
+       "unlocking": 6453,
+       "opCost": 3711648,
+       "opBchnAdjusted": 3749123,
+       "budget": 5195200,
+       "pct": 72.17,
+       "bchnWithinBudget": true,
+       "hashIters": 516,
+       "iterLimit": 3247
+      },
+      {
+       "role": "QRY",
+       "std": true,
+       "cons": true,
+       "spec": true,
+       "err": null,
+       "unlocking": 8706,
+       "opCost": 6100542,
+       "opBchnAdjusted": 6138017,
+       "budget": 6997600,
+       "pct": 87.72,
+       "bchnWithinBudget": true,
+       "hashIters": 716,
+       "iterLimit": 4373
+      },
+      {
+       "role": "QRY",
+       "std": true,
+       "cons": true,
+       "spec": true,
+       "err": null,
+       "unlocking": 8706,
+       "opCost": 6096489,
+       "opBchnAdjusted": 6133964,
+       "budget": 6997600,
+       "pct": 87.66,
+       "bchnWithinBudget": true,
+       "hashIters": 716,
+       "iterLimit": 4373
+      },
+      {
+       "role": "QRY",
+       "std": true,
+       "cons": true,
+       "spec": true,
+       "err": null,
+       "unlocking": 8706,
+       "opCost": 6103890,
+       "opBchnAdjusted": 6141365,
+       "budget": 6997600,
+       "pct": 87.76,
+       "bchnWithinBudget": true,
+       "hashIters": 716,
+       "iterLimit": 4373
+      },
+      {
+       "role": "QRY",
+       "std": true,
+       "cons": true,
+       "spec": true,
+       "err": null,
+       "unlocking": 8706,
+       "opCost": 6101783,
+       "opBchnAdjusted": 6139258,
+       "budget": 6997600,
+       "pct": 87.73,
+       "bchnWithinBudget": true,
+       "hashIters": 716,
+       "iterLimit": 4373
+      },
+      {
+       "role": "QRY",
+       "std": true,
+       "cons": true,
+       "spec": true,
+       "err": null,
+       "unlocking": 8706,
+       "opCost": 6094385,
+       "opBchnAdjusted": 6131860,
+       "budget": 6997600,
+       "pct": 87.63,
+       "bchnWithinBudget": true,
+       "hashIters": 716,
+       "iterLimit": 4373
+      },
+      {
+       "role": "QRY",
+       "std": true,
+       "cons": true,
+       "spec": true,
+       "err": null,
+       "unlocking": 8706,
+       "opCost": 6102508,
+       "opBchnAdjusted": 6139983,
+       "budget": 6997600,
+       "pct": 87.74,
+       "bchnWithinBudget": true,
+       "hashIters": 716,
+       "iterLimit": 4373
+      }
+     ]
+    },
+    {
+     "tx": 1,
+     "bytes": 40796,
+     "inputs": 5,
+     "whole": true,
+     "allStd": true,
+     "allSpec": true,
+     "detail": [
+      {
+       "role": "HEAD",
+       "std": true,
+       "cons": true,
+       "spec": true,
+       "err": null,
+       "unlocking": 6454,
+       "opCost": 472004,
+       "opBchnAdjusted": 509479,
+       "budget": 5196000,
+       "pct": 9.81,
+       "bchnWithinBudget": true,
+       "hashIters": 518,
+       "iterLimit": 3247
+      },
+      {
+       "role": "CODE1",
+       "std": true,
+       "cons": true,
+       "spec": true,
+       "err": null,
+       "unlocking": 9461,
+       "opCost": 195523,
+       "opBchnAdjusted": 232998,
+       "budget": 7601600,
+       "pct": 3.07,
+       "bchnWithinBudget": true,
+       "hashIters": 296,
+       "iterLimit": 4751
+      },
+      {
+       "role": "CODE2",
+       "std": true,
+       "cons": true,
+       "spec": true,
+       "err": null,
+       "unlocking": 9463,
+       "opCost": 195525,
+       "opBchnAdjusted": 233000,
+       "budget": 7603200,
+       "pct": 3.06,
+       "bchnWithinBudget": true,
+       "hashIters": 296,
+       "iterLimit": 4752
+      },
+      {
+       "role": "FIN",
+       "std": true,
+       "cons": true,
+       "spec": true,
+       "err": null,
+       "unlocking": 6453,
+       "opCost": 3705358,
+       "opBchnAdjusted": 3742833,
+       "budget": 5195200,
+       "pct": 72.04,
+       "bchnWithinBudget": true,
+       "hashIters": 516,
+       "iterLimit": 3247
+      },
+      {
+       "role": "QRY",
+       "std": true,
+       "cons": true,
+       "spec": true,
+       "err": null,
+       "unlocking": 8706,
+       "opCost": 6098220,
+       "opBchnAdjusted": 6135695,
+       "budget": 6997600,
+       "pct": 87.68,
+       "bchnWithinBudget": true,
+       "hashIters": 716,
+       "iterLimit": 4373
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "vector": "m1-x-2-Z128_cap5_lb10_q21_qpow25_cpow10_bpow20.json",
+   "plan": "1tx",
+   "txs": 1,
+   "inputs": 11,
+   "totalBytes": 92928,
+   "accepted": true,
+   "proofBytes": 71640,
+   "code": [
+    9256,
+    9250
+   ],
+   "redeem": 118,
+   "defineBytes": 36697,
+   "opTotalBchnAdjusted": 58378663,
+   "maxPct": 87.7,
+   "txsDetail": [
+    {
+     "tx": 0,
+     "bytes": 92928,
+     "inputs": 11,
+     "whole": true,
+     "allStd": true,
+     "allSpec": true,
+     "detail": [
+      {
+       "role": "HEAD",
+       "std": true,
+       "cons": true,
+       "spec": true,
+       "err": null,
+       "unlocking": 6454,
+       "opCost": 1257737,
+       "opBchnAdjusted": 1294434,
+       "budget": 5196000,
+       "pct": 24.91,
+       "bchnWithinBudget": true,
+       "hashIters": 511,
+       "iterLimit": 3247
+      },
+      {
+       "role": "CODE1",
+       "std": true,
+       "cons": true,
+       "spec": true,
+       "err": null,
+       "unlocking": 9284,
+       "opCost": 5422329,
+       "opBchnAdjusted": 5459026,
+       "budget": 7460000,
+       "pct": 73.18,
+       "bchnWithinBudget": true,
+       "hashIters": 510,
+       "iterLimit": 4662
+      },
+      {
+       "role": "CODE2",
+       "std": true,
+       "cons": true,
+       "spec": true,
+       "err": null,
+       "unlocking": 9278,
+       "opCost": 4931249,
+       "opBchnAdjusted": 4967946,
+       "budget": 7455200,
+       "pct": 66.64,
+       "bchnWithinBudget": true,
+       "hashIters": 510,
+       "iterLimit": 4659
+      },
+      {
+       "role": "FIN",
+       "std": true,
+       "cons": true,
+       "spec": true,
+       "err": null,
+       "unlocking": 6453,
+       "opCost": 3705195,
+       "opBchnAdjusted": 3741892,
+       "budget": 5195200,
+       "pct": 72.03,
+       "bchnWithinBudget": true,
+       "hashIters": 510,
+       "iterLimit": 3247
+      },
+      {
+       "role": "QRY",
+       "std": true,
+       "cons": true,
+       "spec": true,
+       "err": null,
+       "unlocking": 8706,
+       "opCost": 6087958,
+       "opBchnAdjusted": 6124655,
+       "budget": 6997600,
+       "pct": 87.53,
+       "bchnWithinBudget": true,
+       "hashIters": 710,
+       "iterLimit": 4373
+      },
+      {
+       "role": "QRY",
+       "std": true,
+       "cons": true,
+       "spec": true,
+       "err": null,
+       "unlocking": 8706,
+       "opCost": 6096992,
+       "opBchnAdjusted": 6133689,
+       "budget": 6997600,
+       "pct": 87.65,
+       "bchnWithinBudget": true,
+       "hashIters": 710,
+       "iterLimit": 4373
+      },
+      {
+       "role": "QRY",
+       "std": true,
+       "cons": true,
+       "spec": true,
+       "err": null,
+       "unlocking": 8706,
+       "opCost": 6093670,
+       "opBchnAdjusted": 6130367,
+       "budget": 6997600,
+       "pct": 87.61,
+       "bchnWithinBudget": true,
+       "hashIters": 710,
+       "iterLimit": 4373
+      },
+      {
+       "role": "QRY",
+       "std": true,
+       "cons": true,
+       "spec": true,
+       "err": null,
+       "unlocking": 8706,
+       "opCost": 6087613,
+       "opBchnAdjusted": 6124310,
+       "budget": 6997600,
+       "pct": 87.52,
+       "bchnWithinBudget": true,
+       "hashIters": 710,
+       "iterLimit": 4373
+      },
+      {
+       "role": "QRY",
+       "std": true,
+       "cons": true,
+       "spec": true,
+       "err": null,
+       "unlocking": 8706,
+       "opCost": 6094933,
+       "opBchnAdjusted": 6131630,
+       "budget": 6997600,
+       "pct": 87.62,
+       "bchnWithinBudget": true,
+       "hashIters": 710,
+       "iterLimit": 4373
+      },
+      {
+       "role": "QRY",
+       "std": true,
+       "cons": true,
+       "spec": true,
+       "err": null,
+       "unlocking": 8706,
+       "opCost": 6100107,
+       "opBchnAdjusted": 6136804,
+       "budget": 6997600,
+       "pct": 87.7,
+       "bchnWithinBudget": true,
+       "hashIters": 710,
+       "iterLimit": 4373
+      },
+      {
+       "role": "QRY",
+       "std": true,
+       "cons": true,
+       "spec": true,
+       "err": null,
+       "unlocking": 8706,
+       "opCost": 6097213,
+       "opBchnAdjusted": 6133910,
+       "budget": 6997600,
+       "pct": 87.66,
+       "bchnWithinBudget": true,
+       "hashIters": 710,
+       "iterLimit": 4373
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "vector": "m1-x-2-Z128_cap5_lb10_q21_qpow25_cpow10_bpow20.json",
+   "plan": "2tx",
+   "txs": 2,
+   "inputs": 15,
+   "totalBytes": 125709,
+   "accepted": true,
+   "proofBytes": 71640,
+   "code": [
+    9458,
+    9460
+   ],
+   "redeem": 118,
+   "defineBytes": 37475,
+   "opTotalBchnAdjusted": 63157332,
+   "maxPct": 87.79,
+   "txsDetail": [
+    {
+     "tx": 0,
+     "bytes": 84913,
+     "inputs": 10,
+     "whole": true,
+     "allStd": true,
+     "allSpec": true,
+     "detail": [
+      {
+       "role": "HEAD",
+       "std": true,
+       "cons": true,
+       "spec": true,
+       "err": null,
+       "unlocking": 6454,
+       "opCost": 1261661,
+       "opBchnAdjusted": 1299136,
+       "budget": 5196000,
+       "pct": 25,
+       "bchnWithinBudget": true,
+       "hashIters": 517,
+       "iterLimit": 3247
+      },
+      {
+       "role": "CODE1",
+       "std": true,
+       "cons": true,
+       "spec": true,
+       "err": null,
+       "unlocking": 9486,
+       "opCost": 5428003,
+       "opBchnAdjusted": 5465478,
+       "budget": 7621600,
+       "pct": 71.71,
+       "bchnWithinBudget": true,
+       "hashIters": 516,
+       "iterLimit": 4763
+      },
+      {
+       "role": "CODE2",
+       "std": true,
+       "cons": true,
+       "spec": true,
+       "err": null,
+       "unlocking": 9488,
+       "opCost": 4936931,
+       "opBchnAdjusted": 4974406,
+       "budget": 7623200,
+       "pct": 65.25,
+       "bchnWithinBudget": true,
+       "hashIters": 516,
+       "iterLimit": 4764
+      },
+      {
+       "role": "FIN",
+       "std": true,
+       "cons": true,
+       "spec": true,
+       "err": null,
+       "unlocking": 6453,
+       "opCost": 3710667,
+       "opBchnAdjusted": 3748142,
+       "budget": 5195200,
+       "pct": 72.15,
+       "bchnWithinBudget": true,
+       "hashIters": 516,
+       "iterLimit": 3247
+      },
+      {
+       "role": "QRY",
+       "std": true,
+       "cons": true,
+       "spec": true,
+       "err": null,
+       "unlocking": 8706,
+       "opCost": 6093430,
+       "opBchnAdjusted": 6130905,
+       "budget": 6997600,
+       "pct": 87.61,
+       "bchnWithinBudget": true,
+       "hashIters": 716,
+       "iterLimit": 4373
+      },
+      {
+       "role": "QRY",
+       "std": true,
+       "cons": true,
+       "spec": true,
+       "err": null,
+       "unlocking": 8706,
+       "opCost": 6102464,
+       "opBchnAdjusted": 6139939,
+       "budget": 6997600,
+       "pct": 87.74,
+       "bchnWithinBudget": true,
+       "hashIters": 716,
+       "iterLimit": 4373
+      },
+      {
+       "role": "QRY",
+       "std": true,
+       "cons": true,
+       "spec": true,
+       "err": null,
+       "unlocking": 8706,
+       "opCost": 6099142,
+       "opBchnAdjusted": 6136617,
+       "budget": 6997600,
+       "pct": 87.7,
+       "bchnWithinBudget": true,
+       "hashIters": 716,
+       "iterLimit": 4373
+      },
+      {
+       "role": "QRY",
+       "std": true,
+       "cons": true,
+       "spec": true,
+       "err": null,
+       "unlocking": 8706,
+       "opCost": 6093085,
+       "opBchnAdjusted": 6130560,
+       "budget": 6997600,
+       "pct": 87.61,
+       "bchnWithinBudget": true,
+       "hashIters": 716,
+       "iterLimit": 4373
+      },
+      {
+       "role": "QRY",
+       "std": true,
+       "cons": true,
+       "spec": true,
+       "err": null,
+       "unlocking": 8706,
+       "opCost": 6100405,
+       "opBchnAdjusted": 6137880,
+       "budget": 6997600,
+       "pct": 87.71,
+       "bchnWithinBudget": true,
+       "hashIters": 716,
+       "iterLimit": 4373
+      },
+      {
+       "role": "QRY",
+       "std": true,
+       "cons": true,
+       "spec": true,
+       "err": null,
+       "unlocking": 8706,
+       "opCost": 6105579,
+       "opBchnAdjusted": 6143054,
+       "budget": 6997600,
+       "pct": 87.79,
+       "bchnWithinBudget": true,
+       "hashIters": 716,
+       "iterLimit": 4373
+      }
+     ]
+    },
+    {
+     "tx": 1,
+     "bytes": 40796,
+     "inputs": 5,
+     "whole": true,
+     "allStd": true,
+     "allSpec": true,
+     "detail": [
+      {
+       "role": "HEAD",
+       "std": true,
+       "cons": true,
+       "spec": true,
+       "err": null,
+       "unlocking": 6454,
+       "opCost": 472020,
+       "opBchnAdjusted": 509495,
+       "budget": 5196000,
+       "pct": 9.81,
+       "bchnWithinBudget": true,
+       "hashIters": 518,
+       "iterLimit": 3247
+      },
+      {
+       "role": "CODE1",
+       "std": true,
+       "cons": true,
+       "spec": true,
+       "err": null,
+       "unlocking": 9461,
+       "opCost": 195523,
+       "opBchnAdjusted": 232998,
+       "budget": 7601600,
+       "pct": 3.07,
+       "bchnWithinBudget": true,
+       "hashIters": 296,
+       "iterLimit": 4751
+      },
+      {
+       "role": "CODE2",
+       "std": true,
+       "cons": true,
+       "spec": true,
+       "err": null,
+       "unlocking": 9463,
+       "opCost": 195525,
+       "opBchnAdjusted": 233000,
+       "budget": 7603200,
+       "pct": 3.06,
+       "bchnWithinBudget": true,
+       "hashIters": 296,
+       "iterLimit": 4752
+      },
+      {
+       "role": "FIN",
+       "std": true,
+       "cons": true,
+       "spec": true,
+       "err": null,
+       "unlocking": 6453,
+       "opCost": 3704377,
+       "opBchnAdjusted": 3741852,
+       "budget": 5195200,
+       "pct": 72.03,
+       "bchnWithinBudget": true,
+       "hashIters": 516,
+       "iterLimit": 3247
+      },
+      {
+       "role": "QRY",
+       "std": true,
+       "cons": true,
+       "spec": true,
+       "err": null,
+       "unlocking": 8706,
+       "opCost": 6096395,
+       "opBchnAdjusted": 6133870,
+       "budget": 6997600,
+       "pct": 87.66,
+       "bchnWithinBudget": true,
+       "hashIters": 716,
+       "iterLimit": 4373
+      }
+     ]
+    }
+   ]
+  }
+ ]
+}

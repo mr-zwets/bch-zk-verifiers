@@ -1,0 +1,1496 @@
+{
+ "summary": {
+  "1tx": {
+   "statements": 3,
+   "accepted": 0,
+   "txs": 1,
+   "inputs": 10,
+   "txBytes": [
+    [
+     85379,
+     85379
+    ]
+   ],
+   "totalBytes": [
+    85379,
+    85379
+   ],
+   "opTotalBchnAdjusted": [
+    48018586,
+    48062515
+   ],
+   "maxPct": [
+    101.36,
+    101.36
+   ],
+   "perRole": {
+    "HEAD": {
+     "unlocking": [
+      6454,
+      6454
+     ],
+     "opBchnAdjusted": [
+      1252805,
+      1254042
+     ],
+     "pct": [
+      24.11,
+      24.13
+     ],
+     "hashIters": 464
+    },
+    "CODE1": {
+     "unlocking": [
+      9336,
+      9336
+     ],
+     "opBchnAdjusted": [
+      5413864,
+      5417693
+     ],
+     "pct": [
+      72.17,
+      72.22
+     ],
+     "hashIters": 463
+    },
+    "CODE2": {
+     "unlocking": [
+      9340,
+      9340
+     ],
+     "opBchnAdjusted": [
+      4924624,
+      4930400
+     ],
+     "pct": [
+      65.62,
+      65.7
+     ],
+     "hashIters": 463
+    },
+    "FIN": {
+     "unlocking": [
+      3369,
+      3369
+     ],
+     "opBchnAdjusted": [
+      2764997,
+      2765029
+     ],
+     "pct": [
+      101.36,
+      101.36
+     ],
+     "hashIters": 463
+    },
+    "QRY": {
+     "unlocking": [
+      6636,
+      9954
+     ],
+     "opBchnAdjusted": [
+      4712223,
+      5799375
+     ],
+     "pct": [
+      72.34,
+      88.36
+     ],
+     "hashIters": 763
+    }
+   }
+  },
+  "2tx": {
+   "statements": 3,
+   "accepted": 0,
+   "txs": 2,
+   "inputs": 14,
+   "txBytes": [
+    [
+     79434,
+     79434
+    ],
+    [
+     35756,
+     35756
+    ]
+   ],
+   "totalBytes": [
+    115190,
+    115190
+   ],
+   "opTotalBchnAdjusted": [
+    51772002,
+    51816083
+   ],
+   "maxPct": [
+    101.38,
+    101.39
+   ],
+   "perRole": {
+    "HEAD": {
+     "unlocking": [
+      6454,
+      6454
+     ],
+     "opBchnAdjusted": [
+      469533,
+      1258744
+     ],
+     "pct": [
+      9.04,
+      24.23
+     ],
+     "hashIters": 471
+    },
+    "CODE1": {
+     "unlocking": [
+      9523,
+      9548
+     ],
+     "opBchnAdjusted": [
+      233655,
+      5424155
+     ],
+     "pct": [
+      3.05,
+      70.71
+     ],
+     "hashIters": 469
+    },
+    "CODE2": {
+     "unlocking": [
+      9515,
+      9540
+     ],
+     "opBchnAdjusted": [
+      233647,
+      4936850
+     ],
+     "pct": [
+      3.06,
+      64.41
+     ],
+     "hashIters": 469
+    },
+    "FIN": {
+     "unlocking": [
+      3369,
+      3369
+     ],
+     "opBchnAdjusted": [
+      2765712,
+      2765898
+     ],
+     "pct": [
+      101.38,
+      101.39
+     ],
+     "hashIters": 469
+    },
+    "QRY": {
+     "unlocking": [
+      6636,
+      9954
+     ],
+     "opBchnAdjusted": [
+      4713425,
+      5805625
+     ],
+     "pct": [
+      72.42,
+      88.39
+     ],
+     "hashIters": 769
+    }
+   }
+  }
+ },
+ "rows": [
+  {
+   "vector": "m1-x-0-Z128_cap5_lb12_arity4_lf7_q17_qpow28_cpow14_bpow24.json",
+   "plan": "1tx",
+   "txs": 1,
+   "inputs": 10,
+   "totalBytes": 85379,
+   "accepted": false,
+   "proofBytes": 64728,
+   "code": [
+    9308,
+    9312
+   ],
+   "redeem": 118,
+   "defineBytes": 36933,
+   "opTotalBchnAdjusted": 48018586,
+   "maxPct": 101.36,
+   "txsDetail": [
+    {
+     "tx": 0,
+     "bytes": 85379,
+     "inputs": 10,
+     "whole": "Unable to verify transaction: error in evaluating input index 3: Program attempted an operation that would exceed the operation cost density limit. Maximum operation cost: 2728000 (density control length: 3410); operation cost following operation: 2728064.",
+     "allStd": false,
+     "allSpec": true,
+     "detail": [
+      {
+       "role": "HEAD",
+       "std": true,
+       "cons": true,
+       "spec": true,
+       "err": null,
+       "unlocking": 6454,
+       "opCost": 1217109,
+       "opBchnAdjusted": 1254042,
+       "budget": 5196000,
+       "pct": 24.13,
+       "bchnWithinBudget": true,
+       "hashIters": 464,
+       "iterLimit": 3247
+      },
+      {
+       "role": "CODE1",
+       "std": true,
+       "cons": true,
+       "spec": true,
+       "err": null,
+       "unlocking": 9336,
+       "opCost": 5380760,
+       "opBchnAdjusted": 5417693,
+       "budget": 7501600,
+       "pct": 72.22,
+       "bchnWithinBudget": true,
+       "hashIters": 463,
+       "iterLimit": 4688
+      },
+      {
+       "role": "CODE2",
+       "std": true,
+       "cons": true,
+       "spec": true,
+       "err": null,
+       "unlocking": 9340,
+       "opCost": 4893467,
+       "opBchnAdjusted": 4930400,
+       "budget": 7504800,
+       "pct": 65.7,
+       "bchnWithinBudget": true,
+       "hashIters": 463,
+       "iterLimit": 4690
+      },
+      {
+       "role": "FIN",
+       "std": false,
+       "cons": false,
+       "spec": true,
+       "err": "Program attempted an operation that would exceed the operation cost density limit. Maximum operation cost: 2728000 (density control length: 3410); operation cost following operation: 2728064.",
+       "unlocking": 3369,
+       "opCost": 2728064,
+       "opBchnAdjusted": 2764997,
+       "budget": 2728000,
+       "pct": 101.36,
+       "bchnWithinBudget": false,
+       "hashIters": 463,
+       "iterLimit": 1705
+      },
+      {
+       "role": "QRY",
+       "std": true,
+       "cons": true,
+       "spec": true,
+       "err": null,
+       "unlocking": 9954,
+       "opCost": 5747535,
+       "opBchnAdjusted": 5784468,
+       "budget": 7996000,
+       "pct": 72.34,
+       "bchnWithinBudget": true,
+       "hashIters": 763,
+       "iterLimit": 4997
+      },
+      {
+       "role": "QRY",
+       "std": true,
+       "cons": true,
+       "spec": true,
+       "err": null,
+       "unlocking": 9954,
+       "opCost": 5751949,
+       "opBchnAdjusted": 5788882,
+       "budget": 7996000,
+       "pct": 72.4,
+       "bchnWithinBudget": true,
+       "hashIters": 763,
+       "iterLimit": 4997
+      },
+      {
+       "role": "QRY",
+       "std": true,
+       "cons": true,
+       "spec": true,
+       "err": null,
+       "unlocking": 9954,
+       "opCost": 5751488,
+       "opBchnAdjusted": 5788421,
+       "budget": 7996000,
+       "pct": 72.39,
+       "bchnWithinBudget": true,
+       "hashIters": 763,
+       "iterLimit": 4997
+      },
+      {
+       "role": "QRY",
+       "std": true,
+       "cons": true,
+       "spec": true,
+       "err": null,
+       "unlocking": 9954,
+       "opCost": 5749854,
+       "opBchnAdjusted": 5786787,
+       "budget": 7996000,
+       "pct": 72.37,
+       "bchnWithinBudget": true,
+       "hashIters": 763,
+       "iterLimit": 4997
+      },
+      {
+       "role": "QRY",
+       "std": true,
+       "cons": true,
+       "spec": true,
+       "err": null,
+       "unlocking": 9954,
+       "opCost": 5753740,
+       "opBchnAdjusted": 5790673,
+       "budget": 7996000,
+       "pct": 72.42,
+       "bchnWithinBudget": true,
+       "hashIters": 763,
+       "iterLimit": 4997
+      },
+      {
+       "role": "QRY",
+       "std": true,
+       "cons": true,
+       "spec": true,
+       "err": null,
+       "unlocking": 6636,
+       "opCost": 4675290,
+       "opBchnAdjusted": 4712223,
+       "budget": 5341600,
+       "pct": 88.22,
+       "bchnWithinBudget": true,
+       "hashIters": 606,
+       "iterLimit": 3338
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "vector": "m1-x-0-Z128_cap5_lb12_arity4_lf7_q17_qpow28_cpow14_bpow24.json",
+   "plan": "2tx",
+   "txs": 2,
+   "inputs": 14,
+   "totalBytes": 115190,
+   "accepted": false,
+   "proofBytes": 64728,
+   "code": [
+    9520,
+    9512
+   ],
+   "redeem": 118,
+   "defineBytes": 37711,
+   "opTotalBchnAdjusted": 51772002,
+   "maxPct": 101.38,
+   "txsDetail": [
+    {
+     "tx": 0,
+     "bytes": 79434,
+     "inputs": 9,
+     "whole": "Unable to verify transaction: error in evaluating input index 3: Program attempted an operation that would exceed the operation cost density limit. Maximum operation cost: 2728000 (density control length: 3410); operation cost following operation: 2728046.",
+     "allStd": false,
+     "allSpec": true,
+     "detail": [
+      {
+       "role": "HEAD",
+       "std": true,
+       "cons": true,
+       "spec": true,
+       "err": null,
+       "unlocking": 6454,
+       "opCost": 1221033,
+       "opBchnAdjusted": 1258744,
+       "budget": 5196000,
+       "pct": 24.23,
+       "bchnWithinBudget": true,
+       "hashIters": 470,
+       "iterLimit": 3247
+      },
+      {
+       "role": "CODE1",
+       "std": true,
+       "cons": true,
+       "spec": true,
+       "err": null,
+       "unlocking": 9548,
+       "opCost": 5386444,
+       "opBchnAdjusted": 5424155,
+       "budget": 7671200,
+       "pct": 70.71,
+       "bchnWithinBudget": true,
+       "hashIters": 469,
+       "iterLimit": 4794
+      },
+      {
+       "role": "CODE2",
+       "std": true,
+       "cons": true,
+       "spec": true,
+       "err": null,
+       "unlocking": 9540,
+       "opCost": 4899139,
+       "opBchnAdjusted": 4936850,
+       "budget": 7664800,
+       "pct": 64.41,
+       "bchnWithinBudget": true,
+       "hashIters": 469,
+       "iterLimit": 4790
+      },
+      {
+       "role": "FIN",
+       "std": false,
+       "cons": false,
+       "spec": true,
+       "err": "Program attempted an operation that would exceed the operation cost density limit. Maximum operation cost: 2728000 (density control length: 3410); operation cost following operation: 2728046.",
+       "unlocking": 3369,
+       "opCost": 2728046,
+       "opBchnAdjusted": 2765757,
+       "budget": 2728000,
+       "pct": 101.38,
+       "bchnWithinBudget": false,
+       "hashIters": 469,
+       "iterLimit": 1705
+      },
+      {
+       "role": "QRY",
+       "std": true,
+       "cons": true,
+       "spec": true,
+       "err": null,
+       "unlocking": 9954,
+       "opCost": 5753007,
+       "opBchnAdjusted": 5790718,
+       "budget": 7996000,
+       "pct": 72.42,
+       "bchnWithinBudget": true,
+       "hashIters": 769,
+       "iterLimit": 4997
+      },
+      {
+       "role": "QRY",
+       "std": true,
+       "cons": true,
+       "spec": true,
+       "err": null,
+       "unlocking": 9954,
+       "opCost": 5757421,
+       "opBchnAdjusted": 5795132,
+       "budget": 7996000,
+       "pct": 72.48,
+       "bchnWithinBudget": true,
+       "hashIters": 769,
+       "iterLimit": 4997
+      },
+      {
+       "role": "QRY",
+       "std": true,
+       "cons": true,
+       "spec": true,
+       "err": null,
+       "unlocking": 9954,
+       "opCost": 5756960,
+       "opBchnAdjusted": 5794671,
+       "budget": 7996000,
+       "pct": 72.47,
+       "bchnWithinBudget": true,
+       "hashIters": 769,
+       "iterLimit": 4997
+      },
+      {
+       "role": "QRY",
+       "std": true,
+       "cons": true,
+       "spec": true,
+       "err": null,
+       "unlocking": 9954,
+       "opCost": 5755326,
+       "opBchnAdjusted": 5793037,
+       "budget": 7996000,
+       "pct": 72.45,
+       "bchnWithinBudget": true,
+       "hashIters": 769,
+       "iterLimit": 4997
+      },
+      {
+       "role": "QRY",
+       "std": true,
+       "cons": true,
+       "spec": true,
+       "err": null,
+       "unlocking": 9954,
+       "opCost": 5759212,
+       "opBchnAdjusted": 5796923,
+       "budget": 7996000,
+       "pct": 72.5,
+       "bchnWithinBudget": true,
+       "hashIters": 769,
+       "iterLimit": 4997
+      }
+     ]
+    },
+    {
+     "tx": 1,
+     "bytes": 35756,
+     "inputs": 5,
+     "whole": "Unable to verify transaction: error in evaluating input index 3: Program attempted an operation that would exceed the operation cost density limit. Maximum operation cost: 2728000 (density control length: 3410); operation cost following operation: 2728020.",
+     "allStd": false,
+     "allSpec": true,
+     "detail": [
+      {
+       "role": "HEAD",
+       "std": true,
+       "cons": true,
+       "spec": true,
+       "err": null,
+       "unlocking": 6454,
+       "opCost": 431846,
+       "opBchnAdjusted": 469557,
+       "budget": 5196000,
+       "pct": 9.04,
+       "bchnWithinBudget": true,
+       "hashIters": 471,
+       "iterLimit": 3247
+      },
+      {
+       "role": "CODE1",
+       "std": true,
+       "cons": true,
+       "spec": true,
+       "err": null,
+       "unlocking": 9523,
+       "opCost": 195944,
+       "opBchnAdjusted": 233655,
+       "budget": 7651200,
+       "pct": 3.05,
+       "bchnWithinBudget": true,
+       "hashIters": 298,
+       "iterLimit": 4782
+      },
+      {
+       "role": "CODE2",
+       "std": true,
+       "cons": true,
+       "spec": true,
+       "err": null,
+       "unlocking": 9515,
+       "opCost": 195936,
+       "opBchnAdjusted": 233647,
+       "budget": 7644800,
+       "pct": 3.06,
+       "bchnWithinBudget": true,
+       "hashIters": 298,
+       "iterLimit": 4778
+      },
+      {
+       "role": "FIN",
+       "std": false,
+       "cons": false,
+       "spec": true,
+       "err": "Program attempted an operation that would exceed the operation cost density limit. Maximum operation cost: 2728000 (density control length: 3410); operation cost following operation: 2728020.",
+       "unlocking": 3369,
+       "opCost": 2728020,
+       "opBchnAdjusted": 2765731,
+       "budget": 2728000,
+       "pct": 101.38,
+       "bchnWithinBudget": false,
+       "hashIters": 469,
+       "iterLimit": 1705
+      },
+      {
+       "role": "QRY",
+       "std": true,
+       "cons": true,
+       "spec": true,
+       "err": null,
+       "unlocking": 6636,
+       "opCost": 4675714,
+       "opBchnAdjusted": 4713425,
+       "budget": 5341600,
+       "pct": 88.24,
+       "bchnWithinBudget": true,
+       "hashIters": 612,
+       "iterLimit": 3338
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "vector": "m1-x-1-Z128_cap5_lb12_arity4_lf7_q17_qpow28_cpow14_bpow24.json",
+   "plan": "1tx",
+   "txs": 1,
+   "inputs": 10,
+   "totalBytes": 85379,
+   "accepted": false,
+   "proofBytes": 64344,
+   "code": [
+    9308,
+    9312
+   ],
+   "redeem": 118,
+   "defineBytes": 36933,
+   "opTotalBchnAdjusted": 48051293,
+   "maxPct": 101.36,
+   "txsDetail": [
+    {
+     "tx": 0,
+     "bytes": 85379,
+     "inputs": 10,
+     "whole": "Unable to verify transaction: error in evaluating input index 3: Program attempted an operation that would exceed the operation cost density limit. Maximum operation cost: 2728000 (density control length: 3410); operation cost following operation: 2728096.",
+     "allStd": false,
+     "allSpec": true,
+     "detail": [
+      {
+       "role": "HEAD",
+       "std": true,
+       "cons": true,
+       "spec": true,
+       "err": null,
+       "unlocking": 6454,
+       "opCost": 1216345,
+       "opBchnAdjusted": 1253278,
+       "budget": 5196000,
+       "pct": 24.12,
+       "bchnWithinBudget": true,
+       "hashIters": 464,
+       "iterLimit": 3247
+      },
+      {
+       "role": "CODE1",
+       "std": true,
+       "cons": true,
+       "spec": true,
+       "err": null,
+       "unlocking": 9336,
+       "opCost": 5380724,
+       "opBchnAdjusted": 5417657,
+       "budget": 7501600,
+       "pct": 72.22,
+       "bchnWithinBudget": true,
+       "hashIters": 463,
+       "iterLimit": 4688
+      },
+      {
+       "role": "CODE2",
+       "std": true,
+       "cons": true,
+       "spec": true,
+       "err": null,
+       "unlocking": 9340,
+       "opCost": 4892043,
+       "opBchnAdjusted": 4928976,
+       "budget": 7504800,
+       "pct": 65.68,
+       "bchnWithinBudget": true,
+       "hashIters": 463,
+       "iterLimit": 4690
+      },
+      {
+       "role": "FIN",
+       "std": false,
+       "cons": false,
+       "spec": true,
+       "err": "Program attempted an operation that would exceed the operation cost density limit. Maximum operation cost: 2728000 (density control length: 3410); operation cost following operation: 2728096.",
+       "unlocking": 3369,
+       "opCost": 2728096,
+       "opBchnAdjusted": 2765029,
+       "budget": 2728000,
+       "pct": 101.36,
+       "bchnWithinBudget": false,
+       "hashIters": 463,
+       "iterLimit": 1705
+      },
+      {
+       "role": "QRY",
+       "std": true,
+       "cons": true,
+       "spec": true,
+       "err": null,
+       "unlocking": 9954,
+       "opCost": 5756320,
+       "opBchnAdjusted": 5793253,
+       "budget": 7996000,
+       "pct": 72.45,
+       "bchnWithinBudget": true,
+       "hashIters": 763,
+       "iterLimit": 4997
+      },
+      {
+       "role": "QRY",
+       "std": true,
+       "cons": true,
+       "spec": true,
+       "err": null,
+       "unlocking": 9954,
+       "opCost": 5756892,
+       "opBchnAdjusted": 5793825,
+       "budget": 7996000,
+       "pct": 72.46,
+       "bchnWithinBudget": true,
+       "hashIters": 763,
+       "iterLimit": 4997
+      },
+      {
+       "role": "QRY",
+       "std": true,
+       "cons": true,
+       "spec": true,
+       "err": null,
+       "unlocking": 9954,
+       "opCost": 5756579,
+       "opBchnAdjusted": 5793512,
+       "budget": 7996000,
+       "pct": 72.46,
+       "bchnWithinBudget": true,
+       "hashIters": 763,
+       "iterLimit": 4997
+      },
+      {
+       "role": "QRY",
+       "std": true,
+       "cons": true,
+       "spec": true,
+       "err": null,
+       "unlocking": 9954,
+       "opCost": 5758419,
+       "opBchnAdjusted": 5795352,
+       "budget": 7996000,
+       "pct": 72.48,
+       "bchnWithinBudget": true,
+       "hashIters": 763,
+       "iterLimit": 4997
+      },
+      {
+       "role": "QRY",
+       "std": true,
+       "cons": true,
+       "spec": true,
+       "err": null,
+       "unlocking": 9954,
+       "opCost": 5756519,
+       "opBchnAdjusted": 5793452,
+       "budget": 7996000,
+       "pct": 72.45,
+       "bchnWithinBudget": true,
+       "hashIters": 763,
+       "iterLimit": 4997
+      },
+      {
+       "role": "QRY",
+       "std": true,
+       "cons": true,
+       "spec": true,
+       "err": null,
+       "unlocking": 6636,
+       "opCost": 4680026,
+       "opBchnAdjusted": 4716959,
+       "budget": 5341600,
+       "pct": 88.31,
+       "bchnWithinBudget": true,
+       "hashIters": 606,
+       "iterLimit": 3338
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "vector": "m1-x-1-Z128_cap5_lb12_arity4_lf7_q17_qpow28_cpow14_bpow24.json",
+   "plan": "2tx",
+   "txs": 2,
+   "inputs": 14,
+   "totalBytes": 115190,
+   "accepted": false,
+   "proofBytes": 64344,
+   "code": [
+    9520,
+    9512
+   ],
+   "redeem": 118,
+   "defineBytes": 37711,
+   "opTotalBchnAdjusted": 51804638,
+   "maxPct": 101.38,
+   "txsDetail": [
+    {
+     "tx": 0,
+     "bytes": 79434,
+     "inputs": 9,
+     "whole": "Unable to verify transaction: error in evaluating input index 3: Program attempted an operation that would exceed the operation cost density limit. Maximum operation cost: 2728000 (density control length: 3410); operation cost following operation: 2728047.",
+     "allStd": false,
+     "allSpec": true,
+     "detail": [
+      {
+       "role": "HEAD",
+       "std": true,
+       "cons": true,
+       "spec": true,
+       "err": null,
+       "unlocking": 6454,
+       "opCost": 1220269,
+       "opBchnAdjusted": 1257980,
+       "budget": 5196000,
+       "pct": 24.21,
+       "bchnWithinBudget": true,
+       "hashIters": 470,
+       "iterLimit": 3247
+      },
+      {
+       "role": "CODE1",
+       "std": true,
+       "cons": true,
+       "spec": true,
+       "err": null,
+       "unlocking": 9548,
+       "opCost": 5386408,
+       "opBchnAdjusted": 5424119,
+       "budget": 7671200,
+       "pct": 70.71,
+       "bchnWithinBudget": true,
+       "hashIters": 469,
+       "iterLimit": 4794
+      },
+      {
+       "role": "CODE2",
+       "std": true,
+       "cons": true,
+       "spec": true,
+       "err": null,
+       "unlocking": 9540,
+       "opCost": 4897715,
+       "opBchnAdjusted": 4935426,
+       "budget": 7664800,
+       "pct": 64.39,
+       "bchnWithinBudget": true,
+       "hashIters": 469,
+       "iterLimit": 4790
+      },
+      {
+       "role": "FIN",
+       "std": false,
+       "cons": false,
+       "spec": true,
+       "err": "Program attempted an operation that would exceed the operation cost density limit. Maximum operation cost: 2728000 (density control length: 3410); operation cost following operation: 2728047.",
+       "unlocking": 3369,
+       "opCost": 2728047,
+       "opBchnAdjusted": 2765758,
+       "budget": 2728000,
+       "pct": 101.38,
+       "bchnWithinBudget": false,
+       "hashIters": 469,
+       "iterLimit": 1705
+      },
+      {
+       "role": "QRY",
+       "std": true,
+       "cons": true,
+       "spec": true,
+       "err": null,
+       "unlocking": 9954,
+       "opCost": 5761792,
+       "opBchnAdjusted": 5799503,
+       "budget": 7996000,
+       "pct": 72.53,
+       "bchnWithinBudget": true,
+       "hashIters": 769,
+       "iterLimit": 4997
+      },
+      {
+       "role": "QRY",
+       "std": true,
+       "cons": true,
+       "spec": true,
+       "err": null,
+       "unlocking": 9954,
+       "opCost": 5762364,
+       "opBchnAdjusted": 5800075,
+       "budget": 7996000,
+       "pct": 72.54,
+       "bchnWithinBudget": true,
+       "hashIters": 769,
+       "iterLimit": 4997
+      },
+      {
+       "role": "QRY",
+       "std": true,
+       "cons": true,
+       "spec": true,
+       "err": null,
+       "unlocking": 9954,
+       "opCost": 5762051,
+       "opBchnAdjusted": 5799762,
+       "budget": 7996000,
+       "pct": 72.53,
+       "bchnWithinBudget": true,
+       "hashIters": 769,
+       "iterLimit": 4997
+      },
+      {
+       "role": "QRY",
+       "std": true,
+       "cons": true,
+       "spec": true,
+       "err": null,
+       "unlocking": 9954,
+       "opCost": 5763891,
+       "opBchnAdjusted": 5801602,
+       "budget": 7996000,
+       "pct": 72.56,
+       "bchnWithinBudget": true,
+       "hashIters": 769,
+       "iterLimit": 4997
+      },
+      {
+       "role": "QRY",
+       "std": true,
+       "cons": true,
+       "spec": true,
+       "err": null,
+       "unlocking": 9954,
+       "opCost": 5761991,
+       "opBchnAdjusted": 5799702,
+       "budget": 7996000,
+       "pct": 72.53,
+       "bchnWithinBudget": true,
+       "hashIters": 769,
+       "iterLimit": 4997
+      }
+     ]
+    },
+    {
+     "tx": 1,
+     "bytes": 35756,
+     "inputs": 5,
+     "whole": "Unable to verify transaction: error in evaluating input index 3: Program attempted an operation that would exceed the operation cost density limit. Maximum operation cost: 2728000 (density control length: 3410); operation cost following operation: 2728001.",
+     "allStd": false,
+     "allSpec": true,
+     "detail": [
+      {
+       "role": "HEAD",
+       "std": true,
+       "cons": true,
+       "spec": true,
+       "err": null,
+       "unlocking": 6454,
+       "opCost": 431825,
+       "opBchnAdjusted": 469536,
+       "budget": 5196000,
+       "pct": 9.04,
+       "bchnWithinBudget": true,
+       "hashIters": 471,
+       "iterLimit": 3247
+      },
+      {
+       "role": "CODE1",
+       "std": true,
+       "cons": true,
+       "spec": true,
+       "err": null,
+       "unlocking": 9523,
+       "opCost": 195944,
+       "opBchnAdjusted": 233655,
+       "budget": 7651200,
+       "pct": 3.05,
+       "bchnWithinBudget": true,
+       "hashIters": 298,
+       "iterLimit": 4782
+      },
+      {
+       "role": "CODE2",
+       "std": true,
+       "cons": true,
+       "spec": true,
+       "err": null,
+       "unlocking": 9515,
+       "opCost": 195936,
+       "opBchnAdjusted": 233647,
+       "budget": 7644800,
+       "pct": 3.06,
+       "bchnWithinBudget": true,
+       "hashIters": 298,
+       "iterLimit": 4778
+      },
+      {
+       "role": "FIN",
+       "std": false,
+       "cons": false,
+       "spec": true,
+       "err": "Program attempted an operation that would exceed the operation cost density limit. Maximum operation cost: 2728000 (density control length: 3410); operation cost following operation: 2728001.",
+       "unlocking": 3369,
+       "opCost": 2728001,
+       "opBchnAdjusted": 2765712,
+       "budget": 2728000,
+       "pct": 101.38,
+       "bchnWithinBudget": false,
+       "hashIters": 469,
+       "iterLimit": 1705
+      },
+      {
+       "role": "QRY",
+       "std": true,
+       "cons": true,
+       "spec": true,
+       "err": null,
+       "unlocking": 6636,
+       "opCost": 4680450,
+       "opBchnAdjusted": 4718161,
+       "budget": 5341600,
+       "pct": 88.33,
+       "bchnWithinBudget": true,
+       "hashIters": 612,
+       "iterLimit": 3338
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "vector": "m1-x-2-Z128_cap5_lb12_arity4_lf7_q17_qpow28_cpow14_bpow24.json",
+   "plan": "1tx",
+   "txs": 1,
+   "inputs": 10,
+   "totalBytes": 85379,
+   "accepted": false,
+   "proofBytes": 64216,
+   "code": [
+    9308,
+    9312
+   ],
+   "redeem": 118,
+   "defineBytes": 36933,
+   "opTotalBchnAdjusted": 48062515,
+   "maxPct": 101.36,
+   "txsDetail": [
+    {
+     "tx": 0,
+     "bytes": 85379,
+     "inputs": 10,
+     "whole": "Unable to verify transaction: error in evaluating input index 3: Program attempted an operation that would exceed the operation cost density limit. Maximum operation cost: 2728000 (density control length: 3410); operation cost following operation: 2728076.",
+     "allStd": false,
+     "allSpec": true,
+     "detail": [
+      {
+       "role": "HEAD",
+       "std": true,
+       "cons": true,
+       "spec": true,
+       "err": null,
+       "unlocking": 6454,
+       "opCost": 1215872,
+       "opBchnAdjusted": 1252805,
+       "budget": 5196000,
+       "pct": 24.11,
+       "bchnWithinBudget": true,
+       "hashIters": 464,
+       "iterLimit": 3247
+      },
+      {
+       "role": "CODE1",
+       "std": true,
+       "cons": true,
+       "spec": true,
+       "err": null,
+       "unlocking": 9336,
+       "opCost": 5376931,
+       "opBchnAdjusted": 5413864,
+       "budget": 7501600,
+       "pct": 72.17,
+       "bchnWithinBudget": true,
+       "hashIters": 463,
+       "iterLimit": 4688
+      },
+      {
+       "role": "CODE2",
+       "std": true,
+       "cons": true,
+       "spec": true,
+       "err": null,
+       "unlocking": 9340,
+       "opCost": 4887691,
+       "opBchnAdjusted": 4924624,
+       "budget": 7504800,
+       "pct": 65.62,
+       "bchnWithinBudget": true,
+       "hashIters": 463,
+       "iterLimit": 4690
+      },
+      {
+       "role": "FIN",
+       "std": false,
+       "cons": false,
+       "spec": true,
+       "err": "Program attempted an operation that would exceed the operation cost density limit. Maximum operation cost: 2728000 (density control length: 3410); operation cost following operation: 2728076.",
+       "unlocking": 3369,
+       "opCost": 2728076,
+       "opBchnAdjusted": 2765009,
+       "budget": 2728000,
+       "pct": 101.36,
+       "bchnWithinBudget": false,
+       "hashIters": 463,
+       "iterLimit": 1705
+      },
+      {
+       "role": "QRY",
+       "std": true,
+       "cons": true,
+       "spec": true,
+       "err": null,
+       "unlocking": 9954,
+       "opCost": 5762442,
+       "opBchnAdjusted": 5799375,
+       "budget": 7996000,
+       "pct": 72.53,
+       "bchnWithinBudget": true,
+       "hashIters": 763,
+       "iterLimit": 4997
+      },
+      {
+       "role": "QRY",
+       "std": true,
+       "cons": true,
+       "spec": true,
+       "err": null,
+       "unlocking": 9954,
+       "opCost": 5760424,
+       "opBchnAdjusted": 5797357,
+       "budget": 7996000,
+       "pct": 72.5,
+       "bchnWithinBudget": true,
+       "hashIters": 763,
+       "iterLimit": 4997
+      },
+      {
+       "role": "QRY",
+       "std": true,
+       "cons": true,
+       "spec": true,
+       "err": null,
+       "unlocking": 9954,
+       "opCost": 5761353,
+       "opBchnAdjusted": 5798286,
+       "budget": 7996000,
+       "pct": 72.51,
+       "bchnWithinBudget": true,
+       "hashIters": 763,
+       "iterLimit": 4997
+      },
+      {
+       "role": "QRY",
+       "std": true,
+       "cons": true,
+       "spec": true,
+       "err": null,
+       "unlocking": 9954,
+       "opCost": 5755689,
+       "opBchnAdjusted": 5792622,
+       "budget": 7996000,
+       "pct": 72.44,
+       "bchnWithinBudget": true,
+       "hashIters": 763,
+       "iterLimit": 4997
+      },
+      {
+       "role": "QRY",
+       "std": true,
+       "cons": true,
+       "spec": true,
+       "err": null,
+       "unlocking": 9954,
+       "opCost": 5761625,
+       "opBchnAdjusted": 5798558,
+       "budget": 7996000,
+       "pct": 72.52,
+       "bchnWithinBudget": true,
+       "hashIters": 763,
+       "iterLimit": 4997
+      },
+      {
+       "role": "QRY",
+       "std": true,
+       "cons": true,
+       "spec": true,
+       "err": null,
+       "unlocking": 6636,
+       "opCost": 4683082,
+       "opBchnAdjusted": 4720015,
+       "budget": 5341600,
+       "pct": 88.36,
+       "bchnWithinBudget": true,
+       "hashIters": 606,
+       "iterLimit": 3338
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "vector": "m1-x-2-Z128_cap5_lb12_arity4_lf7_q17_qpow28_cpow14_bpow24.json",
+   "plan": "2tx",
+   "txs": 2,
+   "inputs": 14,
+   "totalBytes": 115190,
+   "accepted": false,
+   "proofBytes": 64216,
+   "code": [
+    9520,
+    9512
+   ],
+   "redeem": 118,
+   "defineBytes": 37711,
+   "opTotalBchnAdjusted": 51816083,
+   "maxPct": 101.39,
+   "txsDetail": [
+    {
+     "tx": 0,
+     "bytes": 79434,
+     "inputs": 9,
+     "whole": "Unable to verify transaction: error in evaluating input index 3: Program attempted an operation that would exceed the operation cost density limit. Maximum operation cost: 2728000 (density control length: 3410); operation cost following operation: 2728067.",
+     "allStd": false,
+     "allSpec": true,
+     "detail": [
+      {
+       "role": "HEAD",
+       "std": true,
+       "cons": true,
+       "spec": true,
+       "err": null,
+       "unlocking": 6454,
+       "opCost": 1219796,
+       "opBchnAdjusted": 1257507,
+       "budget": 5196000,
+       "pct": 24.2,
+       "bchnWithinBudget": true,
+       "hashIters": 470,
+       "iterLimit": 3247
+      },
+      {
+       "role": "CODE1",
+       "std": true,
+       "cons": true,
+       "spec": true,
+       "err": null,
+       "unlocking": 9548,
+       "opCost": 5382615,
+       "opBchnAdjusted": 5420326,
+       "budget": 7671200,
+       "pct": 70.66,
+       "bchnWithinBudget": true,
+       "hashIters": 469,
+       "iterLimit": 4794
+      },
+      {
+       "role": "CODE2",
+       "std": true,
+       "cons": true,
+       "spec": true,
+       "err": null,
+       "unlocking": 9540,
+       "opCost": 4893363,
+       "opBchnAdjusted": 4931074,
+       "budget": 7664800,
+       "pct": 64.33,
+       "bchnWithinBudget": true,
+       "hashIters": 469,
+       "iterLimit": 4790
+      },
+      {
+       "role": "FIN",
+       "std": false,
+       "cons": false,
+       "spec": true,
+       "err": "Program attempted an operation that would exceed the operation cost density limit. Maximum operation cost: 2728000 (density control length: 3410); operation cost following operation: 2728067.",
+       "unlocking": 3369,
+       "opCost": 2728067,
+       "opBchnAdjusted": 2765778,
+       "budget": 2728000,
+       "pct": 101.38,
+       "bchnWithinBudget": false,
+       "hashIters": 469,
+       "iterLimit": 1705
+      },
+      {
+       "role": "QRY",
+       "std": true,
+       "cons": true,
+       "spec": true,
+       "err": null,
+       "unlocking": 9954,
+       "opCost": 5767914,
+       "opBchnAdjusted": 5805625,
+       "budget": 7996000,
+       "pct": 72.61,
+       "bchnWithinBudget": true,
+       "hashIters": 769,
+       "iterLimit": 4997
+      },
+      {
+       "role": "QRY",
+       "std": true,
+       "cons": true,
+       "spec": true,
+       "err": null,
+       "unlocking": 9954,
+       "opCost": 5765896,
+       "opBchnAdjusted": 5803607,
+       "budget": 7996000,
+       "pct": 72.58,
+       "bchnWithinBudget": true,
+       "hashIters": 769,
+       "iterLimit": 4997
+      },
+      {
+       "role": "QRY",
+       "std": true,
+       "cons": true,
+       "spec": true,
+       "err": null,
+       "unlocking": 9954,
+       "opCost": 5766825,
+       "opBchnAdjusted": 5804536,
+       "budget": 7996000,
+       "pct": 72.59,
+       "bchnWithinBudget": true,
+       "hashIters": 769,
+       "iterLimit": 4997
+      },
+      {
+       "role": "QRY",
+       "std": true,
+       "cons": true,
+       "spec": true,
+       "err": null,
+       "unlocking": 9954,
+       "opCost": 5761161,
+       "opBchnAdjusted": 5798872,
+       "budget": 7996000,
+       "pct": 72.52,
+       "bchnWithinBudget": true,
+       "hashIters": 769,
+       "iterLimit": 4997
+      },
+      {
+       "role": "QRY",
+       "std": true,
+       "cons": true,
+       "spec": true,
+       "err": null,
+       "unlocking": 9954,
+       "opCost": 5767097,
+       "opBchnAdjusted": 5804808,
+       "budget": 7996000,
+       "pct": 72.6,
+       "bchnWithinBudget": true,
+       "hashIters": 769,
+       "iterLimit": 4997
+      }
+     ]
+    },
+    {
+     "tx": 1,
+     "bytes": 35756,
+     "inputs": 5,
+     "whole": "Unable to verify transaction: error in evaluating input index 3: Program attempted an operation that would exceed the operation cost density limit. Maximum operation cost: 2728000 (density control length: 3410); operation cost following operation: 2728187.",
+     "allStd": false,
+     "allSpec": true,
+     "detail": [
+      {
+       "role": "HEAD",
+       "std": true,
+       "cons": true,
+       "spec": true,
+       "err": null,
+       "unlocking": 6454,
+       "opCost": 431822,
+       "opBchnAdjusted": 469533,
+       "budget": 5196000,
+       "pct": 9.04,
+       "bchnWithinBudget": true,
+       "hashIters": 471,
+       "iterLimit": 3247
+      },
+      {
+       "role": "CODE1",
+       "std": true,
+       "cons": true,
+       "spec": true,
+       "err": null,
+       "unlocking": 9523,
+       "opCost": 195944,
+       "opBchnAdjusted": 233655,
+       "budget": 7651200,
+       "pct": 3.05,
+       "bchnWithinBudget": true,
+       "hashIters": 298,
+       "iterLimit": 4782
+      },
+      {
+       "role": "CODE2",
+       "std": true,
+       "cons": true,
+       "spec": true,
+       "err": null,
+       "unlocking": 9515,
+       "opCost": 195936,
+       "opBchnAdjusted": 233647,
+       "budget": 7644800,
+       "pct": 3.06,
+       "bchnWithinBudget": true,
+       "hashIters": 298,
+       "iterLimit": 4778
+      },
+      {
+       "role": "FIN",
+       "std": false,
+       "cons": false,
+       "spec": true,
+       "err": "Program attempted an operation that would exceed the operation cost density limit. Maximum operation cost: 2728000 (density control length: 3410); operation cost following operation: 2728187.",
+       "unlocking": 3369,
+       "opCost": 2728187,
+       "opBchnAdjusted": 2765898,
+       "budget": 2728000,
+       "pct": 101.39,
+       "bchnWithinBudget": false,
+       "hashIters": 469,
+       "iterLimit": 1705
+      },
+      {
+       "role": "QRY",
+       "std": true,
+       "cons": true,
+       "spec": true,
+       "err": null,
+       "unlocking": 6636,
+       "opCost": 4683506,
+       "opBchnAdjusted": 4721217,
+       "budget": 5341600,
+       "pct": 88.39,
+       "bchnWithinBudget": true,
+       "hashIters": 612,
+       "iterLimit": 3338
+      }
+     ]
+    }
+   ]
+  }
+ ]
+}

@@ -1,0 +1,227 @@
+{
+ "plan": "1tx",
+ "harness": false,
+ "files": 5,
+ "cases": 828,
+ "unexpected": 7,
+ "na": 5,
+ "refused": 0,
+ "encoderOnly": 11,
+ "malformed": 45,
+ "families": {
+  "valid": {
+   "cases": 5,
+   "chainReject": 4,
+   "accept": 1,
+   "unexpected": 4
+  },
+  "cap": {
+   "cases": 136,
+   "chainReject": 136,
+   "accept": 0,
+   "unexpected": 0
+  },
+  "ood": {
+   "cases": 69,
+   "chainReject": 69,
+   "accept": 0,
+   "unexpected": 0
+  },
+  "random": {
+   "cases": 37,
+   "chainReject": 37,
+   "accept": 0,
+   "unexpected": 0
+  },
+  "pow": {
+   "cases": 15,
+   "chainReject": 15,
+   "accept": 0,
+   "unexpected": 0
+  },
+  "final": {
+   "cases": 25,
+   "chainReject": 25,
+   "accept": 0,
+   "unexpected": 0
+  },
+  "row": {
+   "cases": 32,
+   "chainReject": 32,
+   "accept": 0,
+   "unexpected": 0
+  },
+  "salt": {
+   "cases": 32,
+   "chainReject": 32,
+   "accept": 0,
+   "unexpected": 0
+  },
+  "sibling": {
+   "cases": 28,
+   "chainReject": 28,
+   "accept": 0,
+   "unexpected": 0
+  },
+  "count": {
+   "cases": 24,
+   "chainReject": 19,
+   "accept": 0,
+   "unexpected": 0,
+   "encoderOnlyRelabel": 5
+  },
+  "fri_value": {
+   "cases": 11,
+   "chainReject": 11,
+   "accept": 0,
+   "unexpected": 0
+  },
+  "truncate": {
+   "cases": 12,
+   "chainReject": 12,
+   "accept": 0,
+   "unexpected": 0
+  },
+  "extend": {
+   "cases": 8,
+   "chainReject": 2,
+   "accept": 0,
+   "unexpected": 0,
+   "encoderOnlyRelabel": 6
+  },
+  "noncanon": {
+   "cases": 11,
+   "chainReject": 11,
+   "accept": 0,
+   "unexpected": 0
+  },
+  "statement": {
+   "cases": 69,
+   "chainReject": 69,
+   "accept": 0,
+   "unexpected": 0
+  },
+  "tx": {
+   "cases": 20,
+   "chainReject": 20,
+   "accept": 0,
+   "unexpected": 0
+  },
+  "root": {
+   "cases": 5,
+   "chainReject": 5,
+   "accept": 0,
+   "unexpected": 0
+  },
+  "constants": {
+   "cases": 125,
+   "chainReject": 125,
+   "accept": 0,
+   "unexpected": 0
+  },
+  "input": {
+   "cases": 115,
+   "chainReject": 115,
+   "accept": 0,
+   "unexpected": 0
+  },
+  "graph": {
+   "cases": 40,
+   "chainReject": 40,
+   "accept": 0,
+   "unexpected": 0
+  },
+  "other_vk": {
+   "cases": 3,
+   "chainReject": 3,
+   "accept": 0,
+   "unexpected": 2
+  },
+  "mix": {
+   "cases": 5,
+   "chainReject": 5,
+   "accept": 0,
+   "unexpected": 0
+  },
+  "control": {
+   "cases": 1,
+   "chainReject": 1,
+   "accept": 0,
+   "unexpected": 1
+  }
+ },
+ "list": [
+  {
+   "file": "m1-x-0-Z128_cap5_lb12_arity4_lf7_q17_qpow28_cpow14_bpow24.json",
+   "family": "valid",
+   "name": "valid",
+   "expect": true,
+   "chain": false,
+   "model": true,
+   "ref": true,
+   "extra": "tx0 in3 bchStd: Program attempted an operation that would exceed the operation cost density limit. M"
+  },
+  {
+   "file": "m1-x-0-Z128_cap5_lb12_arity4_lf7_q17_qpow28_cpow14_bpow24.json",
+   "family": "other_vk",
+   "name": "other_vk: m1-x-0-Z128_cap5_lb12_arity4_lf7_q17_qpow28_cpow14_bpow24-seed2.json (same statement and VK, other ZK seed): valid",
+   "expect": true,
+   "chain": false,
+   "model": true,
+   "ref": true,
+   "extra": "tx0 in3 bchStd: Program attempted an operation that would exceed the operation cost density limit. M"
+  },
+  {
+   "file": "m1-x-0-Z128_cap5_lb12_arity4_lf7_q17_qpow28_cpow14_bpow24.json",
+   "family": "control",
+   "name": "control: another proof of the same statement (other ZK seed) verifies on its own (same VK)",
+   "expect": true,
+   "chain": false,
+   "model": null,
+   "ref": null,
+   "extra": "tx0 in3 bchStd: Program attempted an operation that would exceed the operation c"
+  },
+  {
+   "file": "m1-x-0-Z128_cap5_lb12_arity4_lf7_q17_qpow28_cpow14_bpow24-seed2.json",
+   "family": "valid",
+   "name": "valid",
+   "expect": true,
+   "chain": false,
+   "model": true,
+   "ref": true,
+   "extra": "tx0 in3 bchStd: Program attempted an operation that would exceed the operation cost density limit. M"
+  },
+  {
+   "file": "m1-x-0-Z128_cap5_lb12_arity4_lf7_q17_qpow28_cpow14_bpow24-seed2.json",
+   "family": "other_vk",
+   "name": "other_vk: m1-x-0-Z128_cap5_lb12_arity4_lf7_q17_qpow28_cpow14_bpow24.json (same statement and VK, other ZK seed): valid",
+   "expect": true,
+   "chain": false,
+   "model": true,
+   "ref": true,
+   "extra": "tx0 in3 bchStd: Program attempted an operation that would exceed the operation cost density limit. M"
+  },
+  {
+   "file": "m1-x-1-Z128_cap5_lb12_arity4_lf7_q17_qpow28_cpow14_bpow24.json",
+   "family": "valid",
+   "name": "valid",
+   "expect": true,
+   "chain": false,
+   "model": true,
+   "ref": true,
+   "extra": "tx0 in3 bchStd: Program attempted an operation that would exceed the operation cost density limit. M"
+  },
+  {
+   "file": "m1-x-2-Z128_cap5_lb12_arity4_lf7_q17_qpow28_cpow14_bpow24.json",
+   "family": "valid",
+   "name": "valid",
+   "expect": true,
+   "chain": false,
+   "model": true,
+   "ref": true,
+   "extra": "tx0 in3 bchStd: Program attempted an operation that would exceed the operation cost density limit. M"
+  }
+ ],
+ "skippedFiles": [],
+ "encoderOnlyRelabel": 11
+}

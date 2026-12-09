@@ -1,0 +1,156 @@
+{
+ "plan": "1tx",
+ "harness": false,
+ "files": 5,
+ "cases": 844,
+ "unexpected": 0,
+ "na": 5,
+ "refused": 0,
+ "encoderOnly": 11,
+ "malformed": 45,
+ "families": {
+  "valid": {
+   "cases": 5,
+   "chainReject": 0,
+   "accept": 5,
+   "unexpected": 0
+  },
+  "cap": {
+   "cases": 136,
+   "chainReject": 136,
+   "accept": 0,
+   "unexpected": 0
+  },
+  "ood": {
+   "cases": 69,
+   "chainReject": 69,
+   "accept": 0,
+   "unexpected": 0
+  },
+  "random": {
+   "cases": 37,
+   "chainReject": 37,
+   "accept": 0,
+   "unexpected": 0
+  },
+  "pow": {
+   "cases": 15,
+   "chainReject": 15,
+   "accept": 0,
+   "unexpected": 0
+  },
+  "final": {
+   "cases": 41,
+   "chainReject": 41,
+   "accept": 0,
+   "unexpected": 0
+  },
+  "row": {
+   "cases": 32,
+   "chainReject": 32,
+   "accept": 0,
+   "unexpected": 0
+  },
+  "salt": {
+   "cases": 32,
+   "chainReject": 32,
+   "accept": 0,
+   "unexpected": 0
+  },
+  "sibling": {
+   "cases": 28,
+   "chainReject": 28,
+   "accept": 0,
+   "unexpected": 0
+  },
+  "count": {
+   "cases": 24,
+   "chainReject": 19,
+   "accept": 0,
+   "unexpected": 0,
+   "encoderOnlyRelabel": 5
+  },
+  "fri_value": {
+   "cases": 11,
+   "chainReject": 11,
+   "accept": 0,
+   "unexpected": 0
+  },
+  "truncate": {
+   "cases": 12,
+   "chainReject": 12,
+   "accept": 0,
+   "unexpected": 0
+  },
+  "extend": {
+   "cases": 8,
+   "chainReject": 2,
+   "accept": 0,
+   "unexpected": 0,
+   "encoderOnlyRelabel": 6
+  },
+  "noncanon": {
+   "cases": 11,
+   "chainReject": 11,
+   "accept": 0,
+   "unexpected": 0
+  },
+  "statement": {
+   "cases": 69,
+   "chainReject": 69,
+   "accept": 0,
+   "unexpected": 0
+  },
+  "tx": {
+   "cases": 20,
+   "chainReject": 20,
+   "accept": 0,
+   "unexpected": 0
+  },
+  "root": {
+   "cases": 5,
+   "chainReject": 5,
+   "accept": 0,
+   "unexpected": 0
+  },
+  "constants": {
+   "cases": 125,
+   "chainReject": 125,
+   "accept": 0,
+   "unexpected": 0
+  },
+  "input": {
+   "cases": 115,
+   "chainReject": 115,
+   "accept": 0,
+   "unexpected": 0
+  },
+  "graph": {
+   "cases": 40,
+   "chainReject": 40,
+   "accept": 0,
+   "unexpected": 0
+  },
+  "other_vk": {
+   "cases": 3,
+   "chainReject": 1,
+   "accept": 2,
+   "unexpected": 0
+  },
+  "mix": {
+   "cases": 5,
+   "chainReject": 5,
+   "accept": 0,
+   "unexpected": 0
+  },
+  "control": {
+   "cases": 1,
+   "chainReject": 0,
+   "accept": 1,
+   "unexpected": 0
+  }
+ },
+ "list": [],
+ "skippedFiles": [],
+ "encoderOnlyRelabel": 11
+}
