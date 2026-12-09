@@ -1,0 +1,16 @@
+[
+ {
+  "lockingBytecode": "76a91408c471b687f72d718b736c097e35f4c975363e3e88ac",
+  "valueSatoshis": "899000"
+ },
+ {
+  "lockingBytecode": "76a914ff7f12c795933743a61806de37272e8bc0dd858588ac",
+  "valueSatoshis": "1000",
+  "token": {
+   "category": "44ad6b9f05eecf1e0a2d214dd53ed611b52714c4eecc1d1b6c91a554443c075f",
+   "amount": "1000",
+   "capability": "mutable",
+   "commitment": "c0ffee"
+  }
+ }
+]

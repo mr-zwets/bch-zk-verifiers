@@ -501,24 +501,26 @@ pub fn case(name: &str, shift: usize) -> Case {
 
 /// Track 8 statement cases: `m1@<leaf index>@<witness seed>` (one table) and `m2@<leaf index>@<witness
 /// seed>` (T_hash then T_ctl, AIR-SPEC sec. 4). The witness is `stmt::witness(leaf, wseed)`.
+///
+/// Benchmark-tree cases: `m1@T<tree>@<note>` (and `m2@...`). The witness is note `<note>` of the tree
+/// `T<tree>` of src/tree.rs (TREE.md), so every note of one tree has the same ROOT.
+///
+/// Both forms take an optional 4th part: SHA-256 of the spending transaction's serialized outputs
+/// (64 hex chars). Without it, the first form draws CTX from the witness seed and the tree form uses 0.
 pub fn stmt_case(name: &str, shift: usize) -> Case {
     use crate::stmt::*;
     assert_eq!(shift, 0, "statement AIRs have fixed heights");
     let parts: Vec<&str> = name.split('@').collect();
-    assert!(parts.len() == 3 || parts.len() == 4, "m1@LEAF@WSEED[@CTXHASH]");
-    let mut w = witness(parts[1].parse().expect("leaf index"), parts[2].parse().expect("witness seed"));
-    // S4: optional 4th part = SHA-256 of the spending transaction's serialized outputs (64 hex chars);
+    assert!(parts.len() == 3 || parts.len() == 4, "m1@LEAF@WSEED[@CTXHASH] or m1@T<tree>@NOTE[@CTXHASH]");
+    let mut w = match parts[1].strip_prefix('T') {
+        Some(t) => crate::tree::tree(t.parse().expect("tree id")).witness(parts[2].parse().expect("note index")),
+        None => witness(parts[1].parse().expect("leaf index"), parts[2].parse().expect("witness seed")),
+    };
     // CTX_k = little-endian integer of hash bytes [7k, 7k+7) (AIR-SPEC §3.1), replacing the seeded CTX
     if parts.len() == 4 {
-        let h: Vec<u8> = (0..32).map(|i| u8::from_str_radix(&parts[3][2 * i..2 * i + 2], 16).expect("ctx hash hex")).collect();
         assert_eq!(parts[3].len(), 64, "ctx hash: 32 bytes hex");
-        w.ctx = core::array::from_fn(|k| {
-            let mut v = 0u64;
-            for i in (0..7).rev() {
-                v = (v << 8) | h[7 * k + i] as u64;
-            }
-            <crate::cfg::Val as p3_field::PrimeCharacteristicRing>::from_u64(v)
-        });
+        let h: Vec<u8> = (0..32).map(|i| u8::from_str_radix(&parts[3][2 * i..2 * i + 2], 16).expect("ctx hash hex")).collect();
+        w.ctx = crate::tree::ctx_lanes(&h.try_into().unwrap());
     }
     let pv = public_values(&w);
     match parts[0] {
