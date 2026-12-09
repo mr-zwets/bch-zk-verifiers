@@ -103,16 +103,25 @@ Per-role figures for P0 and P1: `results/grade-x-p0.txt`, `results/grade-x-p1.tx
 
 ### Rejection sweeps
 
-`test-x.mjs` is `test-a.mjs` with `--opt`, plus the family `xopt` (path pieces, ACC, PER). Production plan, 1
-transaction, the S7 case files (26 files):
+`test-x.mjs` is `test-a.mjs` with `--opt`, plus the family `xopt` (path pieces, ACC, PER). Same case files as the
+baseline sweeps (S7 production cases, 26 files; S3 M1 cap-5 harness cases, 36 files), 1-transaction plan
+(`results/test-x.txt`, `results/test-x-*.json`):
 
-| build | cases | unexpected | file |
-|---|--:|--:|---|
-| P0 | see `results/test-x.txt` | | `results/test-x-1tx-p0.json` |
-| P1 | see `results/test-x.txt` | | `results/test-x-1tx-p1.json` |
+| build | sweep | cases | unexpected | of which `xopt` | owner checks |
+|---|---|--:|--:|--:|--:|
+| P0 | production | 4,233 | 0 | 468 | 52 |
+| P0 | harness (CTX a witness item) | 2,387 | 0 | — | — |
+| P1 | production | 4,571 | 0 | 780 | 364 |
+| P1 | harness | 2,387 | 0 | — | — |
 
-For the `xopt` cases that tamper a published value (ACC_j, PER) the test also evaluates the owning input alone and
-requires that it rejects.
+- The baseline's own figures are 3,765 (production, 1 transaction) and 2,387 (harness). The extra cases are `xopt`
+  and, for P1, the `mix` cases with PER from another proof.
+- As in the baseline: 55 (production) and 69 (harness) cases are malformed-by-length proofs that the encoder turns
+  into the valid witness, so the script accepts them; 35 harness cases are refused before a script exists. They
+  are counted as the baseline counts them.
+- Owner check: for an `xopt` case that tampers a published value (ACC_j, PER) the test evaluates the owning input
+  alone and requires that it rejects.
+- The 2-transaction sweep was not run (the options are for the one-transaction plan).
 
 ## 4. Soundness notes, per option
 
@@ -229,6 +238,10 @@ What changes: CODE 2 and HEAD no longer compute the periodic values; they read P
 - `sib`, `lad`, `sib,lad`: negative for one transaction (§2, measured).
 - `state`, `cap`: do not apply to this plan (§2).
 - Padding audit (E6): there is no padding in this layout, before or after compaction.
+- Code placement (E5): the baseline already loads its code by hash. R holds the SHA-256 of each blob, the blobs sit
+  once in the CODE inputs, and every input reads them with OP_INPUTBYTECODE. There is nothing to gain from "lazy
+  loading". Run-time table synthesis is also already used (`TBL3`, `TBL4`); the constants that remain are the
+  constraint program, the transcript constants and the periodic rows (the last are what `per` shrinks).
 - `per` alone: saves 1,762 B but takes CODE 1 to 88.9%. With compaction the CODE inputs cannot pay for it. It is
   only used together with `pub`.
 - `pub` alone and `hpart` alone cost bytes (+597, +175). They are budget tools.
