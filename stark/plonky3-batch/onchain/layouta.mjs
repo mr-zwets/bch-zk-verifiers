@@ -21,7 +21,10 @@ export function makePlanA(vk, counts, {nc = 2, ctx} = {}) {
 
 const cache = new Map();
 export function programA(vk, pis, plan, opts = {}) {
-  const key = JSON.stringify([vk.SO.batch.toString('hex'), vk.Q, vk.qpow, vk.capHeight, pis.slice(0, 4).map(String), plan.txs, plan.nc, plan.parts, plan.ctx ?? 'tx', opts]);
+  // the key names every parameter of the set that the generator compiles into the scripts: two sets that differ only
+  // in the rate, the FRI shape or one PoW bit count must not share a program
+  const fri = [vk.logBlowup, vk.logArities, vk.logFinal, vk.L, vk.bpow, vk.cpow, vk.opow, vk.lpow];
+  const key = JSON.stringify([vk.SO.batch.toString('hex'), vk.Q, vk.qpow, vk.capHeight, fri, pis.slice(0, 4).map(String), plan.txs, plan.nc, plan.parts, plan.ctx ?? 'tx', opts]);
   if (!cache.has(key)) cache.set(key, buildA(vk, pis, plan, opts));
   return cache.get(key);
 }

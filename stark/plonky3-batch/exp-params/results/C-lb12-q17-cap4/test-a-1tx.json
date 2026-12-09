@@ -2,7 +2,7 @@
  "plan": "1tx",
  "harness": false,
  "files": 4,
- "cases": 678,
+ "cases": 688,
  "unexpected": 0,
  "na": 4,
  "refused": 0,
@@ -138,8 +138,8 @@
    "unexpected": 0
   },
   "mix": {
-   "cases": 5,
-   "chainReject": 5,
+   "cases": 15,
+   "chainReject": 15,
    "accept": 0,
    "unexpected": 0
   },

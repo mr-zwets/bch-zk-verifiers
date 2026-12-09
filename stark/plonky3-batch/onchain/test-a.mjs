@@ -67,7 +67,8 @@ function chainRun(vk, plan, buf, pis, outs, expectValid, {mutate, txMutate, ...o
   return {acc, err, sp, txs};
 }
 const same = (wa, wb) => wa.length === wb.length && wa.every((tx, t) => tx.length === wb[t].length && tx.every((it, i) => it.length === wb[t][i].length && it.every((x, k) => Buffer.compare(Buffer.from(x), Buffer.from(wb[t][i][k])) === 0)));
-const flip = (b, at) => { const c = Buffer.from(b); c[at < 0 ? c.length + at : at] ^= 1; return c; };
+// a flip outside the item would leave the witness valid and the case would test nothing: refuse it
+const flip = (b, at) => { const c = Buffer.from(b); const i = at < 0 ? c.length + at : at; if (!(i >= 0 && i < c.length)) throw new Error(`flip: offset ${at} outside an item of ${c.length} bytes`); c[i] ^= 1; return c; };
 const cloneWit = (w) => w.map((tx) => tx.map((it) => it.map((x) => Buffer.from(x))));
 
 // ---------------- the a' layout families on one valid proof ----------------
@@ -134,7 +135,7 @@ function layoutCases(vk, plan, v, file, dir, base, outs) {
   const others = [];
   const seed2 = `${dir}/${file.replace(/\.json$/, '-seed2.json')}`;
   if (existsSync(seed2)) others.push(['another proof of the same statement (other ZK seed)', seed2]);
-  const nb = file.replace(/-(\d+)-Z128_cap5\.json$/, (_, i) => `-${(+i + 1) % 24}-Z128_cap5.json`);
+  const nb = file.replace(/-(\d+)-(Z128[^-/]*)\.json$/, (_, i, set) => `-${(+i + 1) % 24}-${set}.json`);   // any set tag, not only Z128_cap5
   if (nb !== file && existsSync(`${dir}/${nb}`)) others.push(['another statement', `${dir}/${nb}`]);
   for (const [label, path] of others) {
     const ov = readVector(path), op = ov.public_values.flat().map(BigInt);

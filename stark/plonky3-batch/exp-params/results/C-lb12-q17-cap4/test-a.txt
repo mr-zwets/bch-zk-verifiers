@@ -1,1 +1,1 @@
-test-a (plan 1tx, production: CTX from the final transaction): 4 files, 678 cases, 0 unexpected, 4 n/a, 0 refused by the statement layer/generator, 39 malformed (9 encoder-only), 1 files skipped
+test-a (plan 1tx, production: CTX from the final transaction): 4 files, 688 cases, 0 unexpected, 4 n/a, 0 refused by the statement layer/generator, 39 malformed (9 encoder-only), 1 files skipped
