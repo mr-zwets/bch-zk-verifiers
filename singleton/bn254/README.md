@@ -13,7 +13,8 @@ Every tower op is a reusable multi-return function (shared via `OP_DEFINE`/`OP_I
 unless the compiler decides inlining is byte-cheaper). Top-level functions, `import`
 and multi-return are upstream in CashScript v0.14; the committed artifacts are compiled with
 the local cashc fork branch `compiler-optimizations-8` (see
-[cashscript-compiler-fork.md](../../cashscript-compiler-fork.md)).
+[cashscript-compiler-fork.md](../../cashscript-compiler-fork.md)). The current branch,
+`compiler-optimizations-9`, is a rebase that compiles them to the same bytes.
 
 ## Files / status
 

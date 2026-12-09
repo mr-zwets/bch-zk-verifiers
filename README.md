@@ -87,7 +87,7 @@ separate ints (2 for `Fp2`, 12 for `Fp12`) through multi-return functions, which
 readability rather than bytes (see [Arrays and the Field Tower](arrays.md)).
 
 We still compile with a fork ([`mr-zwets/cashscript`](https://github.com/mr-zwets/cashscript),
-branch `compiler-optimizations-8`, on v0.14.0) because a pairing
+branch `compiler-optimizations-9`, on upstream `master` just after v0.14.0) because a pairing
 verifier is an unusual contract: thousands of field operations per input, with every
 byte and every executed op counted against consensus limits. Two things matter at that
 scale that stock `cashc` does not do:
@@ -113,15 +113,18 @@ patches that keeps the verifiers deployable. Details, measurements and branch hi
 
 Branch `compiler-optimizations-7` renames reassigned variables inside loops and branches
 instead of re-inserting them at fixed stack slots, which cuts loop-heavy code by about 20 %
-op-cost. The current `compiler-optimizations-8` adds loop inversion, re-optimises after stack
+op-cost. `compiler-optimizations-8` adds loop inversion, re-optimises after stack
 rescheduling, and inlines functions that run on every loop iteration (only those called
-inside a repeated branch stay `OP_DEFINE`'d). Builds that share functions across inputs (the
+inside a repeated branch stay `OP_DEFINE`'d). The current `compiler-optimizations-9` is the
+same patch set rebased onto upstream `master`; it produces byte-identical output to co-8. Builds that share functions across inputs (the
 vk_x MSM helpers loaded from genesis) compile with `disableInlining`, since the compiler
 cannot see that sharing.
 
 `cashc` is linked from `../cashscript/packages/cashc`, so check that sibling repo out on
-`compiler-optimizations-8` before building. The singletons, pairing singletons and the
-densless-msm / residue-large / BLS grouped-residue builds are compiled with co-8; several
+`compiler-optimizations-9` and run `pnpm install` at its root before building (`pnpm build`
+after later compiler edits; upstream no longer uses yarn). The singletons, pairing singletons and the
+densless-msm / residue-large / BLS grouped-residue builds are compiled with co-8, which co-9
+reproduces byte-for-byte; several
 older chunked families are still on `compiler-optimizations-2` and await regeneration — see
 [which artifacts were built with which compiler](cashscript-compiler-fork.md#which-artifacts-were-built-with-which-compiler).
 

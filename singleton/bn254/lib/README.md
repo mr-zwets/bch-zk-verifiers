@@ -2,7 +2,7 @@
 
 Shared CashScript function files for the BN254 Groth16 verifier, consumed by the contracts in the
 parent directory (`../*.cash`). These rely on CashScript v0.14's top-level (global) functions +
-`import` support (upstream; the verifiers compile with the fork branch `compiler-optimizations-8`,
+`import` support (upstream; the verifiers compile with the fork branch `compiler-optimizations-9`,
 see [cashscript-compiler-fork.md](../../../cashscript-compiler-fork.md)): a library file is just a bag of plain top-level
 `function`s (no `library` wrapper, no `internal` keyword, no `contract`), and `import "./X.cash";`
 brings its functions into scope unqualified. Top-level `constant`s are supported upstream since

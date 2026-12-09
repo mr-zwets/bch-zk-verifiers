@@ -2,12 +2,19 @@
 
 The verifiers in this repo are compiled with a fork of `cashc`:
 [`mr-zwets/cashscript`](https://github.com/mr-zwets/cashscript), branch
-`compiler-optimizations-8`, on top of the upstream v0.14.0 release. `package.json` links
+`compiler-optimizations-9`, on top of upstream `master` (`a611f681`, twelve commits after
+the v0.14.0 release; `cashc` still reports version 0.14.0). `package.json` links
 `cashc` to `../cashscript/packages/cashc`, so that sibling checkout **must be on
-`compiler-optimizations-8`** (its `master` is stock v0.14.0, which builds different bytes);
-rebuild with `yarn build` in `packages/utils` and `packages/cashc` after any compiler edit
-or branch switch. The graders and
+`compiler-optimizations-9`** (its `master` is stock cashc, which builds different bytes).
+Upstream moved from yarn/lerna to pnpm: run `pnpm install` at the root of the cashscript
+checkout once (it installs and builds `utils`, `cashc` and the SDK), and `pnpm build` at
+the root after any compiler edit or branch switch. The graders and
 `_harness.mjs` call `packages/cashc/dist/cashc-cli.js`.
+
+`compiler-optimizations-9` is a rebase of `compiler-optimizations-8`, not a codegen change:
+it compiles every source to the same bytes (see [co-9](#rebase-onto-upstream-master-co-9)).
+The older branch still works for building, with its yarn steps (`yarn build` in
+`packages/utils` and `packages/cashc`).
 
 ## Why not stock cashc
 
@@ -95,6 +102,44 @@ loop-heavy code. This is the in-compiler version of the Tier-2 fix diagnosed in
   so redundancies across block boundaries survived; the main optimiser now runs over each
   rescheduled body and once more over the main script.
 
+### Rebase onto upstream master (co-9)
+
+`compiler-optimizations-9` (2026-12-09, head `1b89c88c`) is the 15 fork commits replayed on
+upstream `master` `a611f681`, plus 3 adaptation commits: one keeps the internal option
+destructuring clean under upstream's new linter (oxlint), two re-derive test fixtures (the
+loop bitauth-script fixtures and the SDK op-cost budget tests) on the fork's loop codegen.
+It adds no optimisation and changes no codegen.
+
+The gate for that claim was a side-by-side compile on co-8 and co-9, comparing bytecode
+and the full artifact JSON for each compile:
+
+| set | compiles | equal |
+| --- | ---: | ---: |
+| fork test fixtures | 648 | 648 |
+| singleton sources and probes, CLI and API option sets | 43 | 43 |
+| singleton sources with `rescheduleStacks` (small) | 18 | 18 |
+| `groth16_minop` sources with `rescheduleStacks` | 3 | 3 |
+| generated twoloop / shamir chunks, densless-msm and its `-spec` twin | 33 | 33 |
+| compiles captured from the chunked BN254 generators (`chunked/pairing/gen_*.mjs`) | 662 | 662 |
+| compiles captured from the chunked BLS12-381 generators | 175 | 175 |
+| committed generated chunks, recompiled with the final-stage flags | 170 | 170 |
+| **total** | **1,752** | **1,752** |
+
+Three of those compiles are sources that both compilers reject with the same error
+(`groth16_strict.cash` twice, one BLS Miller probe); they count as equal because the error
+text is identical. An independent re-check on a different sample agreed: 864 fixture
+compiles and 630 compiles of tracked `.cash` files (220 of them rejected identically by both
+compilers), plus 160 compiles captured from three generator runs
+(BN254 and BLS12-381 fused Miller-residue, GLV vk_x). The sources were this repo at
+`4571af9`.
+
+So every statement below that pins an artifact or a number to co-8 also holds for co-9.
+One direct check against the committed benchmark vectors was made as well: the co-9
+compiles of `singleton/bn254/vkx.cash` (813 B), `verify.cash` (5,761 B) and `groth16.cash`
+(7,847 B) with `optimizeFor: 'size'` and `rescheduleStacks` appear byte-for-byte in the
+committed zk-verifier-bench vector files (bench `db068eb`). No benchmark vector was
+regenerated for co-9, and none needs to be.
+
 ### `rescheduleStacks`
 
 An opt-in pass (`packages/cashc/src/stack-rescheduling.ts`) that lifts each
@@ -148,12 +193,16 @@ plan overflows its per-input caps and awaits replanning).
 | `compiler-optimizations-5` | next.5 | retired; reproduces the `9fb1483` singleton templates byte-for-byte except the `vkx` contracts (±2 B from where upstream drops an `unused` parameter) |
 | `compiler-optimizations-6` | v0.14.0 | the -5 patch set re-derived on the v0.14.0 release |
 | `compiler-optimizations-7` | v0.14.0 | -6 + scoped reassignment (rename in branches and loops) |
-| `compiler-optimizations-8` | v0.14.0 | **current**: -7 + loop inversion, post-reschedule re-optimisation, frequency-weighted constant hoisting, branch-aware loop inlining |
+| `compiler-optimizations-8` | v0.14.0 | superseded by -9 (same output); -7 + loop inversion, post-reschedule re-optimisation, frequency-weighted constant hoisting, branch-aware loop inlining |
+| `compiler-optimizations-9` | upstream `master` `a611f681` (v0.14.0 + 12 commits, pnpm) | **current**: -8 rebased, plus 3 lint/test adaptation commits; same codegen as -8 (1,752 side-by-side compiles byte-identical) |
 
 ### Which artifacts were built with which compiler
 
 The benchmark vectors are frozen JSON in zk-verifier-bench, so each entry keeps the
-compiler it was last regenerated with:
+compiler it was last regenerated with. Nothing was regenerated for
+`compiler-optimizations-9`; entries listed under co-8 rebuild to the same bytes on co-9
+because the two branches compile identically (checked directly for the three BN254
+singleton templates, see [co-9](#rebase-onto-upstream-master-co-9)):
 
 - **`compiler-optimizations-8`** (2026-10-17, bench `2f0a920`): the BN254 and BLS12-381
   singletons (plain, opcode-optimized, minop), both pairing singletons,
@@ -179,4 +228,5 @@ compiler it was last regenerated with:
   prime-cache recipes check the hashes of the compiled `dbl`/`madd` bodies, and co-8 compiles
   those differently. Its build therefore fails with "unreviewed prime-cache helper body"
   against this repo's co-8 link until the recipes are re-qualified on co-8
-  (bch-zk-verifiers PR #22).
+  (bch-zk-verifiers PR #22). The same holds against a co-9 link, since co-9 compiles as
+  co-8 does.
