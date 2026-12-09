@@ -1,0 +1,10 @@
+in0 HEAD: op 1247008 (+36680 define bytes) entry 234040, transcript 204647, air 792381, cleanup 15940
+in1 CODE1: op 5413854 (+36680 define bytes) entry 254454, transcript 204647, air-pre 1513852, air-dag 3375302, cleanup 65599
+in2 CODE2: op 4926552 (+36680 define bytes) entry 254449, transcript 204647, air-pre 1513852, air-dag 2888004, cleanup 65600
+in3 FIN: op 3697393 (+36680 define bytes) entry 236502, transcript 204646, deep-points 96695, a-sums 3108682, tbl 50166, cleanup 702
+in4 QRY: op 6278079 (+36680 define bytes) entry 310372, row-keys 1407394, unpack 1262694, consts 0, q-x 829879, q-deep 776411, q-folds 381335, q-final+paths 812906, queries 396817, cleanup 100271
+in5 QRY: op 6283738 (+36680 define bytes) entry 310374, row-keys 1407394, unpack 1262694, consts 0, q-x 834016, q-deep 776471, q-folds 381695, q-final+paths 816280, queries 394543, cleanup 100271
+in6 QRY: op 6278995 (+36680 define bytes) entry 310374, row-keys 1407394, unpack 1262694, consts 0, q-x 831397, q-deep 775476, q-folds 381485, q-final+paths 812733, queries 397171, cleanup 100271
+in7 QRY: op 6281940 (+36680 define bytes) entry 310374, row-keys 1407394, unpack 1262694, consts 0, q-x 832764, q-deep 775754, q-folds 381838, q-final+paths 815394, queries 395457, cleanup 100271
+in8 QRY: op 6274426 (+36680 define bytes) entry 310374, row-keys 1407394, unpack 1262694, consts 0, q-x 831021, q-deep 776670, q-folds 381446, q-final+paths 810308, queries 394248, cleanup 100271
+in9 QRY: op 6279755 (+36680 define bytes) entry 310374, row-keys 1407394, unpack 1262694, consts 0, q-x 831182, q-deep 775787, q-folds 381481, q-final+paths 815776, queries 394796, cleanup 100271

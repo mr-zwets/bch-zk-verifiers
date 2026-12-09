@@ -1,14 +1,19 @@
 JB, powers batching by BCIKS20 Thm 7.2 (FRI step proved in BATCHING-PROOF.md; internally reviewed, not externally);
 digest term 128 (strict reading 127.21); best m in 3..24. Gate: lambda_IOP >= 128 and every PoW site <= 28 bits.
-m1-x-0-Z128_cap5.json
-   set: log_blowup 9, max_log_arity 3, log_final_poly_len 8, Q 24, PoW {'query': 24, 'commit': 2, 'batch': 20, 'ood': 0}, cap 5, digest 32 B, zk True (rc 3, salt 2)
-   byte model's view of the VK equals the exported shape: True; fold schedule [3]; checks: strict height True, hiding budget True
-   lambda_IOP 128.06 (binding fold1, m=5); lambda 128; rounds: ali 174.94, deep 155.17, batch 136.33, fold1 128.06, query 128.70
-   gate (>= 128 bits, PoW <= 28 per site, 32-byte digests, ZK): MET
 m1-x-0-Z128_cap5_lb10_q21_qpow25_cpow10_bpow20.json
    set: log_blowup 10, max_log_arity 3, log_final_poly_len 8, Q 21, PoW {'query': 25, 'commit': 10, 'batch': 20, 'ood': 0}, cap 5, digest 32 B, zk True (rc 3, salt 2)
    byte model's view of the VK equals the exported shape: True; fold schedule [3]; checks: strict height True, hiding budget True
    lambda_IOP 128.16 (binding query, m=8); lambda 128; rounds: ali 173.26, deep 151.81, batch 128.43, fold1 128.17, query 128.16
+   gate (>= 128 bits, PoW <= 28 per site, 32-byte digests, ZK): MET
+m1-x-0-Z128_cap5_lb12_q18_qpow23_cpow13_bpow28.json
+   set: log_blowup 12, max_log_arity 3, log_final_poly_len 8, Q 18, PoW {'query': 23, 'commit': 13, 'batch': 28, 'ood': 0}, cap 5, digest 32 B, zk True (rc 3, salt 2)
+   byte model's view of the VK equals the exported shape: True; fold schedule [3]; checks: strict height True, hiding budget True
+   lambda_IOP 128.52 (binding query, m=5); lambda 128; rounds: ali 171.94, deep 149.17, batch 133.83, fold1 128.56, query 128.52
+   gate (>= 128 bits, PoW <= 28 per site, 32-byte digests, ZK): MET
+m1-x-0-Z128_cap5.json
+   set: log_blowup 9, max_log_arity 3, log_final_poly_len 8, Q 24, PoW {'query': 24, 'commit': 2, 'batch': 20, 'ood': 0}, cap 5, digest 32 B, zk True (rc 3, salt 2)
+   byte model's view of the VK equals the exported shape: True; fold schedule [3]; checks: strict height True, hiding budget True
+   lambda_IOP 128.06 (binding fold1, m=5); lambda 128; rounds: ali 174.94, deep 155.17, batch 136.33, fold1 128.06, query 128.70
    gate (>= 128 bits, PoW <= 28 per site, 32-byte digests, ZK): MET
 m1-x-0-Z128_cap5_lb12_q18_qpow23_cpow13_bpow23.json
    set: log_blowup 12, max_log_arity 3, log_final_poly_len 8, Q 18, PoW {'query': 23, 'commit': 13, 'batch': 23, 'ood': 0}, cap 5, digest 32 B, zk True (rc 3, salt 2)

@@ -1,0 +1,6 @@
+compiled PoW checks (bit counts found in the code blobs): [13,23,23]; the set's: [13,23,23]: equal
+m1-x-0-Z128_cap5_lb12_q18_qpow23_cpow13_bpow23.json: set under test Z128+cap=5+lb=12+q=18+qpow=23+cpow=13+bpow=23, PoW bits {"batch":23,"commit":13,"query":23}; its own proof: ACCEPT
+ok   Z128+cap=5+lb=12+q=18+qpow=1+cpow=13+bpow=23: query 1 (set: 23); chain reject (in0 HEAD, in1 CODE1, in2 CODE2, in3 FIN, in4 QRY, in5 QRY, in6 QRY, in7 QRY, in8 QRY, in9 QRY); model reject (PoW); reference reject (commit PoW); control under its own VK: ACCEPT
+ok   Z128+cap=5+lb=12+q=18+qpow=23+cpow=13+bpow=1: batch 1 (set: 23); chain reject (in0 HEAD, in1 CODE1, in2 CODE2, in3 FIN, in4 QRY, in5 QRY, in6 QRY, in7 QRY, in8 QRY, in9 QRY); model reject (PoW); reference reject (batch PoW); control under its own VK: ACCEPT
+ok   Z128+cap=5+lb=12+q=18+qpow=23+cpow=1+bpow=23: commit 1 (set: 13); chain reject (in0 HEAD, in1 CODE1, in2 CODE2, in3 FIN, in4 QRY, in5 QRY, in6 QRY, in7 QRY, in8 QRY, in9 QRY); model reject (PoW); reference reject (commit PoW); control under its own VK: ACCEPT
+pow-reject: 3 weaker-PoW proofs, 0 unexpected
