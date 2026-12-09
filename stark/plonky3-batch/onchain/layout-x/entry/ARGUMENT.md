@@ -5,13 +5,14 @@ Layout a′ in one transaction, statement M1 "private spend", ROOT of the benchm
 `Z128+cap=5+lb=12+q=18+qpow=23+cpow=13+bpow=28` ("B28"). Layout options
 `ptree,hpart=16:23,dagChunk=75,per,pub,compact=prof,lq=50` ("P1").
 
-**Status: unreviewed, and the argument is incomplete.** This entry is the reviewed baseline
-`layout-a-1tx-cap5` with the differences listed in `stark/plonky3-batch/CANDIDATE.md` of
-bch-zk-verifiers (branch `wip/stark-candidate`). For the parts that did not change, the baseline's
-argument (`SOUNDNESS-T8.md`, internal review only) applies. For the parts that changed, the
-arguments below are written but have had at most one reader, and three of them are not in
-SOUNDNESS-T8.md at all. Do not read a passing score as soundness. This file is written by
-`layout-x/export-entry-x.mjs` from `onchain/layout-x/entry/ARGUMENT.md`.
+**Status: unreviewed** in the sense of `stark/RULES.md` §8, like the baseline. The argument exists, has an
+owner table and was reviewed inside the project only. This entry is the baseline `layout-a-1tx-cap5` with
+the differences listed in `stark/plonky3-batch/CANDIDATE.md` of bch-zk-verifiers (branch
+`wip/stark-candidate`). For the parts that did not change, the baseline's argument (`SOUNDNESS-T8.md`,
+internal review only) applies. Every changed part is argued in `stark/plonky3-batch/SOUNDNESS-T8-ADDENDUM-1.md`,
+which one reader who did not write it checked against the generated code (its §13, 2026-12-09). Nobody
+independent of the building pipeline has read it. Do not read a passing score as soundness. This file is
+written by `layout-x/export-entry-x.mjs` from `onchain/layout-x/entry/ARGUMENT.md`.
 
 ## 1. Claim
 
@@ -40,22 +41,26 @@ back to the uncompacted table byte for byte on every build). The constraint prog
 
 | change | argument | state |
 |---|---|---|
-| parameters (rate, queries, PoW bits) | form: SOUNDNESS-T8 §5, §7 group V hold for any rate; numbers: exp-params RESULTS.md "Independent review" | numbers not in SOUNDNESS-T8; **no written argument that the PoW does not amortize** (RULES §7) |
-| `dagChunk`, `ptree` | covered by SOUNDNESS-T8 §7 rows V and Q7 (same bytes, same order) | covered |
-| `hpart` (three ranges) | Lemma 9 with three ranges; layout-x NOTES §4.4 | text of Lemma 9 needs the edit |
-| `compact=prof` | layout-x NOTES §4.1 (new lemma: OP_INVOKE of a straight-line body) | **not in SOUNDNESS-T8**, one reader |
-| `per` | layout-x NOTES §4.5 (Lagrange identity, slot bound) | **not in SOUNDNESS-T8**, one reader |
-| `pub` (new cross-input value PER, owner CODE 1) | layout-x NOTES §4.6 (follows Lemma 9's ACC pattern) | **not in SOUNDNESS-T8**, one reader |
+| parameters (rate, queries, PoW bits) | addendum §2 (T8 §5 lemmas at B28's shape, numbers recomputed) | internal review |
+| proof of work, non-amortization (RULES §7) | addendum §3 (Lemma P, random-oracle model; T8 §3's grinding rule) | internal review; no published theorem read in full |
+| `dagChunk`, `ptree` | SOUNDNESS-T8 §7 rows V and Q7 (same bytes, same order); addendum §7 | internal review |
+| `hpart` (three ranges) | addendum §7, Lemma 9′ (replaces T8 Lemma 9 for this entry) | internal review |
+| `compact=prof` | addendum §4, Lemma C (OP_INVOKE of straight-line helpers; byte-exact inverse on every build) | internal review; libauth semantics, no BCHN run |
+| `per` | addendum §5, Lemma L (Lagrange identity, exact for every ζ; slot bound) | internal review |
+| `pub` (new cross-input value PER, owner CODE 1) | addendum §6, Lemma PER | internal review |
+| owner table | SOUNDNESS-T8 §7 column a′ with addendum §9 | internal review |
 
-RULES §8: item 1 (`export-entry-x.mjs --check`) done; item 2, 3 partial (above); item 4 not needed
-(one transaction); item 5 below; items 6 and 7 missing.
+RULES §8: item 1 (`export-entry-x.mjs --check`) done; items 2 and 3 written, internal review (above);
+item 4 not needed (one transaction); item 5 below (size closed, op-cost measured only); items 6 and 7
+missing.
 
 ## 4. Bounds
 
 - **Size: fixed.** Every push has a fixed length. The transaction is 82,502 B plus the serialized
   outputs (82,536 B for one P2PKH output, 82,616 B for output profile 3).
 - **Op-cost: measured, not bounded.** Worst input over the 40 scored runs: CODE 2 at 90.58 %.
-  QRY inputs 80.5 to 80.9 %. No argument shows that no honest proof passes 100 %.
+  QRY inputs 80.5 to 80.9 %. No argument shows that no honest proof passes 100 %. HEAD serializes the
+  outputs for CTX and fits about 105 P2PKH outputs (estimate, addendum §8.3; the baseline about 207).
 - **Hash iterations:** at most 656 per input (a QRY input), of 4,757 allowed.
 
 ## 5. Assumptions and not covered

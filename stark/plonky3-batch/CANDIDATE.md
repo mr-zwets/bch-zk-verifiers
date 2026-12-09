@@ -5,9 +5,11 @@ Date: 2026-12-09. Branch `wip/stark-candidate` of bch-zk-verifiers: `wip/stark-b
 branch `wip/stark-candidate` (from `wip/stark-harness`), entry
 `stark/submission/private-spend.fixed-proof.bch-2026.128/b28-p1-1tx-cap5`.
 
-**Label: measured, calculated ≥ 128, NOT reviewed.** The candidate combines two experiments that are
-each "measured, not reviewed". Combining them adds no new verifier logic, but it has not been read
-by anyone as a whole. Three of the script changes have no argument in `SOUNDNESS-T8.md`.
+**Label: measured, calculated ≥ 128, reviewed (internally)** (2026-12-09), the baseline's label. The
+arguments for every difference are in `SOUNDNESS-T8-ADDENDUM-1.md`; one reader who did not write them
+checked them against the generated code and re-ran the measurements (addendum §13). Not reviewed
+externally; the bench status stays `unreviewed` (RULES §8 items 5–7 are open, as for the baseline).
+The text below was written before the addendum; §4 lists what is still open.
 
 - Set: `Z128+cap=5+lb=12+q=18+qpow=23+cpow=13+bpow=28` ("B28").
 - Layout options: `ptree,hpart=16:23,dagChunk=75,per,pub,compact=prof,lq=50` ("P1"). P1 fits, so the
@@ -129,7 +131,8 @@ reviewed): the B28 numbers of §1, §5, §6; the PoW argument (Lemma P, with ass
 was found and read); Lemma C (compaction), Lemma L (`per`), Lemma PER (`pub`), Lemma 9′ (three ranges); the size
 bound; the owner table for this layout. What stays open:
 
-1. An independent review of the addendum, including A-PoW.
+1. ~~An independent review of the addendum, including A-PoW.~~ Done internally (addendum §13): pass with
+   minor text fixes; A-PoW accepted as T8 §3's grinding rule. An external review is open.
 2. Op-cost bound: measured only (worst 90.58 % over 40 runs, CODE 2). The executed instruction sequence does not
    depend on the proof (`layout-x/trace-invariance.mjs`), but no worst-case pass was made. HEAD fits about 105
    P2PKH outputs (estimate, `layout-x/ctx-cost.mjs`); the baseline about 207.

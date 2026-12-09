@@ -1,6 +1,7 @@
 # SOUNDNESS-T8, addendum 1: the candidate B28 + P1
 
-Date: 2026-12-09. Research only. Written by one author; **not reviewed**.
+Date: 2026-12-09. Research only. Written by one author; **reviewed internally** by one reader who did not write
+it (2026-12-09, §13), at the same level as `SOUNDNESS-T8.md`. Not reviewed externally.
 
 This addendum extends `SOUNDNESS-T8.md` (the reviewed argument for layout a′, set Z128, cap 5) to the candidate
 of `CANDIDATE.md`: parameter set B28 with layout options P1 in one transaction. It does not repeat what is
@@ -33,10 +34,12 @@ unchanged. Section numbers in the form "T8 §n" refer to `SOUNDNESS-T8.md`.
 
 Owner table for the candidate: §9. Tests run for this addendum: §10.
 
-**Label for the candidate after this addendum:** "measured, calculated ≥ 128, argued in addendum 1 (one
-author), **not reviewed**". It should not be called reviewed until (a) an independent reader has checked §2–§7,
-(b) assumption A-PoW is either accepted by that reader or replaced by a cited theorem, and (c) a BCHN node has
-run the code (§4.4). Op-cost (§8.3) does not block the soundness label; it blocks a completeness claim.
+**Label for the candidate after the review of §13:** "measured, calculated ≥ 128, **reviewed (internally)**",
+the baseline's label. Conditions (a) and (b) of the first version of this paragraph are met: an independent reader
+checked §2–§9 against the generated code and accepted A-PoW as T8 §3's grinding rule, which the reviewed baseline
+already uses (§3.2). Condition (c), a BCHN node run, is open for the baseline too; it is RULES §8 item 7 and blocks
+the bench status `reviewed`, not the internal label. Op-cost (§8.3) does not block the soundness label; it blocks
+a completeness claim (RULES §8 item 5, also open for the baseline).
 
 ## 2. The parameter set B28 (T8 §1, §5, §6 restated)
 
@@ -82,8 +85,8 @@ Same lemmas as T8 §5, same formulas; only ρ, N_max, Q and the PoW bits change.
 - Margins over 128: query 0.52, fold1 0.56, batch 5.83. The two binding rounds do not use the powers factor;
   both use grinding (§3).
 - PoW needed per round to reach 128: batch 22.17, fold1 12.44, query 22.48 bits. Each site is ≤ 28 (RULES §7).
-- Fold1 read exactly as [BCIKS20] Thm 7.2 (a − 1)·max(A0(N_out), B1(N)) gives the same 128.56 (B1 is 46 bits
-  smaller than A0).
+- Fold1 read exactly as [BCIKS20] Thm 7.2 (a − 1)·max(A0(N_out), B1(N)) gives the same 128.56 (B1(N) is 41.17
+  bits smaller than A0(N_out), and 47.17 bits smaller than A0(N)).
 
 Reproduce: `python3 stark_bits.py --vk <vk of B28>`; the raw terms by calling `term_ali`, `term_deep`,
 `term_batch`, `term_folds`, `term_query` of the same file at m = 5.
@@ -125,6 +128,9 @@ step replaces the state d by SHA-256(d ‖ observed bytes) (`genn.mjs` `obs`), b
 - TRN runs in HEAD, CODE 1, CODE 2 and FIN, so each of these four inputs checks every PoW. The bit counts are
   compiled constants of TRN: `guards-x.mjs` check C finds `2^28`, `2^13`, `2^23` followed by `MOD 0
   NUMEQUALVERIFY`, in this order, in the uncompacted TRN body; R pins the code through the blob hashes.
+- No challenge is drawn from the digest that precedes a PoW. `powCheck` starts with `obs`, which drops the unread
+  bytes r of the previous digest before it observes w; so at each of the three sites every challenge bit comes from
+  e = SHA-256(d ‖ w) or from digests computed from e (`genn.mjs` lines 170–175; review §13).
 - The witness is observed raw (8 bytes, no `< p` check; T8 §9.2). That only enlarges the set of candidate inputs;
   each candidate is still one oracle query.
 - RULES §7 asks that the nonce be hashed with the full transcript state and checked in Script. Both hold: d is
@@ -173,8 +179,13 @@ model. That setting is not ours (the statement does not evaluate SHA-256), but w
 definitions against this argument. So:
 
 **Assumption A-PoW.** In the random-oracle model for SHA-256, a PoW of g bits checked as above adds g bits to the
-round it precedes (Lemma P and its composition). The argument is given above. It is internally written and
-**not reviewed**, and no external theorem is cited for it.
+round it precedes (Lemma P and its composition). The argument is given above. No external theorem is cited for it.
+
+*Review (§13).* A-PoW is not new to the candidate. It is T8 §3's base rule "grinding adds g bits to the round whose
+challenge it precedes", which the reviewed baseline already uses: Z128's binding rounds are query 104.70 + 24 and
+fold1 126.06 + 2. Lemma P is the standard random-oracle argument for that rule, and the reviewer found no gap in
+it. What is new is how much the candidate leans on it (13 commit bits against 2) and the thin margins (0.52 /
+0.56 bits), so the table below stays. Accepted for the internal label; an external theorem is still wanted.
 
 **Consequences if A-PoW failed.** B28 leans on grinding more than Z128 does (commit 13 bits against 2).
 
@@ -209,8 +220,12 @@ T′ (`<body> <id> OP_DEFINE` per function) and the last blob ends with the disp
 
 ### 4.2 Statement
 
-**Lemma C.** Fix a transaction and an input, and run it once with code built from T′ and once with code built
-from T (same R structure, same dispatch, same witness). If the T′ run accepts, then the T run executes the same
+**Lemma C.** Fix a transaction tx′ that uses code built from T′, and let tx be the same transaction with code
+built from T: the two blob pushes (inputs 1 and 2) and R's two hash constants replaced, everything else equal. Every
+cross-input read is independent of the blob lengths (R reads the first push of inputs 1 and 2 with a checked header;
+PARSE_H reads input 0, PARSE_F input 3, ACC_j and PARSE_P read fixed-length tails of inputs 1 and 2), so each
+role reads the same values in tx and tx′. Run an input once in tx′ and once in tx (same dispatch, same witness
+items apart from the blob). If the tx′ run accepts, then the tx run executes the same
 sequence of instructions apart from static-call pairs `<id> OP_INVOKE`, on the same stack and alternate-stack
 contents at corresponding points, and every check (VERIFY, EQUALVERIFY, NUMEQUALVERIFY, the final stack) has the
 same inputs and outcome in both runs.
@@ -226,6 +241,8 @@ facts rest on the OP_DEFINE / OP_INVOKE semantics of the BCH 2026 functions upgr
 
 1. **Inverse (every build).** `expandTable(T′)` inlines every helper and maps each renumbered identifier back;
    `compactTable` throws unless the result equals T body for body, byte for byte (guards-x A6 repeats it: 65/65).
+   Both rewrites work on decoded instructions (`compact.mjs` `decode`, `tokens`), so a helper body is a sequence of
+   whole instructions: no push is split between a helper and its caller, and byte equality is instruction equality.
 2. **Helper bodies are straight-line and position-free (guards-x A3).** None of the 74 helper bodies holds IF,
    NOTIF, ELSE, ENDIF, BEGIN, UNTIL, OP_RETURN, OP_NOP, OP_DEFINE, OP_CODESEPARATOR, OP_ACTIVEBYTECODE, a
    signature check, or a computed OP_INVOKE. In addition no body of T′ at all, and not the dispatch, holds
@@ -409,7 +426,8 @@ For any accepted spend every input's unlocking has a constant length:
 
 So the unlockings are 6,454 (HEAD), 6,291 (CODE 1), 6,029 (CODE 2), 6,444 (FIN) and 9,474 B (each QRY), all below
 10,000 B. With the fixed transaction fields the transaction is **82,502 B plus the serialized outputs**, which the
-spender chooses: 82,536 B for one P2PKH output, at most 100,000 B if the outputs serialize to ≤ 17,498 B. The bench
+spender chooses: 82,536 B for one P2PKH output, at most 100,000 B if the outputs serialize to ≤ 17,498 B (with at most 252 outputs; from 253 the output-count
+field takes 2 more bytes). The bench
 found the size constant over all 40 runs (`sizeConstant: true`).
 
 ### 8.2 Hash iterations
@@ -473,7 +491,7 @@ CPOW, QPOW: size checked by HEAD, PoW checked in TRN by HEAD, CODE 1, CODE 2, FI
 
 | value | owner (script, step) | changed |
 |---|---|---|
-| α, ζ, α′, β_0, 18 query indices (low 23 bits) | TRN (every input that runs it); each sample < p checked | numbers |
+| α, ζ, α′, β_0, 18 query indices (low 23 bits) | TRN (HEAD, CODE 1, CODE 2, FIN); each field sample < p checked (`POPB`); an index is a 64-bit word mod 2^23, no `< p` check (as T8) | numbers |
 | periodic values at ζ | computed by **CODE 1** (AIRPRE, Lemma L); published as PER | new owner (each CODE input computed its own) |
 | selectors, Dd, Z_H(ζ) ≠ 0, ζ^n ≠ −1 | AIRPRE / AIRPRE2 in CODE 1, CODE 2, HEAD; nonzero checks in HEAD | HEAD also runs AIRPRE2 |
 | TBL fields | FIN (recompute, byte compare) | 294 B |
@@ -523,16 +541,18 @@ accepting attack was searched for.
 
 ## 11. Open items
 
-1. **Independent review** of §2–§7. Nothing here has had a second reader.
-2. **A-PoW** (§3.2): accept the direct argument after review, or find and read a published theorem (ethSTARK §6,
-   or a Fiat–Shamir-with-grinding result) that covers it. B28's binding rounds have 0.52 / 0.56 bits of margin and
-   use 23 / 13 bits of grinding.
+1. **Independent review** of §2–§7: done internally (§13). An external review is open, as for T8.
+2. **A-PoW** (§3.2): accepted internally as T8 §3's rule (§13). A published theorem (ethSTARK §6, or a
+   Fiat–Shamir-with-grinding result) read in full is still wanted. B28's binding rounds have 0.52 / 0.56 bits of
+   margin and use 23 / 13 bits of grinding.
 3. **BCHN run** for OP_DEFINE / OP_INVOKE with 139 functions (§4.4).
 4. **Op-cost bound** (§8.3): a static worst-case pass, or accept the measured margin as an observation. HEAD's
    output-count limit (about 105 P2PKH outputs, estimate) should be stated wherever the candidate is described.
 5. **Powers batching**: still internally reviewed only (T8 §13 item 2). For B28 the batch site has no PoW left
    below the RULES cap (§2.3).
 6. Not run for the candidate: the S3 harness sweep with 24 statements and the promotion set (CANDIDATE.md §4).
+7. The entry's `ARGUMENT.md` is written from `layout-x/entry/ARGUMENT.md`; re-export the entry whenever this file
+   changes the candidate's status.
 
 ## 12. Reproduce
 
@@ -548,3 +568,68 @@ node trace-invariance.mjs --opt $P1 $T0/*.json
 node guards-x.mjs        --opt $P1 $T0/t0-00-*.json
 node ctx-cost.mjs
 ```
+
+## 13. Internal review (2026-12-09)
+
+One reader who did not write this addendum or the code checked it against the generator source and the generated
+bytes of b8d03e4 (no verifier byte has changed since). Constructive only: no proof was changed and no accepting
+input was built or searched for. Verdict: **pass with minor fixes**; the candidate may carry the baseline's label
+"reviewed (internally)".
+
+**Numbers (own runs).** `stark_bits.py --vk` on the B28 vk and `crosscheck.py` against `params8.py`: λ_IOP 128.52,
+λ 128, strict 127.21, no difference. The five raw round terms recomputed from the formulas by hand (not through the
+calculator's functions): ALI 171.94, DEEP 149.17, batch 105.83, fold1 115.56, query 105.52; L = 20,580.49;
+independent challenges 140.37; PoW needed 22.17 / 12.44 / 22.48; λ_IOP over m = 3, 4, 5, 6, 8: 127.00, 127.94,
+128.52, 126.87, 124.17. All as §2. One text fix (fold1 gap 41.17 bits, not 46).
+
+**Owners in the code.** Read in `genx.mjs`, `genn.mjs` and `compact.mjs`, and in the uncompacted bodies of a build
+on T0 statement 0 (`programA`, `decode`):
+- CODE 1 starts `DEPTH 3 NUMEQUALVERIFY`, `ACC SIZE 24 NUMEQUALVERIFY`, `PER SIZE 264 NUMEQUALVERIFY`; after
+  AIRPRE it encodes the 33 values with `9 NUM2BIN 8 SPLIT DROP` in `perItems` order and ends the step with
+  `PER EQUALVERIFY`; the ACC check (`ENC`, `EQUALVERIFY`) follows the DAG range [0, 16).
+- CODE 2 starts `DEPTH 2 NUMEQUALVERIFY`, `SIZE 24`; reads PER through PARSE_P and AIRPRE2.
+- PARSE_P is `1 INPUTBYTECODE SIZE 292 SUB SPLIT NIP 3 SPLIT SWAP 4d0801 EQUALVERIFY 264 SPLIT 1 SPLIT DROP 18
+  EQUALVERIFY` (Lemma PER step 3).
+- HEAD starts `DEPTH 8 NUMEQUALVERIFY` and size checks, checks CTXW = `ctxCode`, runs TRN, evaluates [23, 53) on
+  copies with PER and AIRPRE2, reads ACC_1, ACC_2 as `18` ‖ 24 bytes from the tails of inputs 1 and 2, checks
+  Z_H(ζ) ≠ 0, ζ^n ≠ −1 and ACC_1·α^37 + ACC_2·α^30 + acc_H = q·Z_H·Dd^maxScale (exponent C − hi_j; the HEAD range
+  ends at C, enforced by the partition check in `buildA`).
+- QRY: `hi lo SUB 2 MUL 3 ADD DEPTH NUMEQUALVERIFY` (DEPTH = 2·(hi − lo)), SIZE 944 per blob, SIZE 2,208 per path,
+  `ptree` cuts at 576 / 1,152 / 1,728 with an empty check after each climb; role stubs push [0,3) .. [15,18).
+- Dispatch: input count 10, every locking = own locking, role 1000 + index. R 118 B, blob hashes.
+- Transcript: `powCheck` = `obs(w)`, `POP8`, `2^g MOD 0 NUMEQUALVERIFY` at batch / commit / query; guards-x C finds
+  [28, 13, 23]. Indices are `POP8 2^23 MOD` and fit FIN's 3-byte `NUM2BIN` (idxB = ⌈(23 + 1)/8⌉ = 3).
+- `dagChunk`: chunks are cut between whole DAG instructions (`genn.mjs` dagProgram), so no op crosses a chunk.
+Every row of §9 matches. No acceptance-affecting value without an owner was found.
+
+**Coverage of the differences.** `git diff wip/stark-bench-data` on the candidate: `genn.mjs`, `gena.mjs`,
+`modela.mjs`, `modeln.mjs`, `ctx.mjs`, `gen.mjs`, `lib/` and the prover are unchanged. `diff gena.mjs genx.mjs`
+shows only the six options of CANDIDATE.md §2.2 plus pricing (`HOT_RE`, `exec-profile.json`), the blob size limit
+with PER (completeness) and returned fields. `layoutx.mjs` differs from `layouta.mjs` in plan building (ranges,
+PER bytes, statement token on input 0's coin, cache key); these build witnesses, not checks. The baseline-path
+changes (`layouta.mjs` cache key, `grade-a.mjs`, `profile-a.mjs`, `test-a.mjs` flags) are tooling. Every
+difference is covered by §2–§7.
+
+**Arguments.** Lemma L (identity, operand ranges, alternate-stack order, slot bound 32·p² < 2^133 < 2^135), Lemma
+PER, Lemma 9′ and the size bound follow. Lemma P is the standard random-oracle argument for T8 §3's rule (§3.2).
+Lemma C follows; two precision fixes were made (the comparison transaction is the candidate's with the T blobs,
+and every cross-input read is independent of the blob length; helpers are whole decoded instructions).
+
+**Measured again (own runs).** On 24 T0 vectors regenerated with `t0-vectors.mjs` from the bench files
+(byte-identical to the author's cache): `check-trace.mjs` 240/240; `trace-invariance.mjs` one sequence per input
+and output count, same instruction counts as §8.3; `guards-x.mjs` 18/18 (statement 7); `test-x.mjs` 1-transaction
+sweep on the five B28 case files: 1,007 cases, 0 unexpected; `export-entry-x.mjs --check`: 16 files identical.
+Bench scorer on the entry (`pnpm stark:score`, 6 threads, 16 fresh statements proved again, not from the cache):
+every gate passed, score 83,932 B, worst input 90.58 %, λ_IOP 128.52; `score.json` identical to the committed one
+apart from the harness commit.
+
+**Fixes made in the review commit.** Label paragraph (§1); fold1 gap figure (§2.2); "no challenge from the
+pre-PoW digest" bullet (§3.1); the A-PoW review note (§3.2); Lemma C statement and fact 1 (§4); index row of
+table C (§9); output-count note (§8.1); open items (§11). No code changed.
+
+**Still open** (none blocks the internal label; items 1, 2, 3, 5 and the promotion set are open for the baseline
+as well): 1. external review
+and a published grinding theorem; 2. BCHN node run (now 139 functions, about 19,300 calls per transaction, against
+62 functions in the baseline); 3. an op-cost bound (worst 90.58 %, CODE 2) and HEAD's output-count limit (about 105
+P2PKH outputs, estimate); 4. the S3 harness sweep and the promotion set for the candidate; 5. powers batching,
+internally reviewed only, with no PoW left at the batch site.
