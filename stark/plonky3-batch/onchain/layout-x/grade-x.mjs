@@ -24,7 +24,9 @@ export const roleOf = (plan, i) => (i === 0 ? 'HEAD' : i <= plan.nc ? `CODE${i}`
 const rows = [];
 for (const path of files) {
   const v = readVector(path); const vk = vkxA(v); const pis = v.public_values.flat().map(BigInt);
-  const outputs = v.s4_outputs.map((o) => ({lockingBytecode: Uint8Array.from(Buffer.from(o.lockingBytecode, 'hex')), valueSatoshis: BigInt(o.valueSatoshis)}));
+  // a token of a statement output (T0 vectors of output profile 3, t0-vectors.mjs) is kept; libauth's category order
+  const tok = (t) => ({amount: BigInt(t.amount ?? '0'), category: Uint8Array.from(Buffer.from(t.category, 'hex')), ...(t.capability !== undefined ? {nft: {capability: t.capability, commitment: Uint8Array.from(Buffer.from(t.commitment ?? '', 'hex'))}} : {})});
+  const outputs = v.s4_outputs.map((o) => ({lockingBytecode: Uint8Array.from(Buffer.from(o.lockingBytecode, 'hex')), valueSatoshis: BigInt(o.valueSatoshis), ...(o.token ? {token: tok(o.token)} : {})}));
   for (const [pname, counts] of Object.entries(plans)) {
     const plan = makePlanA(vk, counts(vk), {opt: OPT});
     const sp = spendA(vk, plan, Buffer.from(v.proof_hex, 'hex'), pis, outputs);

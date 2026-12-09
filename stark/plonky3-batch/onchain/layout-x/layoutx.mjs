@@ -41,7 +41,10 @@ export const allParts = (plan) => (plan.hpart ? [...plan.parts, plan.hpart] : pl
 
 const cache = new Map();
 export function programA(vk, pis, plan, opts = {}) {
-  const key = JSON.stringify([vk.SO.batch.toString('hex'), vk.Q, vk.qpow, vk.capHeight, pis.slice(0, 4).map(String), plan.txs, plan.nc, plan.parts, plan.ctx ?? 'tx', opts, plan.opt ?? null, plan.hpart ?? null]);
+  // the key names every parameter of the set that the generator compiles into the scripts (as layouta.mjs since
+  // wip/exp-params): two sets that differ only in the rate, the FRI shape or one PoW bit count must not share a program
+  const fri = [vk.logBlowup, vk.logArities, vk.logFinal, vk.L, vk.bpow, vk.cpow, vk.opow, vk.lpow];
+  const key = JSON.stringify([vk.SO.batch.toString('hex'), vk.Q, vk.qpow, vk.capHeight, fri, pis.slice(0, 4).map(String), plan.txs, plan.nc, plan.parts, plan.ctx ?? 'tx', opts, plan.opt ?? null, plan.hpart ?? null]);
   if (!cache.has(key)) cache.set(key, buildA(vk, pis, plan, opts));
   return cache.get(key);
 }
@@ -83,7 +86,10 @@ export function txsA(plan, pg, wit, G, outputs, {commitments} = {}) {
       if (final && i === (T > 1 ? 1 : 0)) value = 1_000_000n;
       if (!final && i === 0) value = 200_000n;
       if (T > 1 && final && i === 0) value = 5_000n;
-      const token = CAT && i === 0 ? (t === 0 ? tok('minting') : tok('none', commitments?.[t] ?? threadCommit(G, t))) : undefined;
+      // without a thread: a token that the statement pays out sits on the coin of input 0 (as the bench's
+      // statementTokens funding output); the scripts do not read input tokens
+      const stmtTok = !CAT && final && i === 0 ? outputs.find((o) => o.token)?.token : undefined;
+      const token = CAT && i === 0 ? (t === 0 ? tok('minting') : tok('none', commitments?.[t] ?? threadCommit(G, t))) : stmtTok;
       return {lockingBytecode: pg.redeem, valueSatoshis: value, ...(token ? {token} : {})};
     });
     const outs = final ? outputs

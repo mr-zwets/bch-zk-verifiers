@@ -2,7 +2,10 @@
 // test-x.mjs: test-a.mjs (the layout a' accept/reject sweep) for the layout experiment (genx.mjs, layoutx.mjs,
 // --opt). Same cases, same three verdicts per case (chain, model, reference), plus the family 'xopt' with cases for
 // the experiment options (per-tree path pieces, HEAD's own constraint range). Without --opt it is test-a.mjs.
-// usage: node test-x.mjs [--opt a,b] [--plan 1tx|2tx] [--harness] [--layout] [--out FILE] CASEFILE...
+// usage: node test-x.mjs [--opt a,b] [--plan 1tx|2tx] [--harness] [--layout] [--cap N] [--per N] [--out FILE] CASEFILE...
+//   --per N    queries per QRY input (default 3)
+//   --cap N    the Merkle cap height of the deployment under test (default 5); files of another cap height are skipped
+// (--cap, --per, the flip guard, the cap-dependent offsets and the set-tag pattern: ported from test-a.mjs of wip/exp-params)
 import {writeFileSync, existsSync} from 'node:fs';
 import {readVector} from '../layoutn.mjs';
 import {vkxA, verifyModelA, encodeA, P, sha} from '../modela.mjs';
@@ -15,13 +18,13 @@ import {ctxOf} from '../ctx.mjs';
 const args = process.argv.slice(2);
 const opt = (k, d) => { const i = args.indexOf(k); return i >= 0 ? args[i + 1] : d; };
 const HARNESS = args.includes('--harness'), LAYOUT = args.includes('--layout'), PLAN = opt('--plan', '1tx');
-const outFile = opt('--out', null);
-const files = args.filter((a, i) => !a.startsWith('--') && !['--out', '--plan', '--opt'].includes(args[i - 1]));
+const outFile = opt('--out', null), CAP = +opt('--cap', 5), PER = +opt('--per', 3);
+const files = args.filter((a, i) => !a.startsWith('--') && !['--out', '--plan', '--opt', '--cap', '--per'].includes(args[i - 1]));
 const OPT = parseOpt(opt('--opt', ''));
 const M64 = 1n << 64n;
 const outputsOf = (v) => (v.s4_outputs ?? [{lockingBytecode: '76a914' + '00'.repeat(20) + '88ac', valueSatoshis: '900000'}]).map((o) => ({lockingBytecode: Uint8Array.from(Buffer.from(o.lockingBytecode, 'hex')), valueSatoshis: BigInt(o.valueSatoshis)}));
 const altOutputs = (outs) => outs.map((o, i) => (i === 0 ? {...o, valueSatoshis: o.valueSatoshis - 1n} : o));
-const countsOf = (vk, which) => { const per = Array.from({length: Math.ceil(vk.Q / 3)}, (_, i) => Math.min(3, vk.Q - 3 * i)); return which === '1tx' ? [per] : [per.slice(0, -1), per.slice(-1)]; };
+const countsOf = (vk, which) => { const per = Array.from({length: Math.ceil(vk.Q / PER)}, (_, i) => Math.min(PER, vk.Q - PER * i)); return which === '1tx' ? [per] : [per.slice(0, -1), per.slice(-1)]; };
 const planOf = (vk) => makePlanA(vk, countsOf(vk, PLAN), {...(HARNESS ? {ctx: 'witness'} : {}), opt: OPT});
 
 const stats = {plan: PLAN, harness: HARNESS, files: 0, cases: 0, unexpected: 0, na: 0, refused: 0, encoderOnly: 0, malformed: 0, families: {}, list: [], skippedFiles: []};
@@ -56,7 +59,8 @@ function chainRun(vk, plan, buf, pis, outs, expectValid, {mutate, txMutate, ...o
   return {acc, err, sp, txs};
 }
 const same = (wa, wb) => wa.length === wb.length && wa.every((tx, t) => tx.length === wb[t].length && tx.every((it, i) => it.length === wb[t][i].length && it.every((x, k) => Buffer.compare(Buffer.from(x), Buffer.from(wb[t][i][k])) === 0)));
-const flip = (b, at) => { const c = Buffer.from(b); c[at < 0 ? c.length + at : at] ^= 1; return c; };
+// a flip outside the item would leave the witness valid and the case would test nothing: refuse it
+const flip = (b, at) => { const c = Buffer.from(b); const i = at < 0 ? c.length + at : at; if (!(i >= 0 && i < c.length)) throw new Error(`flip: offset ${at} outside an item of ${c.length} bytes`); c[i] ^= 1; return c; };
 const cloneWit = (w) => w.map((tx) => tx.map((it) => it.map((x) => Buffer.from(x))));
 
 // ---------------- the a' layout families on one valid proof ----------------
@@ -92,7 +96,7 @@ function layoutCases(vk, plan, v, file, dir, base, outs) {
   add('constants', 'HEAD: CTXW lane 0 byte 0 flipped', {mutate: m((x) => { for (const tx of x) tx[0][hIdx('CTXW')] = flip(tx[0][hIdx('CTXW')], 0); })});
   add('constants', 'HEAD: NF lane 0 byte 0 flipped', {mutate: m((x) => { for (const tx of x) tx[0][hIdx('NF')] = flip(tx[0][hIdx('NF')], 0); })});
   // HEAD and FIN proof data
-  for (const [k, at] of [['ROOTS', 5], ['ROOTS', vk.capOff.quotient + 32 * 17 + 2], ['ROOTS', vk.capOff.random + 9], ['OOD', 100], ['BPOW', 0], ['FROOTS', 32 * 31], ['CPOW', 0], ['QPOW', 0]]) add('input', `HEAD: ${k} byte ${at} flipped`, {mutate: m((x) => { x[0][0][hIdx(k)] = flip(x[0][0][hIdx(k)], at); })});
+  for (const [k, at] of [['ROOTS', 5], ['ROOTS', vk.capOff.quotient + 32 * ((1 << vk.capHeight >> 1) + 1) + 2], ['ROOTS', vk.capOff.random + 9], ['OOD', 100], ['BPOW', 0], ['FROOTS', 32 * ((1 << vk.capHeight) - 1)], ['CPOW', 0], ['QPOW', 0]]) add('input', `HEAD: ${k} byte ${at} flipped`, {mutate: m((x) => { x[0][0][hIdx(k)] = flip(x[0][0][hIdx(k)], at); })});
   add('input', 'FIN: final polynomial byte flipped', {mutate: m((x) => { x[0][FIN][0] = flip(x[0][FIN][0], 1000); })});
   add('input', 'HEAD: extra empty item', {mutate: m((x) => { x[0][0].push(Buffer.alloc(0)); })});
   add('input', 'HEAD: CTXW missing', {mutate: m((x) => { x[0][0].pop(); })});
@@ -157,7 +161,7 @@ function layoutCases(vk, plan, v, file, dir, base, outs) {
   const others = [];
   const seed2 = `${dir}/${file.replace(/\.json$/, '-seed2.json')}`;
   if (existsSync(seed2)) others.push(['another proof of the same statement (other ZK seed)', seed2]);
-  const nb = file.replace(/-(\d+)-Z128_cap5\.json$/, (_, i) => `-${(+i + 1) % 24}-Z128_cap5.json`);
+  const nb = file.replace(/-(\d+)-(Z128[^-/]*)\.json$/, (_, i, set) => `-${(+i + 1) % 24}-${set}.json`);   // any set tag, not only Z128_cap5
   if (nb !== file && existsSync(`${dir}/${nb}`)) others.push(['another statement', `${dir}/${nb}`]);
   for (const [label, path] of others) {
     const ov = readVector(path), op = ov.public_values.flat().map(BigInt);
@@ -202,7 +206,7 @@ function layoutCases(vk, plan, v, file, dir, base, outs) {
 for (const f of files) {
   const v = readVector(f), file = f.split('/').pop(), dir = f.split('/').slice(0, -1).join('/');
   let vk;
-  try { vk = vkxA(v); if (vk.capHeight !== 5) throw new Error('cap height ' + vk.capHeight + " (layout a' is the cap-5 deployment)"); } catch (e) {
+  try { vk = vkxA(v); if (vk.capHeight !== CAP) throw new Error('cap height ' + vk.capHeight + ` (layout a' is the cap-${CAP} deployment)`); } catch (e) {
     const expect = v.s3_valid_expect ?? !v.s3_vk_variant;
     stats.skippedFiles.push(`${file}: ${e.message}`);
     if (v.s3_vk_variant) record(file, 'vk_variant', `VK refused by the generator: ${e.message}`, expect, false, null, runCase(vkFromVector(v), v, null).accept, '', 'notRun');
