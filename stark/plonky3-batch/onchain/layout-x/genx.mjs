@@ -32,7 +32,12 @@ import {makeGenN} from '../genn.mjs';
 import {P, inv, g2, sha, OPS} from '../modeln.mjs';
 import {ctxCode} from '../ctx.mjs';
 import {encodeDataPush} from '@bitauth/libauth';
+import {readFileSync} from 'node:fs';
 import {compactTable} from './compact.mjs';
+const PROFILE_FILE = new URL('./exec-profile.json', import.meta.url).pathname;
+const profileKey = (opt = {}) => Object.entries(opt).filter(([k]) => !/^(compact|l[hcfq]|maxN)$/.test(k)).sort().map(([k, v]) => `${k}=${v}`).join(',') || 'base';
+const unrle = (r) => r.flatMap(([x, n]) => Array(n).fill(x));
+let profiles = null;
 
 export const ROLE_BASE = 1000, ID_CODE = 990;
 // opt.compact: functions that run inside loops keep their bodies (an outlined call costs 201 op-cost each time)
@@ -76,7 +81,8 @@ export function buildA(vk, pis, plan, opts = {}) {
     for (const r of all) { if (!Array.isArray(r) || r.length !== 2 || r[0] !== next || !(r[1] > r[0])) throw new Error(`plan: constraint ranges must partition [0, ${vk.C}) in order; got ${JSON.stringify(all)}`); next = r[1]; }
     if (next !== vk.C) throw new Error(`plan: constraint ranges cover [0, ${next}) of ${vk.C}`); }
   const stmt = {mode: 'pool', root: pis.slice(0, 4), ctx: 'witness'};
-  const g = makeGenN(vk, stmt, {...opts, keepG: true});
+  // opt.dagChunk: bytes per pushed chunk of the constraint program (genn default 40; a generator option)
+  const g = makeGenN(vk, stmt, {...opts, keepG: true, ...(X.dagChunk ? {dagChunk: X.dagChunk} : {})});
   const {D, h, Q, F, fns, defFn, mark, tblFn} = g;
   const I = vk.inst[0], e8 = 8 * D, NR = vk.logArities.length;
   const zeta = names('ze', D), alpha = names('al', D);
@@ -518,8 +524,21 @@ export function buildA(vk, pis, plan, opts = {}) {
   // D_RUN) keep their values. compactTable checks that inlining the helpers gives this table back, byte for byte.
   let table = [...fns.entries()].map(([name, f]) => ({name, id: f.id, body: f.body}));
   if (X.compact) {
-    const co = typeof X.compact === 'object' ? X.compact : {};
+    const co = typeof X.compact === 'object' ? {...X.compact} : {};
+    if (X.maxN) co.maxN = X.maxN;
+    if (X.compact === 'prof') {
+      // priced outlining: an outlined call costs 201 op-cost per execution; role r is charged l<r> percent of the
+      // bytes that op-cost would cost as padding, in every input of the role (lh HEAD, lc CODE, lf FIN, lq QRY)
+      profiles ??= JSON.parse(readFileSync(PROFILE_FILE, 'utf8'));
+      const pr = profiles[profileKey(X)];
+      if (!pr) throw new Error(`opt.compact=prof: no execution profile for [${profileKey(X)}]; run profile-exec.mjs --opt ${profileKey(X)} VECTOR`);
+      co.execs = Object.fromEntries(Object.entries(pr.bodies).map(([n, r]) => [n, Object.fromEntries(Object.entries(r).map(([role, c]) => [role, unrle(c)]))]));
+      const unit = 201 / 800, nQ = Math.max(...plan.txs.map((tx) => tx.qry.length));
+      co.price = {HEAD: (X.lh ?? 0) / 100 * unit, CODE1: (X.lc ?? 0) / 100 * unit, CODE2: (X.lc ?? 0) / 100 * unit, FIN: (X.lf ?? 0) / 100 * unit, QRY: (X.lq ?? 0) / 100 * unit * nQ};
+      co.hotRe = '';
+    }
     const hotRe = co.hotRe === undefined ? HOT_RE : co.hotRe && new RegExp(co.hotRe);
+    delete co.hotRe;
     table = compactTable(table, {fixed: table.filter((f) => /^(ROLE\d|D_(?!RUN))/.test(f.name)).map((f) => f.name), computed: ['D_RUN'],
       reserved: [[100, 113], [ID_CODE, ID_CODE + nc]], hot: hotRe ? table.filter((f) => hotRe.test(f.name)).map((f) => f.name) : [], ...co});
   }

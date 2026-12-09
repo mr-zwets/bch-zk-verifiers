@@ -41,10 +41,11 @@ export function tokens(body) {
   const ins = decode(body), out = [];
   for (let i = 0; i < ins.length; i++) {
     const x = ins[i], nx = ins[i + 1];
-    if (x.push !== undefined && nx && nx.op === OP_INVOKE) { out.push({call: hex(x.push)}); i++; continue; }
-    if (x.op === OP_INVOKE) { out.push({raw: hex(x.bytes), computed: true, barred: true}); continue; }
-    out.push({raw: hex(x.bytes), barred: x.op !== undefined && BARRED.has(x.op)});
+    if (x.push !== undefined && nx && nx.op === OP_INVOKE) { out.push({call: hex(x.push), ii: i}); i++; continue; }
+    if (x.op === OP_INVOKE) { out.push({raw: hex(x.bytes), computed: true, barred: true, ii: i}); continue; }
+    out.push({raw: hex(x.bytes), barred: x.op !== undefined && BARRED.has(x.op), ii: i});
   }
+  out.nInstr = ins.length;
   return out;
 }
 const idHexOf = (n) => hex(bigIntToVmNumber(BigInt(n)));
@@ -63,12 +64,25 @@ const defLen = (bodyLen, idLen) => bodyLen + (bodyLen <= 75 ? 1 : bodyLen <= 255
 const idPushLen = (n) => pushNum(n).length;
 
 // table: [{name, id, body}]; opts: {hot: names of functions whose bodies are left as they are, fixed: names whose
-// identifier is computed at run time (kept), extraCalls: bytecode outside the table whose static calls count for the
-// renumbering (none today), maxN, minSave, outline (default true), renumber (default true)}
+// identifier is computed at run time (kept), computed: names of the bodies that hold a computed OP_INVOKE,
+// reserved: identifier ranges not to hand out, maxN, minSave, outline (default true), renumber (default true),
+// execs + price: op-cost pricing of an outlined call. execs: name -> {role: executions per instruction index} (from
+// profile-exec.mjs), price: {role: bytes charged per execution of an outlined call}. A sequence is outlined only if
+// the bytes it saves exceed the charge. Pricing changes which sequences are chosen, never what a rewrite is.}
 export function compactTable(table, opts = {}) {
   const hot = new Set(opts.hot ?? []), fixed = new Set(opts.fixed ?? []);
   const maxN = opts.maxN ?? 16;
   const fns = table.map((f) => ({name: f.name, id: f.id, key: idHexOf(f.id), toks: tokens(f.body), frozen: hot.has(f.name), helper: false}));
+  const roles = Object.keys(opts.price ?? {}), priceV = roles.map((r) => opts.price[r]);
+  const charge = (t) => { let c = 0; for (let k = 0; k < priceV.length; k++) c += priceV[k] * t.e[k]; return c; };
+  for (const f of fns) {
+    const ex = opts.execs?.[f.name];
+    if (opts.execs && !ex) throw new Error(`compactTable: no execution profile for ${f.name} (run profile-exec.mjs for these options)`);
+    // a body whose instruction count differs from the profiled one (a statement constant of another length, e.g. a
+    // ROOT lane below 128) is priced at its highest profiled count throughout: fewer sequences are outlined there
+    const flat = roles.map((r) => (ex?.[r] && ex[r].length !== f.toks.nInstr ? Math.max(...ex[r]) : null));
+    for (const t of f.toks) t.e = roles.map((r, k) => flat[k] ?? ex?.[r]?.[t.ii] ?? 0);
+  }
   { const seen = new Set(); for (const f of fns) { if (seen.has(f.key)) throw new Error('duplicate function id ' + f.id); seen.add(f.key); } }
   // every computed OP_INVOKE must be declared: opts.computed = names of the bodies that contain one
   const computedIn = new Set(opts.computed ?? []);
@@ -92,16 +106,16 @@ export function compactTable(table, opts = {}) {
             const t = T[i + n - 1]; if (t.barred) break;
             k += keys[i + n - 1] + ' '; len += tokLen(t);
             if (len < CALL + 1) continue;
-            let c = cand.get(k); if (!c) { c = {n, len, count: 0, last: null, lastEnd: -1}; cand.set(k, c); }
+            let c = cand.get(k); if (!c) { c = {n, len, count: 0, last: null, lastEnd: -1, cost: 0}; cand.set(k, c); }
             if (c.last === f && i < c.lastEnd) continue;   // overlaps the previous occurrence
-            c.count++; c.last = f; c.lastEnd = i + n;
+            c.count++; c.last = f; c.lastEnd = i + n; if (priceV.length) c.cost += charge(T[i]);
           }
         }
       }
       let best = null, bestSave = opts.minSave ?? 1, bestKey = null;
       for (const [k, c] of cand) {
         if (c.count < 2) continue;
-        const save = c.count * (c.len - CALL) - defLen(c.len, 2);
+        const save = c.count * (c.len - CALL) - defLen(c.len, 2) - c.cost;
         if (save > bestSave || (save === bestSave && best && c.len > best.len)) { best = c; bestSave = save; bestKey = k; }
       }
       if (!best) break;
@@ -114,7 +128,10 @@ export function compactTable(table, opts = {}) {
         for (let i = 0; i < T.length;) {
           let hit = i + best.n <= T.length;
           if (hit) { let k = ''; for (let j = 0; j < best.n; j++) { if (T[i + j].barred) { hit = false; break; } k += keys[i + j] + ' '; } hit = hit && k === bestKey; }
-          if (hit) { body ??= T.slice(i, i + best.n); out.push({call: id}); i += best.n; } else out.push(T[i++]);
+          if (hit) {
+            if (!body) body = T.slice(i, i + best.n).map((t) => ({...t, e: [...t.e]})); else for (let j = 0; j < best.n; j++) for (let k = 0; k < priceV.length; k++) body[j].e[k] += T[i + j].e[k];
+            out.push({call: id, e: T[i].e}); i += best.n;
+          } else out.push(T[i++]);
         }
         f.toks = out;
       }

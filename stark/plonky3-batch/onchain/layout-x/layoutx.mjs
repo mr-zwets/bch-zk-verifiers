@@ -17,7 +17,10 @@ export function makePlanA(vk, counts, {nc = 2, ctx, opt} = {}) {
   const txs = counts.map((cs) => ({qry: cs.map((n) => { const r = [q, q + n]; q += n; return r; })}));
   if (q !== vk.Q) throw new Error(`plan covers ${q} of ${vk.Q} queries`);
   // opt.hpart = f (percent): HEAD evaluates the last constraint range, about f % of the DAG work
-  const ranges = opt?.hpart ? partsW(vk, [...Array(nc).fill((100 - opt.hpart) / nc), opt.hpart]) : partsOf(vk, nc);
+  // opt.hpart = 'a:b' (nc = 2): explicit cuts, CODE 1 [0, a), CODE 2 [a, b), HEAD [b, C)
+  const cuts = typeof opt?.hpart === 'string' ? opt.hpart.split(':').map(Number) : null;
+  if (cuts && cuts.length !== nc) throw new Error('opt.hpart: one cut per CODE input');
+  const ranges = cuts ? [...cuts, vk.C].map((hi, i, a) => [i ? a[i - 1] : 0, hi]) : opt?.hpart ? partsW(vk, [...Array(nc).fill((100 - opt.hpart) / nc), opt.hpart]) : partsOf(vk, nc);
   return {txs, nc, parts: ranges.slice(0, nc), ...(opt?.hpart ? {hpart: ranges[nc]} : {}), ...(txs.length > 1 ? {thread: {category: CATEGORY}} : {}), ...(ctx ? {ctx} : {}), ...(opt && Object.keys(opt).length ? {opt} : {})};
 }
 // constraint ranges in order with the given weights. The load of a range is the number of distinct DAG nodes its
