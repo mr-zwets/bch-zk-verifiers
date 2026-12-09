@@ -1,7 +1,7 @@
 {
-  "name": "groth16_contract",
+  "name": "bch-zk-verifiers",
   "version": "1.0.0",
-  "description": "Groth16 zk-SNARK verifier in CashScript over BN254 and BLS12-381, with singleton and BCH-limit-viable chunked forms.",
+  "description": "Zero-knowledge proof verifiers on Bitcoin Cash: STARK verifiers generated as raw Script, and Groth16 verifiers in CashScript over BN254 and BLS12-381 (singleton and chunked forms).",
   "private": true,
   "type": "module",
   "scripts": {
@@ -22,6 +22,7 @@
     "vectors:shamir": "node chunked/shamir/build_vectors.mjs"
   },
   "keywords": [
+    "stark",
     "groth16",
     "zk-snark",
     "cashscript",

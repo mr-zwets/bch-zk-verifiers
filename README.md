@@ -1,4 +1,19 @@
-# Groth16 in CashScript
+# Zero-knowledge proof verifiers on Bitcoin Cash: STARK and Groth16
+
+Verifiers for zero-knowledge proofs that run in Bitcoin Cash Script on the BCH 2026 VM. The
+benchmark harness that measures them is
+[`zk-verifier-bench`](https://github.com/mr-zwets/zk-verifier-bench).
+
+- **STARK** ([`stark/`](stark/README.md)): verifiers for hash-based proofs (SHA-256, Goldilocks,
+  FRI), written as raw Script by JavaScript generators. The current build verifies a Plonky3
+  `p3-batch-stark` proof of a private-spend statement under today's standard rules in 1
+  transaction, 12 inputs, 98,690 bytes. These are research builds and are not registered in the
+  harness.
+- **Groth16** ([`singleton/`](singleton/README.md), [`chunked/`](chunked/README.md)): verifiers in
+  CashScript over BN254 and BLS12-381. The rest of this page describes them, and
+  [verifiers.md](verifiers.md) is the map.
+
+## Groth16 in CashScript
 
 A working zk-SNARK **Groth16 verifier** in CashScript, implemented over two
 pairing-friendly curves and validated against `py_ecc` / `@noble/curves` on the loosened
