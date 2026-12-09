@@ -9,6 +9,7 @@
 //!   version                                  crate, Plonky3 pin, digest of the sources in this binary
 //!
 //! `stmt` writes nothing that depends on the run (no timings), so the same inputs give the same file.
+//! Exit codes: 0 done; 2 bad arguments or outputs; 1 or a panic (101) an internal failure.
 
 use p3_batch_stark::ProverData;
 use serde_json::{Map, Value, json};
@@ -333,7 +334,8 @@ pub fn cmd_stmt(args: &[String]) {
     let case_name = format!("m1@T{tree_id}@{note}@{}", hex(&ctx));
     let o = run_case(&case_name, &set, "0", zk_seed, false);
     if !o.ok {
-        fail("the proof failed its self-check");
+        eprintln!("error: the proof failed its self-check");
+        std::process::exit(1);
     }
     let v = &o.vector;
     // the statement the proof is for: ROOT of the tree, the note's nullifier, CTX of the outputs

@@ -1,0 +1,14 @@
+8 statement-level cases for m1@T0@17 (Z128)
+8 statement-level cases for m1@T0@17 (Z128+cap=3)
+8 statement-level cases for m1@T0@17 (Z128+cap=5)
+8 statement-level cases for m1@T0@17 (Z128+cap=7)
+ok   cases/stmt-Z128_cap3.json valid: ACCEPT
+ok   cases/stmt-Z128_cap5.json valid: ACCEPT
+ok   cases/stmt-Z128_cap7.json valid: ACCEPT
+ok   cases/stmt-Z128.json valid: ACCEPT
+rust check: 36 cases, 0 unexpected
+ok   cases/stmt-Z128_cap3.json valid: ACCEPT 57 ms
+ok   cases/stmt-Z128_cap5.json valid: ACCEPT 48 ms
+ok   cases/stmt-Z128_cap7.json valid: ACCEPT 43 ms
+ok   cases/stmt-Z128.json valid: ACCEPT 44 ms
+js verify-batch: 36 cases, 0 unexpected
