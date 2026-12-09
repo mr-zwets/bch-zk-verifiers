@@ -10,8 +10,9 @@ owner table and was reviewed inside the project only. This entry is the baseline
 the differences listed in `stark/plonky3-batch/CANDIDATE.md` of bch-zk-verifiers (branch
 `wip/stark-candidate`). For the parts that did not change, the baseline's argument (`SOUNDNESS-T8.md`,
 internal review only) applies. Every changed part is argued in `stark/plonky3-batch/SOUNDNESS-T8-ADDENDUM-1.md`,
-which one reader who did not write it checked against the generated code (its §13, 2026-12-09). Nobody
-independent of the building pipeline has read it. Do not read a passing score as soundness. This file is
+which one reader who did not write it checked against the generated code (its §13, 2026-12-09) and a second
+reader checked again on the deployed bytes with independent tools (its §14, 2026-12-09). Nobody
+independent of the project has read it. Do not read a passing score as soundness. This file is
 written by `layout-x/export-entry-x.mjs` from `onchain/layout-x/entry/ARGUMENT.md`.
 
 ## 1. Claim
@@ -42,10 +43,10 @@ back to the uncompacted table byte for byte on every build). The constraint prog
 | change | argument | state |
 |---|---|---|
 | parameters (rate, queries, PoW bits) | addendum §2 (T8 §5 lemmas at B28's shape, numbers recomputed) | internal review |
-| proof of work, non-amortization (RULES §7) | addendum §3 (Lemma P, random-oracle model; T8 §3's grinding rule) | internal review; no published theorem read in full |
+| proof of work, non-amortization (RULES §7) | addendum §3 (Lemma P, random-oracle model; T8 §3's grinding rule) | internal review; the per-round rule is ethSTARK documentation 1.2 (ePrint 2021/582), Theorems 6 and 8, read in full; counted in oracle queries |
 | `dagChunk`, `ptree` | SOUNDNESS-T8 §7 rows V and Q7 (same bytes, same order); addendum §7 | internal review |
 | `hpart` (three ranges) | addendum §7, Lemma 9′ (replaces T8 Lemma 9 for this entry) | internal review |
-| `compact=prof` | addendum §4, Lemma C (OP_INVOKE of straight-line helpers; byte-exact inverse on every build) | internal review; libauth semantics, no BCHN run |
+| `compact=prof` | addendum §4, Lemma C (OP_INVOKE of straight-line helpers; byte-exact inverse on every build; `inline-check.mjs`: every computed-call target inlines to the same bytes with and without it) | internal review; libauth semantics, no BCHN run |
 | `per` | addendum §5, Lemma L (Lagrange identity, exact for every ζ; slot bound) | internal review |
 | `pub` (new cross-input value PER, owner CODE 1) | addendum §6, Lemma PER | internal review |
 | owner table | SOUNDNESS-T8 §7 column a′ with addendum §9 | internal review |

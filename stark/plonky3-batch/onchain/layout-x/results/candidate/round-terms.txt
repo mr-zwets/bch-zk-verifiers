@@ -1,0 +1,22 @@
+B28 (lb 12, 18 queries, PoW batch/commit/query 28/13/23)
+  m=3: L 12324.11 | raw ali 172.68 deep 150.65 batch 110.39 fold1 120.13 query 104.00 | with PoW batch 138.39 fold1 133.13 query 127.00 | lambda_IOP 127.00 (query)
+  m=4: L 16448.25 | raw ali 172.27 deep 149.82 batch 107.86 fold1 117.59 query 104.94 | with PoW batch 135.86 fold1 130.59 query 127.94 | lambda_IOP 127.94 (query)
+  m=5: L 20580.49 | raw ali 171.94 deep 149.17 batch 105.83 fold1 115.56 query 105.52 | with PoW batch 133.83 fold1 128.56 query 128.52 | lambda_IOP 128.52 (query)
+  m=6: L 24720.85 | raw ali 171.68 deep 148.64 batch 104.14 fold1 113.87 query 105.92 | with PoW batch 132.14 fold1 126.87 query 128.92 | lambda_IOP 126.87 (fold1)
+  m=7: L 28869.35 | raw ali 171.45 deep 148.20 batch 102.70 fold1 112.43 query 106.21 | with PoW batch 130.70 fold1 125.43 query 129.21 | lambda_IOP 125.43 (fold1)
+  m=8: L 33026.02 | raw ali 171.26 deep 147.81 batch 101.43 fold1 111.17 query 106.43 | with PoW batch 129.43 fold1 124.17 query 129.43 | lambda_IOP 124.17 (fold1)
+  m=5: fold1 by ADK item 4 128.56, by ethSTARK Thm 5 item 4 128.37; batch with independent challenges 140.37
+  m=5: PoW needed to reach 128: batch 22.17, fold1 12.44, query 22.48
+  no PoW credit at all: 105.52 (m=5); PoW credited at the query site only: 110.39 (m=3)
+  hiding: mask height 1024; needed 2 (Q + 3 points) = 48 (trace, 2 points), 42 (quotient, random, 1 point); random codewords 3 >= D = 3; salt 2 elements
+Z128 (lb 9, 24 queries, PoW 20/2/24)
+  m=3: L 1540.51 | raw ali 175.68 deep 156.65 batch 120.89 fold1 130.63 query 102.66 | with PoW batch 140.89 fold1 132.63 query 126.66 | lambda_IOP 126.66 (query)
+  m=4: L 2056.03 | raw ali 175.27 deep 155.82 batch 118.36 fold1 128.09 query 103.92 | with PoW batch 138.36 fold1 130.09 query 127.92 | lambda_IOP 127.92 (query)
+  m=5: L 2572.56 | raw ali 174.94 deep 155.17 batch 116.33 fold1 126.06 query 104.70 | with PoW batch 136.33 fold1 128.06 query 128.70 | lambda_IOP 128.06 (fold1)
+  m=6: L 3090.11 | raw ali 174.68 deep 154.64 batch 114.64 fold1 124.37 query 105.23 | with PoW batch 134.64 fold1 126.37 query 129.23 | lambda_IOP 126.37 (fold1)
+  m=7: L 3608.67 | raw ali 174.45 deep 154.20 batch 113.20 fold1 122.93 query 105.61 | with PoW batch 133.20 fold1 124.93 query 129.61 | lambda_IOP 124.93 (fold1)
+  m=8: L 4128.25 | raw ali 174.26 deep 153.81 batch 111.93 fold1 121.67 query 105.90 | with PoW batch 131.93 fold1 123.67 query 129.90 | lambda_IOP 123.67 (fold1)
+  m=5: fold1 by ADK item 4 128.06, by ethSTARK Thm 5 item 4 127.87; batch with independent challenges 142.87
+  m=5: PoW needed to reach 128: batch 11.67, fold1 1.94, query 23.30
+  no PoW credit at all: 106.69 (m=13); PoW credited at the query site only: 120.89 (m=3)
+  hiding: mask height 1024; needed 2 (Q + 3 points) = 60 (trace, 2 points), 54 (quotient, random, 1 point); random codewords 3 >= D = 3; salt 2 elements

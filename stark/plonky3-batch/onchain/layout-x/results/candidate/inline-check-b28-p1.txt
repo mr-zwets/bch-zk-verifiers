@@ -1,0 +1,18 @@
+deployed: R 118 B, blobs 5996 + 6001 B, 139 definitions; without compact: blobs 8640 + 8632 B, 65 definitions
+ok   1 deployed: every coin is locked by one R; R = for inputs 1, 2: first push header and length checked, SHA-256 = the blob's, define 991 / 992; then invoke both (118 B)
+ok   1 uncompacted: every coin is locked by one R; R = for inputs 1, 2: first push header and length checked, SHA-256 = the blob's, define 991 / 992; then invoke both (118 B)
+ok   2 the blobs are definition lists (each identifier once, no other OP_DEFINE); the dispatch follows the definitions of the last blob
+ok   2 the dispatch is the expected 30 bytes in both builds: input count 10, every locking = this input's, role 1000 + 100 * 0 + input index
+ok   3 deployed: all 139 bodies and the dispatch have balanced IF/ENDIF and BEGIN/UNTIL
+ok   3 uncompacted: all 65 bodies and the dispatch have balanced IF/ENDIF and BEGIN/UNTIL
+ok   4 deployed code: 51 distinct opcodes besides pushes, none position-dependent, none unknown
+     IF:1 BEGIN:32 UNTIL:32 ENDIF:1 VERIFY:3 TOALTSTACK:52 FROMALTSTACK:72 2DROP:1 2DUP:5 DEPTH:14 DROP:137 DUP:67 NIP:38 OVER:27 PICK:525 ROLL:551 ROT:46 SWAP:145 TUCK:1 CAT:68 SPLIT:111 NUM2BIN:19 BIN2NUM:33 SIZE:31 EQUALVERIFY:28 INVOKE:664 1ADD:2 1SUB:18 LSHIFTNUM:15 RSHIFTNUM:13 NOT:30 ADD:200 SUB:27 MUL:157 MOD:18 BOOLOR:4 NUMEQUAL:2 NUMEQUALVERIFY:31 LESSTHAN:2 SHA256:21 REVERSEBYTES:1 INPUTINDEX:2 TXINPUTCOUNT:2 TXOUTPUTCOUNT:1 UTXOBYTECODE:2 INPUTBYTECODE:4 OUTPUTVALUE:1 OUTPUTBYTECODE:1 OUTPUTTOKENCATEGORY:1 OUTPUTTOKENCOMMITMENT:1 OUTPUTTOKENAMOUNT:1
+ok   5 one table body (D_RUN, deployed identifier 0x03) and the dispatch hold a computed OP_INVOKE, one each
+ok   5 D_RUN is BEGIN 1 SPLIT SWAP INVOKE SIZE NOT UNTIL DROP: it invokes one-byte identifiers taken from the program chunk
+ok   6 both tables define the computed-call targets: DAG ops 100..113 and roles 1000..1009
+ok   5 deployed: D_RUN is called 32 times, each time directly after the push of a constraint-program chunk (2287 B, 856 DAG instructions in all); each chunk parses as whole instructions with op bytes in 100..113
+ok   5 uncompacted: D_RUN is called 32 times, each time directly after the push of a constraint-program chunk (2287 B, 856 DAG instructions in all); each chunk parses as whole instructions with op bytes in 100..113
+ok   5 deployed: none of the other 115 identifiers is a one-byte value in 100..113
+ok   6 24/24 computed-call targets have byte-identical fully inlined bodies with and without compact
+     inlined sizes (B): 100:24 101:18 102:12 103:12 104:50 105:83 106:74 107:105 108:57 109:57 110:72 111:105 112:102 113:127 1000:13158 1001:6252 1002:4925 1003:4543 1004:10225 1005:10225 1006:10225 1007:10225 1008:10225 1009:10226
+inline-check [ptree,hpart=16:23,dagChunk=75,per,pub,compact=prof,lq=50]: 14/14 checks passed

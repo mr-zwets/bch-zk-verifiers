@@ -7,9 +7,10 @@ branch `wip/stark-candidate` (from `wip/stark-harness`), entry
 
 **Label: measured, calculated ≥ 128, reviewed (internally)** (2026-12-09), the baseline's label. The
 arguments for every difference are in `SOUNDNESS-T8-ADDENDUM-1.md`; one reader who did not write them
-checked them against the generated code and re-ran the measurements (addendum §13). Not reviewed
-externally; the bench status stays `unreviewed` (RULES §8 items 5–7 are open, as for the baseline).
-The text below was written before the addendum; §4 lists what is still open.
+checked them against the generated code and re-ran the measurements (addendum §13), and a second
+reader checked them again with independent tools on the deployed bytes (addendum §14: pass with minor
+fixes). Not reviewed externally; the bench status stays `unreviewed` (RULES §8 items 5–7 are open, as
+for the baseline). The text below was written before the addendum; §4 lists what is still open.
 
 - Set: `Z128+cap=5+lb=12+q=18+qpow=23+cpow=13+bpow=28` ("B28").
 - Layout options: `ptree,hpart=16:23,dagChunk=75,per,pub,compact=prof,lq=50` ("P1"). P1 fits, so the
@@ -43,8 +44,9 @@ BCHN-adjusted (libauth + OP_DEFINE body bytes) within (41 + unlocking) × 800, w
 verification true, 24 of 24 statements (all four output profiles; profile 3 with the statement token
 on input 0's coin, as the bench's `statementTokens`).
 
-Rejection sweep (`layout-x/test-x.mjs --opt P1 --plan 1tx --layout --cap 5`) on the five B28 case
-files of exp-params (statement 0 full; statements 1, 2, a second-seed proof and a Z128 proof light):
+Rejection sweep (`layout-x/test-x.mjs --opt P1 --plan 1tx --layout --cap 5`) on five case files of
+exp-params (B28: statement 0 full, statements 1, 2 and a second-seed proof light, 875 cases; and one
+Z128 proof light, built with the same options, 132 cases):
 1,007 cases, **0 unexpected**, 150 `xopt` cases, 70 owner checks, 45 malformed-by-length (11
 encoder-only, counted as the baseline counts them). `layout-x/results/candidate/test-x-1tx-b28-p1.json`.
 The S3 harness sweep and the 2-transaction plan were not run (P1 refuses 2 transactions).
@@ -78,7 +80,7 @@ SHA-256.
 |---|---|---|---|
 | P-1 | rate 2^-9 → 2^-12 (LDE height 23, FRI tree height 20, 23 index bits, 3 more path levels per tree) | VK constant: `modeln.mjs` `vkxN` (`logH`, `L`), `genn.mjs` query and path code; the FRI separator carries the rate | form yes (§5, §7 group V); numbers no |
 | P-2 | queries 24 → 18 (6 QRY inputs, 10 inputs, TBL 294 B) | VK constant (`vk.Q`); input count pinned by the last blob (`layout-x/genx.mjs` around line 628–631, `TXINPUTCOUNT NUMEQUALVERIFY`); each QRY role holds its query range; FIN checks TBL | form yes (Lemma 9) |
-| P-3 | PoW query/commit/batch 24/2/20 → 23/13/28 | `genn.mjs` line 175 `powCheck`, called at lines 200 (batch), 208 (commit), 214 (query); bit counts are VK constants; `exp-params/pow-reject.mjs` counts [13, 23, 28] in the blobs | partly: §3 "≤ 28 bits per site" met; **no written non-amortization argument** (RULES §7) |
+| P-3 | PoW query/commit/batch 24/2/20 → 23/13/28 | `genn.mjs` line 175 `powCheck`, called at lines 200 (batch), 208 (commit), 214 (query); bit counts are VK constants; `exp-params/pow-reject.mjs` counts [13, 23, 28] in the blobs | partly: §3 "≤ 28 bits per site" met; the non-amortization argument (RULES §7) is addendum §3: Lemma P, which is ethSTARK documentation 1.2 Theorems 6 and 8 (random-oracle model, oracle queries) |
 | P-4 | batching-round slack 8.33 → 5.83 bits | none in Script | no (§6 is a Z128 figure) |
 | P-5 | binding round fold1 → query | none | number only |
 
@@ -126,13 +128,14 @@ make the code larger or costlier, never change a check (NOTES §4.1). It was not
 
 ## 4. Open before this could be reviewed
 
-Items 1 and 2 of the first version of this list are now written in `SOUNDNESS-T8-ADDENDUM-1.md` (one author, not
-reviewed): the B28 numbers of §1, §5, §6; the PoW argument (Lemma P, with assumption A-PoW: no published theorem
-was found and read); Lemma C (compaction), Lemma L (`per`), Lemma PER (`pub`), Lemma 9′ (three ranges); the size
+Items 1 and 2 of the first version of this list are now written in `SOUNDNESS-T8-ADDENDUM-1.md` (one author,
+two internal reviews): the B28 numbers of §1, §5, §6; the PoW argument (Lemma P; its per-round rule A-PoW is
+ethSTARK documentation 1.2, Theorems 6 and 8, read in the second review); Lemma C (compaction), Lemma L (`per`), Lemma PER (`pub`), Lemma 9′ (three ranges); the size
 bound; the owner table for this layout. What stays open:
 
-1. ~~An independent review of the addendum, including A-PoW.~~ Done internally (addendum §13): pass with
-   minor text fixes; A-PoW accepted as T8 §3's grinding rule. An external review is open.
+1. ~~An independent review of the addendum, including A-PoW.~~ Done internally, twice (addendum §13 and §14):
+   pass with minor text fixes; A-PoW is T8 §3's grinding rule and has a published theorem behind it (addendum
+   §3.2). An external review is open.
 2. Op-cost bound: measured only (worst 90.58 % over 40 runs, CODE 2). The executed instruction sequence does not
    depend on the proof (`layout-x/trace-invariance.mjs`), but no worst-case pass was made. HEAD fits about 105
    P2PKH outputs (estimate, `layout-x/ctx-cost.mjs`); the baseline about 207.

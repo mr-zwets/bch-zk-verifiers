@@ -1,7 +1,8 @@
 # SOUNDNESS-T8, addendum 1: the candidate B28 + P1
 
 Date: 2026-12-09. Research only. Written by one author; **reviewed internally** by one reader who did not write
-it (2026-12-09, §13), at the same level as `SOUNDNESS-T8.md`. Not reviewed externally.
+it (2026-12-09, §13) and by a second reader with independent tools (2026-12-09, §14), at the same level as
+`SOUNDNESS-T8.md`. Not reviewed externally.
 
 This addendum extends `SOUNDNESS-T8.md` (the reviewed argument for layout a′, set Z128, cap 5) to the candidate
 of `CANDIDATE.md`: parameter set B28 with layout options P1 in one transaction. It does not repeat what is
@@ -24,7 +25,7 @@ unchanged. Section numbers in the form "T8 §n" refer to `SOUNDNESS-T8.md`.
 | # | difference from the reviewed baseline | where | status after this addendum |
 |--:|---|---|---|
 | 1 | parameter set B28 | §2 | **argued** (T8 §5 lemmas at B28's shape; numbers recomputed); rests on powers batching as T8 does |
-| 2 | proof-of-work bits 28 / 13 / 23 | §3 | **argued in the random-oracle model; the per-round +g composition is stated as assumption A-PoW** (no published theorem for it was found and read) |
+| 2 | proof-of-work bits 28 / 13 / 23 | §3 | **argued in the random-oracle model; the per-round +g rule (A-PoW) is ethSTARK documentation 1.2, Theorems 6 and 8** (read in full in the second review, §14); counted in oracle queries |
 | 3 | function-table compaction (`compact=prof`) | §4 | **argued** (Lemma C), relative to the libauth semantics of OP_DEFINE / OP_INVOKE; **BCHN conformance OPEN** |
 | 4 | periodic columns in the Lagrange basis (`per`) | §5 | **argued** (Lemma L); exact for every ζ |
 | 5 | new cross-input value PER (`pub`), owner CODE 1 | §6 | **argued** (Lemma PER) |
@@ -87,6 +88,13 @@ Same lemmas as T8 §5, same formulas; only ρ, N_max, Q and the PoW bits change.
 - PoW needed per round to reach 128: batch 22.17, fold1 12.44, query 22.48 bits. Each site is ≤ 28 (RULES §7).
 - Fold1 read exactly as [BCIKS20] Thm 7.2 (a − 1)·max(A0(N_out), B1(N)) gives the same 128.56 (B1(N) is 41.17
   bits smaller than A0(N_out), and 47.17 bits smaller than A0(N)).
+- Fold1 in the two published forms (§14): [ADK] Thm 2 item 4, (a − 1)(ε3/a² + B1), gives 128.56; the ethSTARK
+  documentation 1.2, Thm 5 item 4, prints a in place of a − 1, ε3/a + a·B1, and gives 128.37. The as-built fold is
+  a curve of degree a − 1 = 7 in β (three halvings with β, β², β⁴), which is the [BCIKS20] Thm 7.2 case. Both forms
+  stay above 128 for B28. (For Z128 the same two forms give 128.06 and 127.87.)
+- Without the PoW credit on the batching and commit rounds (PoW counted at the query site only, as the ethSTARK
+  code does): 110.39 (m = 3, batch round). Without any PoW credit: 105.52 (m = 5, query round). Z128: 120.89 and
+  106.69. `exp-params/round-terms.py` prints all of these from the printed formulas, without the calculator.
 
 Reproduce: `python3 stark_bits.py --vk <vk of B28>`; the raw terms by calling `term_ali`, `term_deep`,
 `term_batch`, `term_folds`, `term_query` of the same file at m = 5.
@@ -170,16 +178,34 @@ abstract only). The prefix PoW here has this property in the random-oracle model
   only if they share the whole transcript prefix, and then they share the same single query.
 - *Precomputation:* none is possible before the state d is known, and d is an oracle output.
 
-**What we could not support from published sources.** We did not find, and read, a published theorem that states
-the per-round "+g" composition for Fiat–Shamir with grinding for this transcript. The ethSTARK documentation
-(ePrint 2021/582, §6) is usually cited for it; its full text could not be retrieved here (HTTP 403), so it is not
-cited as support. [BGKTTZ] was not checked for a grinding statement. "It Takes Two" was read from its abstract
-only. Its negative result is about PoWs that must also be "strong" against diagonalization in a relativized
-model. That setting is not ours (the statement does not evaluate SHA-256), but we have not checked the paper's
-definitions against this argument. So:
+**Published support (second review, §14).** The first version of this section could not retrieve the sources
+(HTTP 403). They were read on 2026-12-09 from archived copies:
+- **ethSTARK documentation, version 1.2 (July 2023), ePrint 2021/582, §6.3 and §7** (read in full). §6.3 defines
+  the *grinded IOP* for a vector of grinding parameters (z_1, ..., z_k), one per round: in round i the prover sends
+  an extra message pow_i, the verifier sends z_i extra random bits and accepts only if they are all zero.
+  **Theorem 6:** if the IOP has round-by-round soundness (ε_1, ..., ε_k), the grinded IOP has round-by-round
+  soundness (ε_1·2^−z_1, ..., ε_k·2^−z_k). **Theorem 8:** the BCS-compiled non-interactive argument of the grinded
+  IOP has soundness error at most T·max_i{ε_i·2^−z_i} + 3(T² + 1)/2^κ against T-query provers. Its own 128-bit
+  example uses z_i = 4 on the batching and commit rounds and z_k = 20 on the query round. This is Lemma P and its
+  composition: the extra bits are the low g bits of the word read from bytes 24..31 of e, the challenge is read
+  from other bits of e (or from digests computed from e), and pow_i is the 8-byte witness.
+- **Plonky3 at the pin** (`p3-security` `grinding.rs`, 0d80373) states the same rule per site (out-of-domain,
+  batch combination, lookup, commit phase, query phase), citing ethSTARK §5 and [ADK] §2.
+- **[ADK] §7.1.6** applies it to the query round (z_5 = 12), citing ethSTARK §6.3.
+- **[BGKTTZ]** (ePrint 2023/1071) does not analyse grinding; its §1.3 says the ethSTARK documentation does.
+- **"It Takes Two"** (ePrint 2026/2326): the abstract only (the paper could not be retrieved; no archived copy).
+  The abstract says challenge grinding amplifies soundness and needs a non-amortizing PoW; its negative result
+  is about one PoW that must also be "strong" against diagonalization. Its definitions were not checked.
 
-**Assumption A-PoW.** In the random-oracle model for SHA-256, a PoW of g bits checked as above adds g bits to the
-round it precedes (Lemma P and its composition). The argument is given above. No external theorem is cited for it.
+What the support is and is not: a theorem in the random-oracle model that counts oracle queries, in a technical
+document on ePrint by the authors of the system, not a paper reviewed at a venue. Its corollary for "λ bits"
+(Corollary 3) asks for max_i ε_i·2^−z_i ≤ 2^−(λ+1) and κ ≥ 2λ + 3; with a 256-bit digest that convention gives
+about 126.5 bits for this set and for Z128 alike. T8 §12 states the convention used here (λ = min(λ_IOP, 4h),
+strict 127.21).
+
+**Rule A-PoW.** In the random-oracle model for SHA-256, a PoW of g bits checked as above adds g bits to the
+round it precedes: ethSTARK documentation 1.2, Theorems 6 and 8, for the transcript of §3.1. (Called
+"assumption A-PoW" in the first version, when no published theorem had been read.)
 
 *Review (§13).* A-PoW is not new to the candidate. It is T8 §3's base rule "grinding adds g bits to the round whose
 challenge it precedes", which the reviewed baseline already uses: Z128's binding rounds are query 104.70 + 24 and
@@ -196,7 +222,11 @@ it. What is new is how much the candidate leans on it (13 commit bits against 2)
 | query | 105.52 | 128.52 | ≥ 128 for δ ≤ 0.52 bits |
 | λ_IOP | **105.52** | 128.52 | ≥ 128 for δ ≤ 0.52 bits |
 
-Z128 for comparison: without PoW 104.70 (query), with PoW 128.06.
+Z128 for comparison: without PoW 104.70 (query, m = 5), with PoW 128.06.
+
+If PoW were credited at the query site only (the one site the ethSTARK code uses), the batching round would bind:
+110.39 for B28 (m = 3), 120.89 for Z128 (m = 3). Theorem 6 covers every round, so this reading is not needed; it
+shows how much of the candidate's figure comes from the batch and commit sites (18.1 bits, against 7.2 for Z128).
 
 **Work against queries (estimate, not part of the bound).** The bound counts oracle queries. In work, one PoW
 try is one SHA-256 compression of a single 64-byte block: d fills words 0–7, w words 8–9, padding the rest. The
@@ -281,6 +311,13 @@ call (19,332 calls per transaction instead of 5,912). ∎
   240 of 240 inputs execute the same instruction sequence with and without `compact`, with the identifier pushes and
   OP_INVOKEs left out (`results/candidate/check-trace-b28-p1.txt`). It only covers accepting runs; rejecting runs
   rest on facts 1–5.
+- `inline-check.mjs` (second review, §14; own decoder, no use of `compact.mjs`) works on the deployed bytes: R
+  rebuilt from the blob hashes, definitions parsed from the blobs, every body balanced in IF/ENDIF and BEGIN/UNTIL,
+  no position-dependent opcode anywhere, D_RUN called 32 times, each time directly after the push of a chunk that
+  parses as whole DAG instructions with op bytes 100..113; and every static call inlined recursively: the 24
+  computed-call targets (DAG ops 100..113, roles 1000..1009) have **byte-identical fully inlined bodies** with and
+  without `compact` (`results/candidate/inline-check-b28-p1.txt`, 14/14; statements 0, 7, 13, 23). This is a
+  static statement, so it covers rejecting runs too.
 - `exec-profile.json` was measured on Z128 proofs. It only decides which sequences are outlined (pricing); facts
   1–5 hold for whatever it decides.
 - **OPEN: BCHN conformance.** Facts 4 and 5 are libauth's semantics. They match the functions upgrade as we read
@@ -529,7 +566,10 @@ P1, unless stated.
 | `trace-invariance.mjs` (new) | one instruction sequence per input and output count; op-cost ranges per input | `trace-invariance-b28-p1.txt` |
 | `guards-x.mjs` (new): compaction facts A1–A8, hpart refusals B, PoW constants C | 18/18 (also 18/18 on the Z128 S7 vector, PoW [20, 2, 24]) | `guards-x-b28-p1.txt` |
 | `ctx-cost.mjs` (new): ctxCode op-cost against the output count | 1 to 300 P2PKH outputs | `ctx-cost.txt` |
-| earlier: `test-x.mjs` 1-transaction sweep, B28 + P1 | 1,007 cases, 0 unexpected | `test-x-1tx-b28-p1.json` |
+| `inline-check.mjs` (§14): compaction, static, on the deployed bytes | 14/14; 24/24 computed-call targets inline to the same bytes with and without `compact` | `inline-check-b28-p1.txt` |
+| `owner-trace.mjs` (§14): the values the owners compare, on 24 statements | 768/768: HEAD multiplies ACC_1 by α^37 and ACC_2 by α^30 and compares the full fold; PoW words mod 2^28, 2^13, 2^23 in inputs 0..3; CODE 1 compares PER; CODE 1, 2 compare ACC | `owner-trace-b28-p1.txt` |
+| `exp-params/round-terms.py` (§14): round terms from the printed formulas | as §2.2 | `round-terms.txt` |
+| earlier: `test-x.mjs` 1-transaction sweep, B28 + P1 | 1,007 cases, 0 unexpected (875 on the four B28 files, 132 on a Z128 file built with the same options) | `test-x-1tx-b28-p1.json` |
 | earlier: bench scorer | 40/40 honest accepted, 43,312/43,312 tampers rejected | bench `score.json` |
 
 `check-trace.mjs` and the new scripts now keep a statement output's token (as `grade-x.mjs` does). Before this
@@ -542,9 +582,9 @@ accepting attack was searched for.
 ## 11. Open items
 
 1. **Independent review** of §2–§7: done internally (§13). An external review is open, as for T8.
-2. **A-PoW** (§3.2): accepted internally as T8 §3's rule (§13). A published theorem (ethSTARK §6, or a
-   Fiat–Shamir-with-grinding result) read in full is still wanted. B28's binding rounds have 0.52 / 0.56 bits of
-   margin and use 23 / 13 bits of grinding.
+2. **A-PoW** (§3.2): ~~a published theorem read in full is still wanted~~ read in the second review: ethSTARK
+   documentation 1.2, Theorems 6 and 8 (§3.2, §14). Still open: the full text of ePrint 2026/2326 (abstract only).
+   B28's binding rounds have 0.52 / 0.56 bits of margin and use 23 / 13 bits of grinding.
 3. **BCHN run** for OP_DEFINE / OP_INVOKE with 139 functions (§4.4).
 4. **Op-cost bound** (§8.3): a static worst-case pass, or accept the measured margin as an observation. HEAD's
    output-count limit (about 105 P2PKH outputs, estimate) should be stated wherever the candidate is described.
@@ -567,6 +607,9 @@ node check-trace.mjs     --opt $P1 $T0/*.json     # 240/240, a few seconds per s
 node trace-invariance.mjs --opt $P1 $T0/*.json
 node guards-x.mjs        --opt $P1 $T0/t0-00-*.json
 node ctx-cost.mjs
+node inline-check.mjs    --opt $P1 $T0/t0-00-*.json     # §14, a few seconds
+node owner-trace.mjs     $T0/*.json                      # §14, about 3 minutes
+python3 ../../exp-params/round-terms.py                  # §14
 ```
 
 ## 13. Internal review (2026-12-09)
@@ -633,3 +676,83 @@ and a published grinding theorem; 2. BCHN node run (now 139 functions, about 19,
 62 functions in the baseline); 3. an op-cost bound (worst 90.58 %, CODE 2) and HEAD's output-count limit (about 105
 P2PKH outputs, estimate); 4. the S3 harness sweep and the promotion set for the candidate; 5. powers batching,
 internally reviewed only, with no PoW left at the batch site.
+
+## 14. Second internal review (2026-12-09)
+
+A second reader, who wrote neither the code, the addendum nor §13, checked the candidate at 5f5e9ff with
+independent tools (an own decoder and inliner, an instrumented VM run, an own recomputation of the round terms).
+Constructive only: no proof was changed, no accepting input was built or searched for. The code under
+review is byte-identical to the bench entry `b28-p1-1tx-cap5` (R, blob 1, blob 2 compared for statements 0, 7, 23).
+Verdict: **pass with minor fixes**. The candidate may carry the baseline's label "reviewed (internally)".
+
+**1. Parameter set (§2).** Every round term was recomputed from the printed theorems ([ADK] Thm 2 read from the
+paper; [BCIKS20] revision 3 Thm 7.2, 7.4, Lemma 8.2), not through the calculator: `exp-params/round-terms.py`.
+All figures of §2.2 and §2.3 are reproduced: m = 5 gives ALI 171.94, DEEP 149.17, batch 105.83 + 28, fold1
+115.56 + 13, query 105.52 + 23, λ_IOP 128.52; m = 3, 4, 6, 8 give 127.00, 127.94, 126.87, 124.17.
+- Only the batching round rests on the powers-batching proof (margin 5.83 bits). Fold1 is [ADK] item 4 and the
+  query round is [ADK] item 5; both rest on grinding.
+- The fold term has two printed forms (§2.2): 128.56 and 128.37. Both pass.
+- Hiding conditions of the hiding PCS, read in `p3-fri` `hiding_pcs.rs` at the pin: mask height (LDE height
+  shifted by the blowup, halved) = 1,024 ≥ 2·(Q + D·points) = 48 for the trace and 42 for the quotient and random
+  matrices; random codewords 3 ≥ D = 3; salt 2 elements. None of them depends on the rate, and 18 queries need
+  less than 24 did (60 and 54). The label stays "by construction; FRI-layer hiding open" (T8 §12).
+
+**2. Proof of work (§3).** Lemma P follows. It is the published construction: ethSTARK documentation 1.2,
+Theorem 6 (per-round grinding of an IOP) and Theorem 8 (after the BCS compilation), now read in full and cited in
+§3.2. The as-built transcript matches it at the three sites (read in the TRN bytes and on 24 runs with
+`owner-trace.mjs`): the witness is hashed with the chained state, the PoW word and the challenge are disjoint
+bits of the same digest, nothing is drawn from the digest before the witness. So the "+g bits" on the batching
+round (28), the commit round (13) and the query round (23) have a published statement behind them. The honest
+label is "random-oracle model, counted in oracle queries, ethSTARK documentation (not venue-reviewed)". Without
+the credit on the batching and commit rounds the figure would be 110.39; without any credit 105.52 (§2.2).
+
+**3. Compaction (§4).** Lemma C follows. `inline-check.mjs` checks it on the deployed bytes without
+`compact.mjs` (§4.4): 24/24 computed-call targets inline to the same bytes. The barred list of `compact.mjs` was
+compared with the BCH 2026 opcode set (libauth 3.1.0-next.8, 2023 opcodes plus the 2026 additions): every opcode
+whose effect depends on control flow, on the position in the code or on a signature is in it (IF, NOTIF, BEGIN,
+UNTIL, ELSE, ENDIF, RETURN, DEFINE, CODESEPARATOR, the six signature checks, ACTIVEBYTECODE; a computed INVOKE is
+barred by its token). The deployed code uses 51 opcodes besides pushes; one IF (in POP8), no other conditional.
+libauth keys the function table by the identifier's bytes: the one-byte program values 0x64..0x71 and the minimal
+numbers 1000..1009 are exactly the bytes the definitions push.
+
+**4. `per` and `pub` (§5, §6).** Lemma L and Lemma PER follow. Read in the bytes: CODE 1 `DEPTH 3`, ACC size 24,
+PER size 264, 33 values encoded `9 NUM2BIN 8 SPLIT DROP` and compared with PER; PARSE_P reads the last 292 bytes
+of input 1 with both headers; CODE 2 and HEAD read PER only through PARSE_P. On 24 statements CODE 1's compared
+string equals the periodic values of the reference model (coefficient form). Every value that crosses inputs
+(HEAD's pushes, FIN, TBL, ACC_1, ACC_2, PER, the blobs) has an owner whose check was found in the bytes, and all
+ten inputs run a role of the same table, so no reader can use a value its owner did not check.
+
+**5. Lemma 9′ (§7).** Read in HEAD's bytes: α⁴, α⁵, α³², then ACC_1·α³⁷; α², α⁴, α⁶, α⁸, α¹⁴, α¹⁶, then
+ACC_2·α³⁰; the sum with HEAD's own range is compared lane by lane with q·Z_H·Dd. On 24 statements HEAD multiplies
+the ACC it reads from input 1 once, by α³⁷, and the one from input 2 once, by α³⁰, and the compared value equals
+the full fold over [0, 53) computed by the model in one range (`owner-trace.mjs`, 768/768).
+
+**6. Owner table (§9).** Checked row by row against a disassembly of the uncompacted bodies (equal to the
+deployed ones by item 3) and against R and the dispatch read from the transaction. Every row matches. No
+acceptance-affecting value without an owner was found.
+
+**7. Bounds (§8).** Size: the DEPTH and SIZE checks found in the bytes fix every unlocking length (6,454 / 6,291 /
+6,029 / 6,444 / 6 × 9,474), so the transaction is 82,502 B plus the outputs. Fixed by the verifying key and ROOT:
+the code, every item length, the instruction sequence apart from HEAD's loop over the outputs. Dependent on the
+proof: only the byte lengths of numbers, hence op-cost within a narrow band (measured, not bounded). Dependent on
+the statement: the outputs (HEAD's CTX loop; about 105 P2PKH outputs, estimate).
+
+**Measured again (own runs, 24 T0 vectors regenerated from the bench files, identical to the cache).**
+`check-trace.mjs` 240/240, `trace-invariance.mjs`, `guards-x.mjs` 18/18 (statements 0 and 13), `grade-x.mjs`
+24/24 (82,536 to 82,616 B, worst input 90.56 %), `test-x.mjs` 1-transaction sweep 1,007 cases, 0 unexpected. All
+outputs equal the committed result files.
+
+**Fixes made in this review.** §3.2 (published support for A-PoW; "assumption" becomes "rule"), §1 row 2, §2.2
+(two forms of the fold term; figures without PoW credit), §4.4, §10, §11 item 2, §12; `CANDIDATE.md` and
+`layout-x/entry/ARGUMENT.md` (PoW source, review record, the case-file count of the sweep). New files:
+`layout-x/inline-check.mjs`, `layout-x/owner-trace.mjs`, `exp-params/round-terms.py` and their result files. No
+verifier byte changed. The bench entry's `ARGUMENT.md` is a copy of `layout-x/entry/ARGUMENT.md` and has to be
+exported again.
+
+**Not done.** A BCHN node run; a worst-case op-cost bound; the S3 harness sweep with 24 statements and the
+promotion set; the full text of ePrint 2026/2326; the preprint sensitivity figure (130.46) was not recomputed.
+
+**Still open** (none blocks the internal label; 1, 2, 3 and 5 are open for the baseline too): 1. an external
+review; 2. a BCHN node run (139 functions, about 19,300 calls per transaction); 3. an op-cost bound (worst 90.58 %,
+CODE 2) and HEAD's output-count limit; 4. the S3 harness sweep and the promotion set for the candidate; 5. powers
+batching, internally reviewed only, with the batch site at the 28-bit cap of RULES §7.
