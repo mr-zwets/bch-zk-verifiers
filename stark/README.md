@@ -79,7 +79,8 @@ node grade-a.mjs ../prover/vectors/P100-0.json              # tx 1 inputs 10 byt
 an unpatched libauth 3.1.0-next.8. The scripts add the `OP_DEFINE` body bytes themselves to get
 the "BCHN-adjusted" op-cost. `pnpm install` at the repo root applies
 `patches/@bitauth__libauth@3.1.0-next.8.patch`, which makes libauth charge those bytes as well,
-so the reported op-cost comes out higher. Measured on 2026-12-09 for `m1-s7-0-Z128_cap5`,
-1-transaction plan: 64,105,734 with the unpatched build (equal to the recorded value) and
-64,547,862 with the patched build. The transaction size (98,690 B) and the accept verdict were
-the same in both runs.
+so they are counted twice. Measured on 2026-12-09 for `m1-s7-0-Z128_cap5`, 1-transaction plan:
+64,105,734 with the unpatched build (equal to the recorded value) and 64,547,862 with the
+patched build. The difference, 442,128, is 12 inputs times the 36,844 `OP_DEFINE` body bytes
+each input executes. The transaction size (98,690 B) and the accept verdict were the same in
+both runs.
