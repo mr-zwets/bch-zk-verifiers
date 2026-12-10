@@ -1,5 +1,9 @@
 # pq-stark-batch prover (Track 8, stages S1 and S2)
 
+**Benchmark interface (2026-12-09).** The trees T0 and T1 with one ROOT for 1,024 notes are in
+[TREE.md](TREE.md). The `tree`, `vk`, `stmt` and `version` commands, the offline build, determinism and the
+time and memory figures per parameter set are in [BENCH.md](BENCH.md).
+
 This crate is the batch-STARK prover for the Track 8 CashVM verifier. It builds Plonky3 `p3-batch-stark`
 at the pinned commit `0d803737b681774186cd283b1fd2d8e493655c82`, configured with:
 - **Field:** Goldilocks, with the cubic trinomial extension (x^3 = x + 1).
@@ -19,6 +23,7 @@ CARGO_TARGET_DIR=/path/outside/repo ./gen-vectors.sh      # build, all vectors, 
 pq-stark-batch-prover accept --set P3|Z128[+k=v...] [--shift N|auto] --outdir DIR [--sweep]
 pq-stark-batch-prover prove --case NAME --set SET [--shift N|auto] [--seed K] [--sweep] --out F.json
 pq-stark-batch-prover check F.json...
+pq-stark-batch-prover tree|vk|stmt|version ...            # BENCH.md
 ```
 
 Resources: run under `nice` with `RAYON_NUM_THREADS=4` and `cargo -j4`. Each proof here takes at most 2 s.
@@ -129,6 +134,10 @@ case gives different bytes under a second seed.
    quotient root. Their trace roots match. The quotient-round randomization is drawn in a different order
    between runs. Every such proof verifies; the stored vector file is the reference. The test seeds are for
    reproducible single-instance vectors only, and production must use OS randomness.
+   Cause, found 2026-12-09: Plonky3 calls `get_quotient_ldes` once per table inside a parallel loop, and each
+   call takes the shared generator when its thread arrives. With `RAYON_NUM_THREADS=1` the order is fixed and
+   the bytes are reproducible, but they differ from the stored multi-instance ZK vectors (BENCH.md,
+   "Determinism").
 8. **Effective caps** follow 2^min(cap_height, log2 of the smallest matrix in the tree). This is checked
    against Plonky3 for caps 0, 2 and 5. FRI commit-phase trees use the height after the fold.
 
@@ -216,4 +225,6 @@ Rust verification takes 2–5 ms. The batch medians at 4 threads are 912 ms (M1 
 | `src/wire.rs` | p3b-v1 encoder/decoder, with a section map |
 | `src/dag.rs` | constraint-DAG export and the row self-check |
 | `src/main.rs` | prove / accept / check |
+| `src/stmt.rs`, `src/s2.rs` | the statement AIRs M1 and M2, and their S2 acceptance |
+| `src/tree.rs`, `src/bench.rs` | benchmark trees and the benchmark commands (BENCH.md lists the scripts) |
 | `vectors/P3`, `vectors/Z128` | the vectors; `accept-*.json` summaries; `rust-check.txt` |

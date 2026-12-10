@@ -1,0 +1,27 @@
+tree-T0-notes.json: T0 seed True, ROOT True, 1024 notes (leaf index, NF, leaf) True -> PASS
+tree-T1-notes.json: T1 seed True, ROOT True, 1024 notes (leaf index, NF, leaf) True -> PASS
+vec/t0-1023-Z128_cap3.json: T0 note 1023 set Z128+cap=3: public values True, ctx True, sections tile 74032 B True -> PASS
+vec/t0-1023-Z128_cap5.json: T0 note 1023 set Z128+cap=5: public values True, ctx True, sections tile 75568 B True -> PASS
+vec/t0-1023-Z128_cap7.json: T0 note 1023 set Z128+cap=7: public values True, ctx True, sections tile 84016 B True -> PASS
+vec/t0-1023-Z128.json: T0 note 1023 set Z128: public values True, ctx True, sections tile 71984 B True -> PASS
+vec/t0-17-seed2-Z128_cap3.json: T0 note 17 set Z128+cap=3: public values True, ctx True, sections tile 74672 B True -> PASS
+vec/t0-17-seed2-Z128_cap5.json: T0 note 17 set Z128+cap=5: public values True, ctx True, sections tile 75696 B True -> PASS
+vec/t0-17-seed2-Z128_cap7.json: T0 note 17 set Z128+cap=7: public values True, ctx True, sections tile 84400 B True -> PASS
+vec/t0-17-seed2-Z128.json: T0 note 17 set Z128: public values True, ctx True, sections tile 73392 B True -> PASS
+vec/t0-17-Z128_cap3.json: T0 note 17 set Z128+cap=3: public values True, ctx True, sections tile 72624 B True -> PASS
+vec/t0-17-Z128_cap5.json: T0 note 17 set Z128+cap=5: public values True, ctx True, sections tile 76464 B True -> PASS
+vec/t0-17-Z128_cap7.json: T0 note 17 set Z128+cap=7: public values True, ctx True, sections tile 84272 B True -> PASS
+vec/t0-17-Z128.json: T0 note 17 set Z128: public values True, ctx True, sections tile 73008 B True -> PASS
+vec/t0-300-Z128_cap3.json: T0 note 300 set Z128+cap=3: public values True, ctx True, sections tile 75312 B True -> PASS
+vec/t0-300-Z128_cap5.json: T0 note 300 set Z128+cap=5: public values True, ctx True, sections tile 74800 B True -> PASS
+vec/t0-300-Z128_cap7.json: T0 note 300 set Z128+cap=7: public values True, ctx True, sections tile 84016 B True -> PASS
+vec/t0-300-Z128.json: T0 note 300 set Z128: public values True, ctx True, sections tile 74160 B True -> PASS
+vec/t0-512-Z128_cap3.json: T0 note 512 set Z128+cap=3: public values True, ctx True, sections tile 74416 B True -> PASS
+vec/t0-512-Z128_cap5.json: T0 note 512 set Z128+cap=5: public values True, ctx True, sections tile 76976 B True -> PASS
+vec/t0-512-Z128_cap7.json: T0 note 512 set Z128+cap=7: public values True, ctx True, sections tile 82864 B True -> PASS
+vec/t0-512-Z128.json: T0 note 512 set Z128: public values True, ctx True, sections tile 74800 B True -> PASS
+vec/t1-17-Z128_cap3.json: T1 note 17 set Z128+cap=3: public values True, ctx True, sections tile 73648 B True -> PASS
+vec/t1-17-Z128_cap5.json: T1 note 17 set Z128+cap=5: public values True, ctx True, sections tile 76208 B True -> PASS
+vec/t1-17-Z128_cap7.json: T1 note 17 set Z128+cap=7: public values True, ctx True, sections tile 84656 B True -> PASS
+vec/t1-17-Z128.json: T1 note 17 set Z128: public values True, ctx True, sections tile 73776 B True -> PASS
+ALL: PASS

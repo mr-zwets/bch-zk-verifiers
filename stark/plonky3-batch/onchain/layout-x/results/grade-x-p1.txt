@@ -1,0 +1,9 @@
+m1-s7-0-Z128_cap5.json 1tx [ptree,hpart=16:23,dagChunk=75,per,pub,compact=prof,lq=50]: ACCEPTED 1 tx, 12 inputs, code 6046+6046 B (140 functions), 92467 B, whole-tx true, max 90.34% of an input's budget, op-cost (BCHN-adj.) 64676148, spec true
+m1-s7-1-Z128_cap5.json 1tx [ptree,hpart=16:23,dagChunk=75,per,pub,compact=prof,lq=50]: ACCEPTED 1 tx, 12 inputs, code 6046+6046 B (140 functions), 92467 B, whole-tx true, max 90.34% of an input's budget, op-cost (BCHN-adj.) 64678584, spec true
+m1-s7-2-Z128_cap5.json 1tx [ptree,hpart=16:23,dagChunk=75,per,pub,compact=prof,lq=50]: ACCEPTED 1 tx, 12 inputs, code 6046+6046 B (140 functions), 92467 B, whole-tx true, max 90.29% of an input's budget, op-cost (BCHN-adj.) 64672012, spec true
+grade-x 1tx: 3/3 accepted; 1 tx, 12 inputs; tx bytes [[92467,92467]]; total [92467,92467]; op-cost BCHN-adj. total [64672012,64678584]; max input [90.29,90.34]%
+   HEAD: unlocking 6454-6454 B, op (BCHN-adj.) 4185495-4189660, 80.55-80.63% of budget, hash iterations <= 412
+   CODE1: unlocking 6341-6341 B, op (BCHN-adj.) 4077978-4082606, 79.87-79.96% of budget, hash iterations <= 411
+   CODE2: unlocking 6074-6074 B, op (BCHN-adj.) 4417146-4419539, 90.29-90.34% of budget, hash iterations <= 411
+   FIN: unlocking 6462-6462 B, op (BCHN-adj.) 3932502-3933935, 75.59-75.62% of budget, hash iterations <= 411
+   QRY: unlocking 8322-8322 B, op (BCHN-adj.) 6001477-6012802, 89.7-89.87% of budget, hash iterations <= 586

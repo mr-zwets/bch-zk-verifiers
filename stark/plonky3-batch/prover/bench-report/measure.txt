@@ -1,0 +1,21 @@
+determinism Z128        note   17: 5 runs at threads [1, 2, 4, 6] -> identical (73008 B)
+determinism Z128        note  512: 5 runs at threads [1, 2, 4, 6] -> identical (73008 B)
+determinism Z128        note 1023: 5 runs at threads [1, 2, 4, 6] -> identical (74672 B)
+measure     Z128        1 thread : prove 3871 ms median (2615-5007), process 3962 ms, peak RSS 1.04 GB
+measure     Z128        6 threads: prove 911 ms median (713-1119), process 1004 ms, peak RSS 1.04 GB
+determinism Z128+cap=3  note   17: 5 runs at threads [1, 2, 4, 6] -> identical (72624 B)
+determinism Z128+cap=3  note  512: 5 runs at threads [1, 2, 4, 6] -> identical (73648 B)
+determinism Z128+cap=3  note 1023: 5 runs at threads [1, 2, 4, 6] -> identical (74800 B)
+measure     Z128+cap=3  1 thread : prove 3440 ms median (2676-3639), process 3532 ms, peak RSS 1.04 GB
+measure     Z128+cap=3  6 threads: prove 898 ms median (758-950), process 989 ms, peak RSS 1.04 GB
+determinism Z128+cap=5  note   17: 5 runs at threads [1, 2, 4, 6] -> identical (76464 B)
+determinism Z128+cap=5  note  512: 5 runs at threads [1, 2, 4, 6] -> identical (77104 B)
+determinism Z128+cap=5  note 1023: 5 runs at threads [1, 2, 4, 6] -> identical (74928 B)
+measure     Z128+cap=5  1 thread : prove 2924 ms median (2611-4301), process 3015 ms, peak RSS 1.04 GB
+measure     Z128+cap=5  6 threads: prove 798 ms median (735-1054), process 896 ms, peak RSS 1.04 GB
+determinism Z128+cap=7  note   17: 5 runs at threads [1, 2, 4, 6] -> identical (84272 B)
+determinism Z128+cap=7  note  512: 5 runs at threads [1, 2, 4, 6] -> identical (84272 B)
+determinism Z128+cap=7  note 1023: 5 runs at threads [1, 2, 4, 6] -> identical (83632 B)
+measure     Z128+cap=7  1 thread : prove 3984 ms median (2512-8993), process 4075 ms, peak RSS 1.04 GB
+measure     Z128+cap=7  6 threads: prove 1018 ms median (722-1827), process 1110 ms, peak RSS 1.04 GB
+bench-measure: determinism ALL IDENTICAL

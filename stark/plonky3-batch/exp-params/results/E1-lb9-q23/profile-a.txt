@@ -1,0 +1,12 @@
+in0 HEAD: op 1267514 (+36872 define bytes) entry 238082, transcript 218647, air 792840, cleanup 17945
+in1 CODE1: op 5433770 (+36872 define bytes) entry 258543, transcript 218647, air-pre 1514283, air-dag 3376697, cleanup 65600
+in2 CODE2: op 4943345 (+36872 define bytes) entry 258545, transcript 218647, air-pre 1514283, air-dag 2886271, cleanup 65599
+in3 FIN: op 3716163 (+36872 define bytes) entry 240499, transcript 218646, deep-points 96706, a-sums 3105967, tbl 53643, cleanup 702
+in4 QRY: op 6035440 (+36872 define bytes) entry 317621, row-keys 1403716, unpack 1262674, consts 0, q-x 664740, q-deep 776038, q-folds 381471, q-final+paths 814168, queries 312731, cleanup 102281
+in5 QRY: op 6032706 (+36872 define bytes) entry 317623, row-keys 1403716, unpack 1262674, consts 0, q-x 665089, q-deep 775134, q-folds 381893, q-final+paths 812387, queries 311909, cleanup 102281
+in6 QRY: op 6036457 (+36872 define bytes) entry 317623, row-keys 1403716, unpack 1262674, consts 0, q-x 668114, q-deep 775788, q-folds 381104, q-final+paths 814843, queries 310314, cleanup 102281
+in7 QRY: op 6035328 (+36872 define bytes) entry 317623, row-keys 1403716, unpack 1262674, consts 0, q-x 665319, q-deep 775591, q-folds 380341, q-final+paths 814686, queries 313097, cleanup 102281
+in8 QRY: op 6036052 (+36872 define bytes) entry 317623, row-keys 1403716, unpack 1262674, consts 0, q-x 663569, q-deep 775178, q-folds 381310, q-final+paths 816114, queries 313587, cleanup 102281
+in9 QRY: op 6035269 (+36872 define bytes) entry 317623, row-keys 1403716, unpack 1262674, consts 0, q-x 664070, q-deep 775658, q-folds 381033, q-final+paths 817543, queries 310671, cleanup 102281
+in10 QRY: op 6032973 (+36872 define bytes) entry 317623, row-keys 1403716, unpack 1262674, consts 0, q-x 664828, q-deep 777181, q-folds 380832, q-final+paths 813423, queries 310415, cleanup 102281
+in11 QRY: op 5050261 (+36872 define bytes) entry 314655, row-keys 1403716, unpack 1262674, consts 0, q-x 338892, q-deep 517250, q-folds 254562, q-final+paths 543381, queries 312850, cleanup 102281

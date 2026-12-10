@@ -1,0 +1,158 @@
+{
+ "plan": "1tx",
+ "harness": false,
+ "files": 4,
+ "cases": 688,
+ "unexpected": 0,
+ "na": 4,
+ "refused": 0,
+ "encoderOnly": 9,
+ "malformed": 39,
+ "families": {
+  "valid": {
+   "cases": 4,
+   "chainReject": 0,
+   "accept": 4,
+   "unexpected": 0
+  },
+  "cap": {
+   "cases": 71,
+   "chainReject": 71,
+   "accept": 0,
+   "unexpected": 0
+  },
+  "ood": {
+   "cases": 67,
+   "chainReject": 67,
+   "accept": 0,
+   "unexpected": 0
+  },
+  "random": {
+   "cases": 36,
+   "chainReject": 36,
+   "accept": 0,
+   "unexpected": 0
+  },
+  "pow": {
+   "cases": 12,
+   "chainReject": 12,
+   "accept": 0,
+   "unexpected": 0
+  },
+  "final": {
+   "cases": 39,
+   "chainReject": 39,
+   "accept": 0,
+   "unexpected": 0
+  },
+  "row": {
+   "cases": 29,
+   "chainReject": 29,
+   "accept": 0,
+   "unexpected": 0
+  },
+  "salt": {
+   "cases": 29,
+   "chainReject": 29,
+   "accept": 0,
+   "unexpected": 0
+  },
+  "sibling": {
+   "cases": 24,
+   "chainReject": 24,
+   "accept": 0,
+   "unexpected": 0
+  },
+  "count": {
+   "cases": 20,
+   "chainReject": 16,
+   "accept": 0,
+   "unexpected": 0,
+   "encoderOnlyRelabel": 4
+  },
+  "fri_value": {
+   "cases": 9,
+   "chainReject": 9,
+   "accept": 0,
+   "unexpected": 0
+  },
+  "truncate": {
+   "cases": 11,
+   "chainReject": 11,
+   "accept": 0,
+   "unexpected": 0
+  },
+  "extend": {
+   "cases": 7,
+   "chainReject": 2,
+   "accept": 0,
+   "unexpected": 0,
+   "encoderOnlyRelabel": 5
+  },
+  "noncanon": {
+   "cases": 10,
+   "chainReject": 10,
+   "accept": 0,
+   "unexpected": 0
+  },
+  "statement": {
+   "cases": 57,
+   "chainReject": 57,
+   "accept": 0,
+   "unexpected": 0
+  },
+  "other_vk": {
+   "cases": 3,
+   "chainReject": 1,
+   "accept": 2,
+   "unexpected": 0
+  },
+  "tx": {
+   "cases": 16,
+   "chainReject": 16,
+   "accept": 0,
+   "unexpected": 0
+  },
+  "root": {
+   "cases": 4,
+   "chainReject": 4,
+   "accept": 0,
+   "unexpected": 0
+  },
+  "constants": {
+   "cases": 100,
+   "chainReject": 100,
+   "accept": 0,
+   "unexpected": 0
+  },
+  "input": {
+   "cases": 92,
+   "chainReject": 92,
+   "accept": 0,
+   "unexpected": 0
+  },
+  "graph": {
+   "cases": 32,
+   "chainReject": 32,
+   "accept": 0,
+   "unexpected": 0
+  },
+  "mix": {
+   "cases": 15,
+   "chainReject": 15,
+   "accept": 0,
+   "unexpected": 0
+  },
+  "control": {
+   "cases": 1,
+   "chainReject": 0,
+   "accept": 1,
+   "unexpected": 0
+  }
+ },
+ "list": [],
+ "skippedFiles": [
+  "m1-x-0-Z128_cap5.json: cap height 5 (layout a' is the cap-4 deployment)"
+ ],
+ "encoderOnlyRelabel": 9
+}

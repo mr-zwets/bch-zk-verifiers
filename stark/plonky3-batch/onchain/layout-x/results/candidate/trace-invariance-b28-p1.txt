@@ -1,0 +1,22 @@
+trace-invariance [ptree,hpart=16:23,dagChunk=75,per,pub,compact=prof,lq=50], 24 vectors (libauth op-cost, without the OP_DEFINE body bytes)
+  input 0, 1 output(s) (6 vectors): 1 instruction sequence(s), 30237 instructions; op-cost 4138872..4143352 (spread 4480), budget 5196000
+  input 1, 1 output(s) (6 vectors): 1 instruction sequence(s), 28588 instructions; op-cost 4032264..4039612 (spread 7348), budget 5065600
+  input 2, 1 output(s) (6 vectors): 1 instruction sequence(s), 33686 instructions; op-cost 4370763..4374219 (spread 3456), budget 4856000
+  input 3, 1 output(s) (6 vectors): 1 instruction sequence(s), 26804 instructions; op-cost 3915701..3930905 (spread 15204), budget 5188000
+  input 4, 1 output(s) (6 vectors): 1 instruction sequence(s), 37485 instructions; op-cost 6108540..6126552 (spread 18012), budget 7612000
+  input 5, 1 output(s) (6 vectors): 1 instruction sequence(s), 37485 instructions; op-cost 6111445..6124944 (spread 13499), budget 7612000
+  input 6, 1 output(s) (6 vectors): 1 instruction sequence(s), 37485 instructions; op-cost 6110697..6129137 (spread 18440), budget 7612000
+  input 7, 1 output(s) (6 vectors): 1 instruction sequence(s), 37485 instructions; op-cost 6110412..6133004 (spread 22592), budget 7612000
+  input 8, 1 output(s) (6 vectors): 1 instruction sequence(s), 37485 instructions; op-cost 6107345..6126064 (spread 18719), budget 7612000
+  input 9, 1 output(s) (6 vectors): 1 instruction sequence(s), 37485 instructions; op-cost 6112029..6126738 (spread 14709), budget 7612000
+  input 0, 2 output(s) (18 vectors): 1 instruction sequence(s), 30280 instructions; op-cost 4140655..4148019 (spread 7364), budget 5196000
+  input 1, 2 output(s) (18 vectors): 1 instruction sequence(s), 28588 instructions; op-cost 4032898..4042190 (spread 9292), budget 5065600
+  input 2, 2 output(s) (18 vectors): 1 instruction sequence(s), 33686 instructions; op-cost 4368478..4373902 (spread 5424), budget 4856000
+  input 3, 2 output(s) (18 vectors): 1 instruction sequence(s), 26804 instructions; op-cost 3912313..3931403 (spread 19090), budget 5188000
+  input 4, 2 output(s) (18 vectors): 1 instruction sequence(s), 37485 instructions; op-cost 6109610..6130329 (spread 20719), budget 7612000
+  input 5, 2 output(s) (18 vectors): 1 instruction sequence(s), 37485 instructions; op-cost 6105667..6126501 (spread 20834), budget 7612000
+  input 6, 2 output(s) (18 vectors): 1 instruction sequence(s), 37485 instructions; op-cost 6109395..6129246 (spread 19851), budget 7612000
+  input 7, 2 output(s) (18 vectors): 1 instruction sequence(s), 37485 instructions; op-cost 6108883..6126349 (spread 17466), budget 7612000
+  input 8, 2 output(s) (18 vectors): 1 instruction sequence(s), 37485 instructions; op-cost 6109155..6129295 (spread 20140), budget 7612000
+  input 9, 2 output(s) (18 vectors): 1 instruction sequence(s), 37485 instructions; op-cost 6106120..6131294 (spread 25174), budget 7612000
+every input executes one instruction sequence for all vectors with the same number of outputs

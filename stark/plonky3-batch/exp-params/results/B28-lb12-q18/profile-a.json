@@ -1,0 +1,500 @@
+{
+ "vector": "m1-x-0-Z128_cap5_lb12_q18_qpow23_cpow13_bpow28.json",
+ "plan": [
+  {
+   "qry": [
+    [
+     0,
+     3
+    ],
+    [
+     3,
+     6
+    ],
+    [
+     6,
+     9
+    ],
+    [
+     9,
+     12
+    ],
+    [
+     12,
+     15
+    ],
+    [
+     15,
+     18
+    ]
+   ]
+  }
+ ],
+ "parts": [
+  [
+   0,
+   21
+  ],
+  [
+   21,
+   53
+  ]
+ ],
+ "code": [
+  9250,
+  9245
+ ],
+ "redeem": 118,
+ "fnSizes": [
+  [
+   "AIRPRE",
+   3762
+  ],
+  [
+   "QA",
+   3189
+  ],
+  [
+   "ROLE0_0",
+   2033
+  ],
+  [
+   "FINR",
+   1776
+  ],
+  [
+   "CODE1",
+   1655
+  ],
+  [
+   "CODE2",
+   1499
+  ],
+  [
+   "TRN",
+   969
+  ],
+  [
+   "QROLE",
+   746
+  ],
+  [
+   "PER5_11",
+   251
+  ],
+  [
+   "FOLD3",
+   159
+  ],
+  [
+   "PAIRK",
+   153
+  ],
+  [
+   "TBL4",
+   118
+  ],
+  [
+   "D_SUBL",
+   105
+  ],
+  [
+   "MULE",
+   103
+  ],
+  [
+   "D_RSUBL",
+   102
+  ],
+  [
+   "D_SUB",
+   83
+  ],
+  [
+   "SUBE",
+   81
+  ],
+  [
+   "F4",
+   80
+  ],
+  [
+   "PARSE_H",
+   79
+  ],
+  [
+   "AS2_0",
+   78
+  ],
+  [
+   "D_NEG",
+   74
+  ],
+  [
+   "D_ADDL",
+   72
+  ],
+  [
+   "HG",
+   68
+  ],
+  [
+   "AS2_1",
+   66
+  ],
+  [
+   "PKL",
+   63
+  ],
+  [
+   "TBL3",
+   57
+  ],
+  [
+   "D_MK1",
+   57
+  ],
+  [
+   "D_MK8",
+   57
+  ],
+  [
+   "COLSK",
+   55
+  ],
+  [
+   "D_ADD",
+   50
+  ],
+  [
+   "ADDE",
+   48
+  ],
+  [
+   "MULF",
+   47
+  ],
+  [
+   "KR_1",
+   47
+  ],
+  [
+   "F2",
+   44
+  ],
+  [
+   "KR_0",
+   43
+  ],
+  [
+   "PARSE_F",
+   28
+  ],
+  [
+   "D_MULL",
+   27
+  ],
+  [
+   "F1",
+   26
+  ],
+  [
+   "D_LD",
+   24
+  ],
+  [
+   "ENC",
+   23
+  ],
+  [
+   "POPB",
+   18
+  ],
+  [
+   "D_LDB",
+   18
+  ],
+  [
+   "POP8",
+   16
+  ],
+  [
+   "PW",
+   14
+  ],
+  [
+   "RDV",
+   13
+  ],
+  [
+   "MM",
+   12
+  ],
+  [
+   "D_CK1",
+   12
+  ],
+  [
+   "D_CK8",
+   12
+  ],
+  [
+   "SQE",
+   9
+  ],
+  [
+   "D_RUN",
+   9
+  ],
+  [
+   "ROLE0_9",
+   6
+  ],
+  [
+   "F8",
+   5
+  ],
+  [
+   "F16",
+   5
+  ],
+  [
+   "D_MUL",
+   5
+  ],
+  [
+   "ROLE0_4",
+   5
+  ],
+  [
+   "ROLE0_5",
+   5
+  ],
+  [
+   "ROLE0_6",
+   5
+  ],
+  [
+   "ROLE0_7",
+   5
+  ],
+  [
+   "ROLE0_8",
+   5
+  ],
+  [
+   "ROLE0_1",
+   3
+  ],
+  [
+   "ROLE0_2",
+   3
+  ],
+  [
+   "ROLE0_3",
+   3
+  ]
+ ],
+ "dag": [
+  {
+   "instance": 0,
+   "part": [
+    0,
+    21
+   ],
+   "steps": 372,
+   "progBytes": 1218,
+   "chunks": 32,
+   "registers": 32,
+   "leafCopies": 33,
+   "stackAtStart": 189,
+   "maxDepth": 285
+  },
+  {
+   "instance": 0,
+   "part": [
+    21,
+    53
+   ],
+   "steps": 322,
+   "progBytes": 1079,
+   "chunks": 28,
+   "registers": 20,
+   "leafCopies": 33,
+   "stackAtStart": 189,
+   "maxDepth": 249
+  }
+ ],
+ "rows": [
+  {
+   "input": 0,
+   "role": "HEAD",
+   "unlocking": 6454,
+   "opStd": 1247008,
+   "opBchnAdjusted": 1283688,
+   "phases": {
+    "entry": 234040,
+    "transcript": 204647,
+    "air": 792381,
+    "cleanup": 15940
+   }
+  },
+  {
+   "input": 1,
+   "role": "CODE1",
+   "unlocking": 9278,
+   "opStd": 5413854,
+   "opBchnAdjusted": 5450534,
+   "phases": {
+    "entry": 254454,
+    "transcript": 204647,
+    "air-pre": 1513852,
+    "air-dag": 3375302,
+    "cleanup": 65599
+   }
+  },
+  {
+   "input": 2,
+   "role": "CODE2",
+   "unlocking": 9273,
+   "opStd": 4926552,
+   "opBchnAdjusted": 4963232,
+   "phases": {
+    "entry": 254449,
+    "transcript": 204647,
+    "air-pre": 1513852,
+    "air-dag": 2888004,
+    "cleanup": 65600
+   }
+  },
+  {
+   "input": 3,
+   "role": "FIN",
+   "unlocking": 6444,
+   "opStd": 3697393,
+   "opBchnAdjusted": 3734073,
+   "phases": {
+    "entry": 236502,
+    "transcript": 204646,
+    "deep-points": 96695,
+    "a-sums": 3108682,
+    "tbl": 50166,
+    "cleanup": 702
+   }
+  },
+  {
+   "input": 4,
+   "role": "QRY",
+   "unlocking": 9474,
+   "opStd": 6278079,
+   "opBchnAdjusted": 6314759,
+   "phases": {
+    "entry": 310372,
+    "row-keys": 1407394,
+    "unpack": 1262694,
+    "consts": 0,
+    "q-x": 829879,
+    "q-deep": 776411,
+    "q-folds": 381335,
+    "q-final+paths": 812906,
+    "queries": 396817,
+    "cleanup": 100271
+   }
+  },
+  {
+   "input": 5,
+   "role": "QRY",
+   "unlocking": 9474,
+   "opStd": 6283738,
+   "opBchnAdjusted": 6320418,
+   "phases": {
+    "entry": 310374,
+    "row-keys": 1407394,
+    "unpack": 1262694,
+    "consts": 0,
+    "q-x": 834016,
+    "q-deep": 776471,
+    "q-folds": 381695,
+    "q-final+paths": 816280,
+    "queries": 394543,
+    "cleanup": 100271
+   }
+  },
+  {
+   "input": 6,
+   "role": "QRY",
+   "unlocking": 9474,
+   "opStd": 6278995,
+   "opBchnAdjusted": 6315675,
+   "phases": {
+    "entry": 310374,
+    "row-keys": 1407394,
+    "unpack": 1262694,
+    "consts": 0,
+    "q-x": 831397,
+    "q-deep": 775476,
+    "q-folds": 381485,
+    "q-final+paths": 812733,
+    "queries": 397171,
+    "cleanup": 100271
+   }
+  },
+  {
+   "input": 7,
+   "role": "QRY",
+   "unlocking": 9474,
+   "opStd": 6281940,
+   "opBchnAdjusted": 6318620,
+   "phases": {
+    "entry": 310374,
+    "row-keys": 1407394,
+    "unpack": 1262694,
+    "consts": 0,
+    "q-x": 832764,
+    "q-deep": 775754,
+    "q-folds": 381838,
+    "q-final+paths": 815394,
+    "queries": 395457,
+    "cleanup": 100271
+   }
+  },
+  {
+   "input": 8,
+   "role": "QRY",
+   "unlocking": 9474,
+   "opStd": 6274426,
+   "opBchnAdjusted": 6311106,
+   "phases": {
+    "entry": 310374,
+    "row-keys": 1407394,
+    "unpack": 1262694,
+    "consts": 0,
+    "q-x": 831021,
+    "q-deep": 776670,
+    "q-folds": 381446,
+    "q-final+paths": 810308,
+    "queries": 394248,
+    "cleanup": 100271
+   }
+  },
+  {
+   "input": 9,
+   "role": "QRY",
+   "unlocking": 9474,
+   "opStd": 6279755,
+   "opBchnAdjusted": 6316435,
+   "phases": {
+    "entry": 310374,
+    "row-keys": 1407394,
+    "unpack": 1262694,
+    "consts": 0,
+    "q-x": 831182,
+    "q-deep": 775787,
+    "q-folds": 381481,
+    "q-final+paths": 815776,
+    "queries": 394796,
+    "cleanup": 100271
+   }
+  }
+ ]
+}

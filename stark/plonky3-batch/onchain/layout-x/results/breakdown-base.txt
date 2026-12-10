@@ -1,0 +1,11 @@
+m1-s7-0-Z128_cap5.json: 98690 B, 12 inputs
+      role         n     proof     paths      hint statement published      code       pad      push        tx       sum
+      HEAD         1      6376         0         0        64         0         0         0        14        43      6497
+      CODE         2         0         0         0         0        48     18582         0         8        86     18724
+       FIN         1      6144         0         0         0       312         0         0         6        43      6505
+       QRY         8     22464     43776       192         0         0         0         0       144       344     66920
+   (fixed)                   0         0         0         0         0         0         0         0        44        44
+     total        12     34984     43776       192        64       360     18582         0       172       560     98690
+         %                35.4      44.4       0.2       0.1       0.4      18.8       0.0       0.2       0.6       100
+code 18582 B in 64 functions: logic 8933, constants 9329, framing 290, dispatch 30
+inside "proof": Merkle caps 4096 B (HEAD), salts 4224 B (QRY inputs); 24 queries, 57 path digests per query

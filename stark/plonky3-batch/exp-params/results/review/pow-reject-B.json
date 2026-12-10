@@ -1,0 +1,94 @@
+{
+ "setVector": "m1-x-0-Z128_cap5_lb12_q18_qpow23_cpow13_bpow23.json",
+ "set": "Z128+cap=5+lb=12+q=18+qpow=23+cpow=13+bpow=23",
+ "powBits": {
+  "batch": 23,
+  "commit": 13,
+  "query": 23
+ },
+ "ownProofAccepted": true,
+ "compiledPowChecks": [
+  13,
+  23,
+  23
+ ],
+ "compiledPowChecksEqualSet": true,
+ "rows": [
+  {
+   "vector": "weak-Z128_cap5_lb12_q18_qpow1_cpow13_bpow23.json",
+   "set": "Z128+cap=5+lb=12+q=18+qpow=1+cpow=13+bpow=23",
+   "differs": "query 1 (set: 23)",
+   "chain": "reject",
+   "rejectingInputs": [
+    "in0 HEAD",
+    "in1 CODE1",
+    "in2 CODE2",
+    "in3 FIN",
+    "in4 QRY",
+    "in5 QRY",
+    "in6 QRY",
+    "in7 QRY",
+    "in8 QRY",
+    "in9 QRY"
+   ],
+   "headError": "Program failed an OP_VERIFY operation.",
+   "model": "reject",
+   "modelReason": "PoW",
+   "reference": "reject",
+   "referenceReason": "commit PoW",
+   "controlOwnVk": "ACCEPT",
+   "ok": true
+  },
+  {
+   "vector": "weak-Z128_cap5_lb12_q18_qpow23_cpow13_bpow1.json",
+   "set": "Z128+cap=5+lb=12+q=18+qpow=23+cpow=13+bpow=1",
+   "differs": "batch 1 (set: 23)",
+   "chain": "reject",
+   "rejectingInputs": [
+    "in0 HEAD",
+    "in1 CODE1",
+    "in2 CODE2",
+    "in3 FIN",
+    "in4 QRY",
+    "in5 QRY",
+    "in6 QRY",
+    "in7 QRY",
+    "in8 QRY",
+    "in9 QRY"
+   ],
+   "headError": "Program failed an OP_VERIFY operation.",
+   "model": "reject",
+   "modelReason": "PoW",
+   "reference": "reject",
+   "referenceReason": "batch PoW",
+   "controlOwnVk": "ACCEPT",
+   "ok": true
+  },
+  {
+   "vector": "weak-Z128_cap5_lb12_q18_qpow23_cpow1_bpow23.json",
+   "set": "Z128+cap=5+lb=12+q=18+qpow=23+cpow=1+bpow=23",
+   "differs": "commit 1 (set: 13)",
+   "chain": "reject",
+   "rejectingInputs": [
+    "in0 HEAD",
+    "in1 CODE1",
+    "in2 CODE2",
+    "in3 FIN",
+    "in4 QRY",
+    "in5 QRY",
+    "in6 QRY",
+    "in7 QRY",
+    "in8 QRY",
+    "in9 QRY"
+   ],
+   "headError": "Program failed an OP_VERIFY operation.",
+   "model": "reject",
+   "modelReason": "PoW",
+   "reference": "reject",
+   "referenceReason": "commit PoW",
+   "controlOwnVk": "ACCEPT",
+   "ok": true
+  }
+ ],
+ "unexpected": 0
+}

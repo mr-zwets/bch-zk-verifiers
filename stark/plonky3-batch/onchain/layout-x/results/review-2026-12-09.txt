@@ -1,0 +1,66 @@
+Independent check of the layout experiment, 2026-12-09 (see NOTES.md section 8). Raw tool output.
+
+== 1. grade-a.mjs, untouched baseline, 3 committed S7 statements (1-tx plan lines)
+grade-a 1tx: 3/3 accepted; 1 tx, 12 inputs; tx bytes [[98690,98690]]; total [98690,98690]; op-cost BCHN-adj. total [64103869,64106217]; max input [90.85,90.86]%
+
+== 2. grade-x.mjs, 24 cached S7 statements, libauth 3.1.0-next.8 unpatched (baseline copy, P0, P1)
+grade-x 1tx: 24/24 accepted; 1 tx, 12 inputs; tx bytes [[98690,98690]]; total [98690,98690]; op-cost BCHN-adj. total [64092057,64207225]; max input [90.8,91.01]%
+   HEAD: unlocking 6454-6454 B, op (BCHN-adj.) 1306276-1307971, 25.14-25.17% of budget, hash iterations <= 514
+   CODE1: unlocking 9322-9322 B, op (BCHN-adj.) 5469141-5475822, 73.02-73.1% of budget, hash iterations <= 513
+   CODE2: unlocking 9316-9316 B, op (BCHN-adj.) 4978804-4987495, 66.51-66.63% of budget, hash iterations <= 513
+   FIN: unlocking 6462-6462 B, op (BCHN-adj.) 3754751-3766116, 72.17-72.39% of budget, hash iterations <= 513
+   QRY: unlocking 8322-8322 B, op (BCHN-adj.) 6066097-6088611, 90.67-91.01% of budget, hash iterations <= 688
+grade-x 1tx: 24/24 accepted; 1 tx, 12 inputs; tx bytes [[93658,93658]]; total [93658,93658]; op-cost BCHN-adj. total [66525285,66643153]; max input [91.86,91.98]%
+   HEAD: unlocking 6454-6454 B, op (BCHN-adj.) 4587130-4596156, 88.28-88.46% of budget, hash iterations <= 434
+   CODE1: unlocking 6803-6803 B, op (BCHN-adj.) 5029404-5035820, 91.86-91.98% of budget, hash iterations <= 433
+   CODE2: unlocking 6803-6803 B, op (BCHN-adj.) 4807119-4813157, 87.8-87.91% of budget, hash iterations <= 433
+   FIN: unlocking 6462-6462 B, op (BCHN-adj.) 3964330-3975695, 76.2-76.42% of budget, hash iterations <= 433
+   QRY: unlocking 8322-8322 B, op (BCHN-adj.) 6010137-6032651, 89.83-90.17% of budget, hash iterations <= 608
+grade-x 1tx: 24/24 accepted; 1 tx, 12 inputs; tx bytes [[92467,92467]]; total [92467,92467]; op-cost BCHN-adj. total [64665106,64777342]; max input [90.27,90.38]%
+   HEAD: unlocking 6454-6454 B, op (BCHN-adj.) 4182429-4190182, 80.49-80.64% of budget, hash iterations <= 412
+   CODE1: unlocking 6341-6341 B, op (BCHN-adj.) 4075034-4089200, 79.81-80.09% of budget, hash iterations <= 411
+   CODE2: unlocking 6074-6074 B, op (BCHN-adj.) 4416234-4421417, 90.27-90.38% of budget, hash iterations <= 411
+   FIN: unlocking 6462-6462 B, op (BCHN-adj.) 3931110-3942475, 75.56-75.78% of budget, hash iterations <= 411
+   QRY: unlocking 8322-8322 B, op (BCHN-adj.) 5999856-6022370, 89.68-90.02% of budget, hash iterations <= 586
+
+== 3. the same 24 statements on the patched libauth build (OP_DEFINE bodies charged by the VM; raw op-cost, max of standard and consensus)
+[base] patched libauth: 24/24 accepted (std+cons+whole-tx), bytes 98690, worst raw op-cost 91.01%, per role HEAD 25.17, CODE1 73.10, CODE2 66.63, FIN 72.39, QRY 91.01, worst hash-iteration share 16.5%
+[ptree,hpart=19:25,dagChunk=75,compact=prof,lq=50,lc=25] patched libauth: 24/24 accepted (std+cons+whole-tx), bytes 93658, worst raw op-cost 91.98%, per role HEAD 88.46, CODE1 91.98, CODE2 87.91, FIN 76.42, QRY 90.17, worst hash-iteration share 14.5%
+[ptree,hpart=16:23,dagChunk=75,per,pub,compact=prof,lq=50] patched libauth: 24/24 accepted (std+cons+whole-tx), bytes 92467, worst raw op-cost 90.38%, per role HEAD 80.64, CODE1 80.09, CODE2 90.38, FIN 75.78, QRY 90.02, worst hash-iteration share 14.0%
+
+== 4. baseline generator (gena.mjs) vs this copy without options
+baseline generator vs experiment generator without options: 48/48 (statement, plan) pairs byte-identical (transactions and R; 1-tx and 2-tx plans)
+
+== 5. check-trace.mjs, 3 committed statements
+m1-s7-0-Z128_cap5.json: 12/12 inputs execute the same instruction sequence (98785 B without compact, 93658 B with; calls per transaction 6977 -> 22505)
+m1-s7-1-Z128_cap5.json: 12/12 inputs execute the same instruction sequence (98785 B without compact, 93658 B with; calls per transaction 6977 -> 22505)
+m1-s7-2-Z128_cap5.json: 12/12 inputs execute the same instruction sequence (98785 B without compact, 93658 B with; calls per transaction 6977 -> 22505)
+check-trace [ptree,hpart=19:25,dagChunk=75,compact=prof,lq=50,lc=25]: 36/36 inputs the same
+m1-s7-0-Z128_cap5.json: 12/12 inputs execute the same instruction sequence (97760 B without compact, 92467 B with; calls per transaction 6994 -> 22281)
+m1-s7-1-Z128_cap5.json: 12/12 inputs execute the same instruction sequence (97760 B without compact, 92467 B with; calls per transaction 6994 -> 22281)
+m1-s7-2-Z128_cap5.json: 12/12 inputs execute the same instruction sequence (97760 B without compact, 92467 B with; calls per transaction 6994 -> 22281)
+check-trace [ptree,hpart=16:23,dagChunk=75,per,pub,compact=prof,lq=50]: 36/36 inputs the same
+
+== 6. rejection sweeps repeated (test-x.mjs, 1-tx plan; per-family counts equal the committed results/test-x-*.json;
+   every family of the baseline sweep has the baseline's case, accept and reject counts)
+test-x [ptree,hpart=19:25,dagChunk=75,compact=prof,lq=50,lc=25] (plan 1tx, production: CTX from the final transaction): 26 files, 4233 cases, 0 unexpected, 26 n/a, 0 refused by the statement layer/generator, 200 malformed (55 encoder-only), 2 files skipped
+0 not run on chain (short-circuit, counted as rejects: {}); 55 encoder-only relabels (reference rejects; script accepts the valid witness; inside the ok count)
+test-x [ptree,hpart=16:23,dagChunk=75,per,pub,compact=prof,lq=50] (plan 1tx, harness: CTX a witness item): 36 files, 2387 cases, 0 unexpected, 33 n/a, 0 refused by the statement layer/generator, 276 malformed (69 encoder-only), 2 files skipped
+35 not run on chain (short-circuit, counted as rejects: {"statement":33,"vk_variant":2}); 69 encoder-only relabels (reference rejects; script accepts the valid witness; inside the ok count)
+test-x [ptree,hpart=16:23,dagChunk=75,per,pub,compact=prof,lq=50] (plan 1tx, production: CTX from the final transaction): 26 files, 4571 cases, 0 unexpected, 26 n/a, 0 refused by the statement layer/generator, 200 malformed (55 encoder-only), 2 files skipped
+0 not run on chain (short-circuit, counted as rejects: {}); 55 encoder-only relabels (reference rejects; script accepts the valid witness; inside the ok count)
+test-x [ptree,hpart=19:25,dagChunk=75,compact=prof,lq=50,lc=25] (plan 1tx, harness: CTX a witness item): 36 files, 2387 cases, 0 unexpected, 33 n/a, 0 refused by the statement layer/generator, 276 malformed (69 encoder-only), 2 files skipped
+35 not run on chain (short-circuit, counted as rejects: {"statement":33,"vk_variant":2}); 69 encoder-only relabels (reference rejects; script accepts the valid witness; inside the ok count)
+owner checks: P0 production 52, P1 production 364; family xopt: P0 468 cases, P1 780 cases, all rejected
+
+== 7. function tables (statement 0)
+base: 64 functions, 0 helpers, static call depth 4, R 118 B, code 9294+9288 B
+P0:  130 functions, 66 helpers, static call depth 7, R 118 B, code 6775+6775 B
+P1:  140 functions, 73 helpers, static call depth 7, R 118 B, code 6046+6046 B
+all three: identifiers 100..113 = the 14 D_ ops only; identifiers >= 990 = ROLE0_0..ROLE0_11 (1000..1011) only; D_RUN is the only body with a computed OP_INVOKE; no OP_DEFINE inside a table body; dispatch 005cc39dc0c7c38c6576c75279888c76009f666d016495c09302e803938a
+opcodes in helper bodies (P0 and P1): pushes, static calls, stack, splice, arithmetic and comparison opcodes, OP_VERIFY, OP_EQUALVERIFY, OP_NUMEQUALVERIFY, OP_TOALTSTACK, OP_FROMALTSTACK, OP_DEPTH, OP_INPUTBYTECODE
+
+== 8. calculator: params8.py --asbuilt on prover/vectors/S7 (run in a scratch copy; parameters unchanged by the experiment)
+Z128+cap=5: m1(depth=30, log_n=10) [n 2^10, w 17, pre 0, C 53, deg 4]
+   t by height {20: 94}; schedule [3]; checks: strict True, full-arity True, hiding True
+   lambda_IOP 128.06 (binding fold1, m=5); lambda 128; rounds: ali 174.94, deep 155.17, batch 136.33, fold1 128.06, query 128.70

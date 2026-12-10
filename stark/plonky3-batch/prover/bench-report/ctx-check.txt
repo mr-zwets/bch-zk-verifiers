@@ -1,0 +1,25 @@
+ok   vec/t0-1023-Z128_cap3.json: 2 outputs, 1 with a token, ctx 90fb7126450f68ad..
+ok   vec/t0-1023-Z128_cap5.json: 2 outputs, 1 with a token, ctx 90fb7126450f68ad..
+ok   vec/t0-1023-Z128_cap7.json: 2 outputs, 1 with a token, ctx 90fb7126450f68ad..
+ok   vec/t0-1023-Z128.json: 2 outputs, 1 with a token, ctx 90fb7126450f68ad..
+ok   vec/t0-17-seed2-Z128_cap3.json: 1 outputs, 0 with a token, ctx e64225ee929298b8..
+ok   vec/t0-17-seed2-Z128_cap5.json: 1 outputs, 0 with a token, ctx e64225ee929298b8..
+ok   vec/t0-17-seed2-Z128_cap7.json: 1 outputs, 0 with a token, ctx e64225ee929298b8..
+ok   vec/t0-17-seed2-Z128.json: 1 outputs, 0 with a token, ctx e64225ee929298b8..
+ok   vec/t0-17-Z128_cap3.json: 1 outputs, 0 with a token, ctx e64225ee929298b8..
+ok   vec/t0-17-Z128_cap5.json: 1 outputs, 0 with a token, ctx e64225ee929298b8..
+ok   vec/t0-17-Z128_cap7.json: 1 outputs, 0 with a token, ctx e64225ee929298b8..
+ok   vec/t0-17-Z128.json: 1 outputs, 0 with a token, ctx e64225ee929298b8..
+ok   vec/t0-300-Z128_cap3.json: 2 outputs, 0 with a token, ctx 502d4e3242e2b015..
+ok   vec/t0-300-Z128_cap5.json: 2 outputs, 0 with a token, ctx 502d4e3242e2b015..
+ok   vec/t0-300-Z128_cap7.json: 2 outputs, 0 with a token, ctx 502d4e3242e2b015..
+ok   vec/t0-300-Z128.json: 2 outputs, 0 with a token, ctx 502d4e3242e2b015..
+ok   vec/t0-512-Z128_cap3.json: 2 outputs, 0 with a token, ctx 864cd0a3e2dc9291..
+ok   vec/t0-512-Z128_cap5.json: 2 outputs, 0 with a token, ctx 864cd0a3e2dc9291..
+ok   vec/t0-512-Z128_cap7.json: 2 outputs, 0 with a token, ctx 864cd0a3e2dc9291..
+ok   vec/t0-512-Z128.json: 2 outputs, 0 with a token, ctx 864cd0a3e2dc9291..
+ok   vec/t1-17-Z128_cap3.json: 1 outputs, 0 with a token, ctx e64225ee929298b8..
+ok   vec/t1-17-Z128_cap5.json: 1 outputs, 0 with a token, ctx e64225ee929298b8..
+ok   vec/t1-17-Z128_cap7.json: 1 outputs, 0 with a token, ctx e64225ee929298b8..
+ok   vec/t1-17-Z128.json: 1 outputs, 0 with a token, ctx e64225ee929298b8..
+bench-ctx-check: 24 vectors, 0 different

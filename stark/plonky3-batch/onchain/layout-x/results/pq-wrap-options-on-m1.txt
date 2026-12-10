@@ -1,0 +1,40 @@
+# research/pq-wrap/onchain/grade-a2.mjs (the generator with the layout-review options) on the M1 vector m1-s7-0-Z128_cap5
+# command: node grade-a2.mjs --nc 2 --per 3 --pad 0 [--opt X] --out <tmp> <vector>
+== options: none
+m1-s7-0-Z128_cap5.json: ACCEPTED 1 tx, 12 inputs (3 queries per QRY input), 98690 = 98690 B, whole-tx true, max 90.86% of an input's budget, op-cost (BCHN-adj.) 64105734, spec true, code 9294+9288 B, define 36844 B
+   tx0:HEAD: x1 unlocking 6454-6454 B, op (BCHN-adj.) 1307729-1307729, 25.17-25.17%
+   tx0:CODE1: x1 unlocking 9322-9322 B, op (BCHN-adj.) 5473945-5473945, 73.08-73.08%
+   tx0:CODE2: x1 unlocking 9316-9316 B, op (BCHN-adj.) 4983512-4983512, 66.57-66.57%
+   tx0:FIN: x1 unlocking 6462-6462 B, op (BCHN-adj.) 3756726-3756726, 72.21-72.21%
+   tx0:QRY: x8 unlocking 8322-8322 B, op (BCHN-adj.) 6068755-6078721, 90.71-90.86%
+== options: --opt sib
+m1-s7-0-Z128_cap5.json: ACCEPTED 1 tx, 12 inputs (3 queries per QRY input), 99924 = 99924 B, whole-tx true, max 84.1% of an input's budget, op-cost (BCHN-adj.) 61358164, spec true, code 9260+9260 B, define 36721 B
+   tx0:HEAD: x1 unlocking 6454-6454 B, op (BCHN-adj.) 1306789-1306789, 25.15-25.15%
+   tx0:CODE1: x1 unlocking 9288-9288 B, op (BCHN-adj.) 5473095-5473095, 73.33-73.33%
+   tx0:CODE2: x1 unlocking 9288-9288 B, op (BCHN-adj.) 4982668-4982668, 66.76-66.76%
+   tx0:FIN: x1 unlocking 6462-6462 B, op (BCHN-adj.) 3755910-3755910, 72.2-72.2%
+   tx0:QRY: x8 unlocking 8484-8484 B, op (BCHN-adj.) 5725740-5735706, 83.96-84.1%
+== options: --opt lad
+m1-s7-0-Z128_cap5.json: ACCEPTED 2 tx, 16 inputs (3 queries per QRY input), 68414 + 68042 = 136456 B, whole-tx true/true, max 77.14% of an input's budget, op-cost (BCHN-adj.) 63182664, spec true, code 9589+9596 B, define 38002 B
+   tx0:HEAD: x1 unlocking 6454-6454 B, op (BCHN-adj.) 1327613-1327613, 25.55-25.55%
+   tx0:CODE1: x1 unlocking 9617-9617 B, op (BCHN-adj.) 5495290-5495290, 71.12-71.12%
+   tx0:CODE2: x1 unlocking 9624-9624 B, op (BCHN-adj.) 5004870-5004870, 64.73-64.73%
+   tx0:FIN: x1 unlocking 8721-8721 B, op (BCHN-adj.) 4545276-4545276, 64.84-64.84%
+   tx0:QRY: x4 unlocking 8322-8322 B, op (BCHN-adj.) 5150720-5160686, 76.99-77.14%
+   tx1:HEAD: x1 unlocking 6454-6454 B, op (BCHN-adj.) 545246-545246, 10.49-10.49%
+   tx1:CODE1: x1 unlocking 9592-9592 B, op (BCHN-adj.) 239972-239972, 3.11-3.11%
+   tx1:CODE2: x1 unlocking 9599-9599 B, op (BCHN-adj.) 239979-239979, 3.11-3.11%
+   tx1:FIN: x1 unlocking 8721-8721 B, op (BCHN-adj.) 4545196-4545196, 64.84-64.84%
+   tx1:QRY: x4 unlocking 8322-8322 B, op (BCHN-adj.) 5150766-5159705, 76.99-77.12%
+== options: --opt sib,lad
+m1-s7-0-Z128_cap5.json: ACCEPTED 2 tx, 16 inputs (3 queries per QRY input), 69000 + 68628 = 137628 B, whole-tx true/true, max 71.29% of an input's budget, op-cost (BCHN-adj.) 60434840, spec true, code 9565+9558 B, define 37879 B
+   tx0:HEAD: x1 unlocking 6454-6454 B, op (BCHN-adj.) 1326865-1326865, 25.54-25.54%
+   tx0:CODE1: x1 unlocking 9593-9593 B, op (BCHN-adj.) 5494642-5494642, 71.29-71.29%
+   tx0:CODE2: x1 unlocking 9586-9586 B, op (BCHN-adj.) 5004208-5004208, 64.98-64.98%
+   tx0:FIN: x1 unlocking 8721-8721 B, op (BCHN-adj.) 4544652-4544652, 64.83-64.83%
+   tx0:QRY: x4 unlocking 8484-8484 B, op (BCHN-adj.) 4807897-4817863, 70.5-70.64%
+   tx1:HEAD: x1 unlocking 6454-6454 B, op (BCHN-adj.) 544622-544622, 10.48-10.48%
+   tx1:CODE1: x1 unlocking 9568-9568 B, op (BCHN-adj.) 239324-239324, 3.11-3.11%
+   tx1:CODE2: x1 unlocking 9561-9561 B, op (BCHN-adj.) 239317-239317, 3.12-3.12%
+   tx1:FIN: x1 unlocking 8721-8721 B, op (BCHN-adj.) 4544572-4544572, 64.83-64.83%
+   tx1:QRY: x4 unlocking 8484-8484 B, op (BCHN-adj.) 4807943-4816882, 70.5-70.63%

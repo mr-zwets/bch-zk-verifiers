@@ -1,0 +1,23 @@
+sha256 811e5af0ddd8e8a2171a46a66ee782652d093f372b72f85625f666e96115a60a
+bytes 6894984
+rustc 1.97.1 (8bab26f4f 2026-07-14)
+{
+  "crate": "pq-stark-batch-prover",
+  "files": [
+    "Cargo.lock",
+    "Cargo.toml",
+    "src/airs.rs",
+    "src/bench.rs",
+    "src/cfg.rs",
+    "src/dag.rs",
+    "src/main.rs",
+    "src/s2.rs",
+    "src/shape.rs",
+    "src/stmt.rs",
+    "src/tree.rs",
+    "src/wire.rs"
+  ],
+  "plonky3": "0d803737b681774186cd283b1fd2d8e493655c82",
+  "srcSha256": "365def0228d5d585afb05db486381cd639d3c3a8953c632f523a8fb0305dab35",
+  "version": "0.1.0"
+}

@@ -7,6 +7,8 @@
 //!                                              all five DESIGN-T8 S1 cases; exit 1 on any failure
 //!   pq-stark-batch-prover sets                 print the parameter sets
 //!   pq-stark-batch-prover s2 ...               Track 8 S2 statement-AIR acceptance (src/s2.rs)
+//!   pq-stark-batch-prover tree|vk|stmt|version benchmark interface (src/bench.rs, BENCH.md)
+//!   pq-stark-batch-prover defects ...          defective proofs of a true statement (src/defect.rs)
 //!
 //! Every vector is checked by decoding its bytes back into Plonky3's `BatchProof` and running
 //! Plonky3's own `verify_batch` on the decoded proof, with the transcript hash inputs recorded.
@@ -16,6 +18,7 @@ mod cfg;
 mod dag;
 mod shape;
 mod stmt;
+mod tree;
 mod wire;
 
 use std::time::Instant;
@@ -76,6 +79,7 @@ pub fn setup_seed_for(case_name: &str, seed: u64) -> Option<u64> {
     if case_name.starts_with("m1@") || case_name.starts_with("m2@") { Some(SETUP_SEED) } else { let _ = seed; None }
 }
 
+mod bench;
 mod s2;
 
 /// Smallest shift that puts every trace on a legal FRI height: log LDE > log_final + log_blowup
@@ -121,6 +125,8 @@ macro_rules! check_bytes {
         }
     }};
 }
+
+mod defect;
 
 struct Out {
     vector: Value,
@@ -549,13 +555,18 @@ fn main() {
                 std::process::exit(2);
             }
         },
+        Some("tree") => bench::cmd_tree(&args[2..]),
+        Some("vk") => bench::cmd_vk(&args[2..]),
+        Some("stmt") => bench::cmd_stmt(&args[2..]),
+        Some("defects") => defect::cmd_defects(&args[2..]),
+        Some("version") => bench::cmd_version(),
         Some("sets") => {
             for s in all_sets() {
                 println!("{}", serde_json::to_string(&s).unwrap());
             }
         }
         _ => {
-            eprintln!("usage: prove|accept|check|sets (see src/main.rs)");
+            eprintln!("usage: prove|accept|check|sets|s2|tree|vk|stmt|defects|version (see src/main.rs, BENCH.md)");
             std::process::exit(2);
         }
     }

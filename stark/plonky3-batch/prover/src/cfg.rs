@@ -8,12 +8,13 @@
 //! - Node hash:    CompressionFunctionFromHasher<Sha256, 2, 32> = SHA256(left || right)
 //!                 (NOT p3_sha256::Sha256Compress: that is the raw, unpadded SHA-256 compression
 //!                 function, which CashVM's OP_SHA256 cannot compute.)
-//! - Challenger:   SerializingChallenger64<Goldilocks, HashChallenger<u8, TapSha256, 32>>
+//! - Challenger:   SerializingChallenger64<Goldilocks, HashChallenger<u8, TapSha256, 32>>, inside
+//!                 `defect::DevChallenger`: a wrapper that delegates every call and deviates only
+//!                 while the `defects` command proves (src/defect.rs)
 //!                 (TapSha256 = SHA-256 that records its inputs, for the transcript logs)
 
 use std::cell::RefCell;
 
-use p3_challenger::{HashChallenger, SerializingChallenger64};
 use p3_commit::ExtensionMmcs;
 use p3_dft::Radix2DitParallel;
 use p3_field::extension::CubicTrinomialExtensionField;
@@ -62,7 +63,7 @@ impl CryptographicHasher<u8, [u8; 32]> for TapSha256 {
 
 pub type FieldHash = SerializingHasher<Sha256>;
 pub type Compress = CompressionFunctionFromHasher<Sha256, 2, 32>;
-pub type Challenger = SerializingChallenger64<Val, HashChallenger<u8, TapSha256, 32>>;
+pub type Challenger = crate::defect::DevChallenger;
 pub type Dft = Radix2DitParallel<Val>;
 
 pub type ValMmcs = MerkleTreeMmcs<Val, u8, FieldHash, Compress, 2, 32>;
@@ -101,7 +102,7 @@ pub struct Params {
 }
 
 pub fn challenger() -> Challenger {
-    Challenger::from_hasher(vec![], TapSha256)
+    crate::defect::DevChallenger(crate::defect::InnerChallenger::from_hasher(vec![], TapSha256))
 }
 
 fn fri_params<M>(s: &Params, mmcs: M) -> p3_fri::FriParameters<M> {

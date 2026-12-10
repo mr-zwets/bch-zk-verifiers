@@ -1,0 +1,416 @@
+{
+ "binary_sha256": "811e5af0ddd8e8a2171a46a66ee782652d093f372b72f85625f666e96115a60a",
+ "rayon_threads": "1",
+ "compared_with": "ref-dir binary-built-from-3f2c8c6-1-thread",
+ "vectors": 45,
+ "different": 0,
+ "different_single_table_or_non_zk": 0,
+ "different_multi_table_zk": 0,
+ "rows": [
+  {
+   "file": "vectors/P3/both_lookups_zk-PTZ.json",
+   "same": true,
+   "differs": [],
+   "proof_sha256": "85c22bc7e3906ba292a33d58a25782e222eaa27e9cdd173b38cb056885539128",
+   "instances": 2,
+   "zk": true,
+   "multi_table_zk": true
+  },
+  {
+   "file": "vectors/P3/mixed_preprocessed-PT.json",
+   "same": true,
+   "differs": [],
+   "proof_sha256": "c4b3499c9db18ba6fc44914967e89bf29451cb75a6ff0a847a0aed5459048150",
+   "instances": 2,
+   "zk": false,
+   "multi_table_zk": false
+  },
+  {
+   "file": "vectors/P3/periodic_air_zk-PTZ.json",
+   "same": true,
+   "differs": [],
+   "proof_sha256": "c5a67567f6a41bad29f48cd355bafd73fd60c71428c671f75636f4c0b8c31cf8",
+   "instances": 1,
+   "zk": true,
+   "multi_table_zk": false
+  },
+  {
+   "file": "vectors/P3/single_instance-PT.json",
+   "same": true,
+   "differs": [],
+   "proof_sha256": "6bb4ef55a2e35ca2cd97072e069b9d077af7512ab88be67a735dda8a8ee38c30",
+   "instances": 1,
+   "zk": false,
+   "multi_table_zk": false
+  },
+  {
+   "file": "vectors/P3/three_instances_mixed_sizes-PT.json",
+   "same": true,
+   "differs": [],
+   "proof_sha256": "df798dc9f6ea0da2abd38104214f8a4cc1e99af0727e0316941a439a9e2516c5",
+   "instances": 3,
+   "zk": false,
+   "multi_table_zk": false
+  },
+  {
+   "file": "vectors/Z128/both_lookups_zk-Z128-n1024.json",
+   "same": true,
+   "differs": [],
+   "proof_sha256": "333862d54d8fc368cf64b449d67d338277f662ec9089141f3e91804e32b38439",
+   "instances": 2,
+   "zk": true,
+   "multi_table_zk": true
+  },
+  {
+   "file": "vectors/Z128/both_lookups_zk-Z128.json",
+   "same": true,
+   "differs": [],
+   "proof_sha256": "26a6afd10e11a76ac8a3b734965596299842abf221caf6c277ccbda47e58d54e",
+   "instances": 2,
+   "zk": true,
+   "multi_table_zk": true
+  },
+  {
+   "file": "vectors/Z128/both_lookups_zk-Z128_cap5.json",
+   "same": true,
+   "differs": [],
+   "proof_sha256": "c87b4967bcbc8b7783323ece314c3738327f7af53023ce82152599abc2cf0c0a",
+   "instances": 2,
+   "zk": true,
+   "multi_table_zk": true
+  },
+  {
+   "file": "vectors/Z128/both_lookups_zk-Z128_zk0.json",
+   "same": true,
+   "differs": [],
+   "proof_sha256": "3d9d794b96ee83ee79fb5267873e13c5a56f7ec201ff005d8c49a12ff2e71f32",
+   "instances": 2,
+   "zk": false,
+   "multi_table_zk": false
+  },
+  {
+   "file": "vectors/Z128/both_lookups_zk-Z128g.json",
+   "same": true,
+   "differs": [],
+   "proof_sha256": "c1c9d51792549c1d98c8fe711818947b5e6d0dd3a765cb4ddd9b780809f625b9",
+   "instances": 2,
+   "zk": true,
+   "multi_table_zk": true
+  },
+  {
+   "file": "vectors/Z128/mixed_preprocessed-Z128.json",
+   "same": true,
+   "differs": [],
+   "proof_sha256": "0ae25fb1956a2e580c2607838ebd5da5e9a50aac264c4f21f01d7efe7ab0d19a",
+   "instances": 2,
+   "zk": true,
+   "multi_table_zk": true
+  },
+  {
+   "file": "vectors/Z128/mixed_preprocessed-Z128_cap5.json",
+   "same": true,
+   "differs": [],
+   "proof_sha256": "fc2c8f0023bdd04f45f1500de01a22de8fd6ca89c83069c04c1b81d01fc841e2",
+   "instances": 2,
+   "zk": true,
+   "multi_table_zk": true
+  },
+  {
+   "file": "vectors/Z128/mixed_preprocessed-Z128_zk0.json",
+   "same": true,
+   "differs": [],
+   "proof_sha256": "417a09bce5293293a5dcf3853f28c086e5f4fc0cfc56684dfa390797f02415c3",
+   "instances": 2,
+   "zk": false,
+   "multi_table_zk": false
+  },
+  {
+   "file": "vectors/Z128/mixed_preprocessed-Z128g.json",
+   "same": true,
+   "differs": [],
+   "proof_sha256": "1e775bf08985a67cac0dd31f3aaab3019d27c0a2c66077d07f8e1f7f10bbe079",
+   "instances": 2,
+   "zk": true,
+   "multi_table_zk": true
+  },
+  {
+   "file": "vectors/Z128/periodic_air_zk-Z128.json",
+   "same": true,
+   "differs": [],
+   "proof_sha256": "93f4d2de735b9346e3de321da5ba6a16b4df343b8975878de704eb9ba3d92e17",
+   "instances": 1,
+   "zk": true,
+   "multi_table_zk": false
+  },
+  {
+   "file": "vectors/Z128/periodic_air_zk-Z128_cap5.json",
+   "same": true,
+   "differs": [],
+   "proof_sha256": "62a32918d3ec6c50049cec58897eaa83e0859be01eeab8330091df8f5d6280a9",
+   "instances": 1,
+   "zk": true,
+   "multi_table_zk": false
+  },
+  {
+   "file": "vectors/Z128/periodic_air_zk-Z128_zk0.json",
+   "same": true,
+   "differs": [],
+   "proof_sha256": "d5c971c42aa5ec799d7e7c49cfcbffd830a10f1315f45750f81411336f41370a",
+   "instances": 1,
+   "zk": false,
+   "multi_table_zk": false
+  },
+  {
+   "file": "vectors/Z128/periodic_air_zk-Z128g.json",
+   "same": true,
+   "differs": [],
+   "proof_sha256": "0ecb4fd68581c68da3cdd69bec54ab3884e672fe615308e973e57cd33f3e2791",
+   "instances": 1,
+   "zk": true,
+   "multi_table_zk": false
+  },
+  {
+   "file": "vectors/Z128/single_instance-Z128-n1024.json",
+   "same": true,
+   "differs": [],
+   "proof_sha256": "dd9623dddc022e17019e88d2e91f1fa44152d1d43cff4b4be8a178942d3fdabf",
+   "instances": 1,
+   "zk": true,
+   "multi_table_zk": false
+  },
+  {
+   "file": "vectors/Z128/single_instance-Z128.json",
+   "same": true,
+   "differs": [],
+   "proof_sha256": "31aa10cc50f831be2fe0695b44bd7b70fd82a130f38f647f4613b4bded146d7b",
+   "instances": 1,
+   "zk": true,
+   "multi_table_zk": false
+  },
+  {
+   "file": "vectors/Z128/single_instance-Z128_cap5.json",
+   "same": true,
+   "differs": [],
+   "proof_sha256": "b6ad9e9a5fe9c33974948a1aeea6ef1c45f1a237af82aacae8952365a598e951",
+   "instances": 1,
+   "zk": true,
+   "multi_table_zk": false
+  },
+  {
+   "file": "vectors/Z128/single_instance-Z128_zk0.json",
+   "same": true,
+   "differs": [],
+   "proof_sha256": "600aa1219aad9155eacf4f95b8f6a19b070322136805baf48a6cccc55278a3d3",
+   "instances": 1,
+   "zk": false,
+   "multi_table_zk": false
+  },
+  {
+   "file": "vectors/Z128/single_instance-Z128g.json",
+   "same": true,
+   "differs": [],
+   "proof_sha256": "6184e4bfa49dbd59ac648704f934da678fad1a5b49bc2594fb730bff716a6dcf",
+   "instances": 1,
+   "zk": true,
+   "multi_table_zk": false
+  },
+  {
+   "file": "vectors/Z128/three_instances_mixed_sizes-Z128.json",
+   "same": true,
+   "differs": [],
+   "proof_sha256": "878d665aee6b459a1ccd029279a239d87fe7d259d1a3d2c71bf5464ed982923d",
+   "instances": 3,
+   "zk": true,
+   "multi_table_zk": true
+  },
+  {
+   "file": "vectors/Z128/three_instances_mixed_sizes-Z128_cap5.json",
+   "same": true,
+   "differs": [],
+   "proof_sha256": "83ef9c8b0d839c70c666c2a10b760337885dc04f92e3d000a0a88694b2c82b3c",
+   "instances": 3,
+   "zk": true,
+   "multi_table_zk": true
+  },
+  {
+   "file": "vectors/Z128/three_instances_mixed_sizes-Z128_zk0.json",
+   "same": true,
+   "differs": [],
+   "proof_sha256": "899d63ed74d2af3463f0353726cea02e75b57316017c7826dbbcc5214de7513b",
+   "instances": 3,
+   "zk": false,
+   "multi_table_zk": false
+  },
+  {
+   "file": "vectors/Z128/three_instances_mixed_sizes-Z128g-n1024.json",
+   "same": true,
+   "differs": [],
+   "proof_sha256": "135d128434c1ca3fcf79db8e4fd8b972d96b0cc625c8e33c7bdd33d65b356cfd",
+   "instances": 3,
+   "zk": true,
+   "multi_table_zk": true
+  },
+  {
+   "file": "vectors/Z128/three_instances_mixed_sizes-Z128g.json",
+   "same": true,
+   "differs": [],
+   "proof_sha256": "6e2e1f6bd9cdc6dab555174623c49bc1c1e6910bbcfc83291802600c7f81fb22",
+   "instances": 3,
+   "zk": true,
+   "multi_table_zk": true
+  },
+  {
+   "file": "vectors/S2/m1-0-Z128.json",
+   "same": true,
+   "differs": [],
+   "proof_sha256": "7cada8859fedf89a5de2365f21a4f6fd7df57d0c0c517f023bd9178a57828b45",
+   "instances": 1,
+   "zk": true,
+   "multi_table_zk": false
+  },
+  {
+   "file": "vectors/S2/m1-0-Z128_cap5.json",
+   "same": true,
+   "differs": [],
+   "proof_sha256": "238f20b74de8a0a5cfedcf9085b750ac1693fa0078e2809ac7e56cb5cf59ed24",
+   "instances": 1,
+   "zk": true,
+   "multi_table_zk": false
+  },
+  {
+   "file": "vectors/S2/m1-1073741823-Z128.json",
+   "same": true,
+   "differs": [],
+   "proof_sha256": "90cc821b5aee9a65ae2b41964c18fe1490f1daa1e96250f478e892e3b80310f5",
+   "instances": 1,
+   "zk": true,
+   "multi_table_zk": false
+  },
+  {
+   "file": "vectors/S2/m1-1073741823-Z128_cap5.json",
+   "same": true,
+   "differs": [],
+   "proof_sha256": "574594bd409fa149d34aa0811f2872fa9d4cc7e0dfee2c02d4194995b312863e",
+   "instances": 1,
+   "zk": true,
+   "multi_table_zk": false
+  },
+  {
+   "file": "vectors/S2/m1-723295799-Z128.json",
+   "same": true,
+   "differs": [],
+   "proof_sha256": "a41014512e2299e556e25b49b7e0dc1464ec2c316ac72258fd09d675a088a21b",
+   "instances": 1,
+   "zk": true,
+   "multi_table_zk": false
+  },
+  {
+   "file": "vectors/S2/m1-723295799-Z128_cap5.json",
+   "same": true,
+   "differs": [],
+   "proof_sha256": "e75197697e3d197d3b80307872f695b697d9823725d88ddb1a0d611064697a1e",
+   "instances": 1,
+   "zk": true,
+   "multi_table_zk": false
+  },
+  {
+   "file": "vectors/S2/m2-0-Z128g_cpow3_lpow8.json",
+   "same": true,
+   "differs": [],
+   "proof_sha256": "66a9d2eaa26ddefb72ecea0dd6339a76a78ec431225ede954343da4242ef0b4b",
+   "instances": 2,
+   "zk": true,
+   "multi_table_zk": true
+  },
+  {
+   "file": "vectors/S2/m2-1073741823-Z128g_cpow3_lpow8.json",
+   "same": true,
+   "differs": [],
+   "proof_sha256": "72ac12cc6a60a69518db9397fc5d24f8483f50ca5dd5e10619b63254d8a7d09d",
+   "instances": 2,
+   "zk": true,
+   "multi_table_zk": true
+  },
+  {
+   "file": "vectors/S2/m2-723295799-Z128g_cpow3_lpow8.json",
+   "same": true,
+   "differs": [],
+   "proof_sha256": "bb0b8e47df3e0f20e7b8e92c5f709cff1e93ed73097bd772189b41a81e17327b",
+   "instances": 2,
+   "zk": true,
+   "multi_table_zk": true
+  },
+  {
+   "file": "vectors/S4/m1-s4-0-Z128.json",
+   "same": true,
+   "differs": [],
+   "proof_sha256": "b32e06f8a7cdeffd247396f3076d4731ead84630695f021187e63f803236101f",
+   "instances": 1,
+   "zk": true,
+   "multi_table_zk": false
+  },
+  {
+   "file": "vectors/S4/m1-s4-1-Z128.json",
+   "same": true,
+   "differs": [],
+   "proof_sha256": "bf1ee0477d6226be2b1e6beb1f9056b9779adc088a2002de3bdf603819d7c9a1",
+   "instances": 1,
+   "zk": true,
+   "multi_table_zk": false
+  },
+  {
+   "file": "vectors/S4/m1-s4-2-Z128.json",
+   "same": true,
+   "differs": [],
+   "proof_sha256": "17f7d57d7642299d3aea5ea9f358644d113cc6056d06874f6dc913be3cfea12e",
+   "instances": 1,
+   "zk": true,
+   "multi_table_zk": false
+  },
+  {
+   "file": "vectors/S5/m2-s5-0-Z128g_cpow3_lpow8.json",
+   "same": true,
+   "differs": [],
+   "proof_sha256": "1806aeb964868aaed6103b40a91f29928f1550112f71a83869f25d6a1c360aa5",
+   "instances": 2,
+   "zk": true,
+   "multi_table_zk": true
+  },
+  {
+   "file": "vectors/S5/m2-s5-1-Z128g_cpow3_lpow8.json",
+   "same": true,
+   "differs": [],
+   "proof_sha256": "ec32f2a5950d89f7664f277b9a8462b9eb6d7c0e70756f60e7f9d9fc65891d2a",
+   "instances": 2,
+   "zk": true,
+   "multi_table_zk": true
+  },
+  {
+   "file": "vectors/S7/m1-s7-0-Z128_cap5.json",
+   "same": true,
+   "differs": [],
+   "proof_sha256": "23100cd74b9dc317e6b4c5fb9f9ef44db8d796721df4fa8302cb2ef4892b9d44",
+   "instances": 1,
+   "zk": true,
+   "multi_table_zk": false
+  },
+  {
+   "file": "vectors/S7/m1-s7-1-Z128_cap5.json",
+   "same": true,
+   "differs": [],
+   "proof_sha256": "8853d42d2cb8cfb73e9f57c06d92fa4d70a68f3275fa632204c0d0fce8f0f0db",
+   "instances": 1,
+   "zk": true,
+   "multi_table_zk": false
+  },
+  {
+   "file": "vectors/S7/m1-s7-2-Z128_cap5.json",
+   "same": true,
+   "differs": [],
+   "proof_sha256": "b17b70ef5eec8ecb10e5e7fb8f27c5f213ee52a50cf0b4f5f257882eb16fc8c5",
+   "instances": 1,
+   "zk": true,
+   "multi_table_zk": false
+  }
+ ]
+}

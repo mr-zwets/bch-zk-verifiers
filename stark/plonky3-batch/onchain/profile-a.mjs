@@ -7,7 +7,7 @@
 //   FIN   entry, transcript, DEEP point constants, A sums (alpha' ladder over the 94 opened values), TBL serialization
 //   QRY   entry (R, parses, TBL), alpha' ladder and row keys, constants (fold columns, tables, final polynomial), the
 //         queries (x, DEEP, folds, final polynomial, full paths)
-// Writes results/profile-a.json.  usage: node profile-a.mjs VECTOR.json
+// Writes results/profile-a.json (or --out FILE).  usage: node profile-a.mjs VECTOR.json [--out FILE] [--per N]
 import {writeFileSync} from 'node:fs';
 import {readVector} from './layoutn.mjs';
 import {vkxA} from './modela.mjs';
@@ -17,7 +17,8 @@ import {evaluate} from './vm.mjs';
 const path = process.argv[2];
 const v = readVector(path); const vk = vkxA(v); const pis = v.public_values.flat().map(BigInt);
 const outputs = v.s4_outputs.map((o) => ({lockingBytecode: Uint8Array.from(Buffer.from(o.lockingBytecode, 'hex')), valueSatoshis: BigInt(o.valueSatoshis)}));
-const per = Array.from({length: Math.ceil(vk.Q / 3)}, (_, i) => Math.min(3, vk.Q - 3 * i));
+const PER = process.argv.includes('--per') ? +process.argv[process.argv.indexOf('--per') + 1] : 3;
+const per = Array.from({length: Math.ceil(vk.Q / PER)}, (_, i) => Math.min(PER, vk.Q - PER * i));
 const plan = makePlanA(vk, [per]);
 const sp = spendA(vk, plan, Buffer.from(v.proof_hex, 'hex'), pis, outputs, {gen: {markers: true}});
 const tx = sp.txs[0];
@@ -46,4 +47,4 @@ for (let i = 0; i < tx.transaction.inputs.length; i++) {
   rows.push({input: i, role, unlocking: tx.transaction.inputs[i].unlockingBytecode.length, opStd: total, opBchnAdjusted: total + sp.pg.defineBytes, phases: phase});
   console.log(`in${i} ${role}: op ${total} (+${sp.pg.defineBytes} define bytes) ${Object.entries(phase).map(([k, x]) => `${k} ${x}`).join(', ')}`);
 }
-writeFileSync(new URL('./results/profile-a.json', import.meta.url), JSON.stringify({vector: path.split('/').pop(), plan: plan.txs, parts: plan.parts, code: sp.pg.code.map((c) => c.length), redeem: sp.pg.redeem.length, fnSizes: sp.pg.fnSizes, dag: sp.pg.g.dagStats, rows}, null, 1) + '\n');
+writeFileSync(process.argv.includes('--out') ? process.argv[process.argv.indexOf('--out') + 1] : new URL('./results/profile-a.json', import.meta.url), JSON.stringify({vector: path.split('/').pop(), plan: plan.txs, parts: plan.parts, code: sp.pg.code.map((c) => c.length), redeem: sp.pg.redeem.length, fnSizes: sp.pg.fnSizes, dag: sp.pg.g.dagStats, rows}, null, 1) + '\n');

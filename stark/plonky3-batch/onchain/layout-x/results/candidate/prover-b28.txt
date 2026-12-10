@@ -1,0 +1,5 @@
+public statement 00, RAYON_NUM_THREADS=6: prove_ms 6579 peak_rss_kb_after_prove 8658936 proof 67456 B
+public statement 00, RAYON_NUM_THREADS=1: prove_ms 26580 peak_rss_kb_after_prove 8657168 proof 67456 B
+public statement 03, RAYON_NUM_THREADS=6: prove_ms 11087 peak_rss_kb_after_prove 8659628 proof 68224 B
+public statement 03, RAYON_NUM_THREADS=1: prove_ms 50549 peak_rss_kb_after_prove 8656988 proof 68224 B
+16 fresh proofs of the scoring run (6 threads): 227.9 s
