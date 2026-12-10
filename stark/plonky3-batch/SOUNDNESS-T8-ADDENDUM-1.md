@@ -836,3 +836,46 @@ the three trace-cell cases get the same bytes from both encoders, so only they a
 the script through the gate. To do (bench RULES §11 item 7): `encodeA` writes the proof's values and
 the hints computed from them whatever the model's verdict, and both entries are exported and scored
 again.
+
+**15.6 The encoder gives no verdict; the measurement of 15.5 through the bench's gate (2026-12-10).**
+The to-do of 15.5 is done. It changes no lemma and no verifier byte.
+
+- `encodeA` (`onchain/modela.mjs`) writes the proof's own values and the hints computed from them
+  whatever the model's verdict. `transcriptN` and `runQueryN` (`onchain/modeln.mjs`) take
+  `{unjudged: true}`: a failed check (a PoW word that is not zero, a sample that is not below p, a
+  hint, the fold against the final polynomial) is recorded and the replay goes on. So ACC, TBL, PER,
+  the query indices, the hints and the commit-phase paths of a rejected proof come from that proof.
+  The model's verdict is the separate field `reject`, which `verifyModelA` and the test tools read.
+  `encodeN`, the encoder of layout n, is unchanged; no bench entry uses it.
+- Honest encodings are the same bytes. Compared, old encoder against new, on every honest proof on
+  the machine for each entry's set (the 24 public statements and the fresh statements in the bench's
+  cache: 77 proof files for the baseline, 73 for this candidate): every unlocking identical. Also
+  `grade-x.mjs` without options and with the candidate's options on the three S7 statements (output
+  equal to `results/grade-x-base.txt` and `results/grade-x-p1.txt`), `check-trace.mjs` 36 of 36
+  inputs, and both exporters with `--check` against the bench entries (16 files identical each; the
+  files that changed against the earlier export are `encode.mjs`, the two model files under `lib/`
+  and `SOURCE.json`; `code/`, `plan.json`, `layout.json` and `vk.json` did not).
+- The prover is untouched, so its source hash and every vector are the same.
+- The bench scored both entries again (zk-verifier-bench `stark/DEVIATIONS.md` §26): 83,932 B for
+  the candidate, 100,340 B for the baseline, unchanged. Its `score.json` now names every input that
+  rejects each defective proof. For public statement 0 and for the first fresh statement, the
+  candidate and the baseline alike:
+
+| defective proof | inputs that reject, through the bench's gate | owner (§9) |
+|---|---|---|
+| a changed trace cell (3) | input 0 (HEAD) | HEAD's comparison of the constraint sum |
+| PoW witness not ground (batch, commit, query) | inputs 0 to 3 (HEAD, CODE 1, CODE 2, FIN) | TRN, which runs in those four inputs |
+| fold with β + 1 | every query input (4 to 9; baseline 4 to 11) | QRY |
+| openings batched with α′ + 1 | every query input | QRY |
+
+  This is the right column of 15.5, now measured with the entry's own encoder and by the scorer, and
+  pinned by a test of the bench (`src/stark/defect-owners.test.ts`). No input that does not hold the
+  check rejects. So the reading of 15.2 holds for the constraint check, the three PoW checks, the fold
+  comparison and the reduced opening: a script that made none of the four PoW checks of a site would
+  accept that case (reasoned; no such script was built). A script that lost the check in some of the
+  four inputs would still be rejected by the others; the list in `score.json` would then be shorter,
+  which a review can see and the gate does not test.
+- The node run of 15.1 was made again for the new entry files: 40 of 40 runs accepted both ways, 98
+  tampered transactions refused, no difference between libauth and BCHN.
+
+The open list after 15.4 stands.
