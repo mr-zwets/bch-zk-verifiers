@@ -89,7 +89,7 @@ put('layout.json', json({
   source: `bch-zk-verifiers stark/plonky3-batch/onchain/layout-x (genx.mjs, layoutx.mjs), options ${OPTSTR || 'none'}, plan 1tx, set ${SET}, ROOT of tree T0`,
   locking: 'code/R.hex', blobs: pg.code.map((_, j) => `code/blob${j + 1}.hex`),
   opt: OPT, nc: plan.nc, parts: plan.parts, allParts: allParts(plan), txs: plan.txs, hItems: pg.hItems.map(([k]) => k),
-  pub: !!pg.pub, ...(pg.pub ? {perOrder: pg.perOrder} : {}), ...(pg.pert ? {pert: true} : {}), ...(pg.mfin ? {mfin: true} : {}),
+  pub: !!pg.pub, ...(pg.pub ? {perOrder: pg.perOrder} : {}), ...(pg.pert ? {pert: true} : {}), ...(pg.mfin ? {mfin: true} : {}), ...(pg.flat ? {flat: true} : {}),
 }));
 put('vk.json', JSON.stringify({set: vkFile.params, shape: vkFile.shape, dag: vkFile.dag, preprocessed_commitment: vkFile.preprocessedCommitment}) + '\n');
 put('encode.mjs', readFileSync(join(here, 'entry/encode.mjs')));

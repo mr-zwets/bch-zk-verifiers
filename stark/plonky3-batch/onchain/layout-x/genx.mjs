@@ -35,7 +35,7 @@ import {encodeDataPush} from '@bitauth/libauth';
 import {readFileSync} from 'node:fs';
 import {compactTable, tokens} from './compact.mjs';
 const PROFILE_FILE = new URL('./exec-profile.json', import.meta.url).pathname;
-const profileKey = (opt = {}) => Object.entries(opt).filter(([k]) => !/^(compact|l[hcfq]|maxN)$/.test(k)).sort().map(([k, v]) => `${k}=${v}`).join(',') || 'base';
+const profileKey = (opt = {}) => Object.entries(opt).filter(([k]) => !/^(compact|l[hcfq]|maxN|c2p)$/.test(k)).sort().map(([k, v]) => `${k}=${v}`).join(',') || 'base';
 const unrle = (r) => r.flatMap(([x, n]) => Array(n).fill(x));
 let profiles = null;
 
@@ -73,9 +73,10 @@ export function buildA(vk, pis, plan, opts = {}) {
   const X = plan.opt ?? {};   // layout experiment options (NOTES.md); none = the baseline generator
   // opt.pub: CODE 1 publishes PER, the periodic columns at zeta (push between its blob and ACC), and checks it; the
   // other inputs that evaluate constraints (CODE j > 1, HEAD with opt.hpart) read PER instead of recomputing it
-  const PUB = !!X.pub, PERT = !!X.pert, MFIN = !!X.mfin, HPER = !!X.hper, DDF = !!X.ddf, R50 = !!X.r50;
+  const PUB = !!X.pub, PERT = !!X.pert, MFIN = !!X.mfin, HPER = !!X.hper, DDF = !!X.ddf, R50 = !!X.r50, FLAT = !!X.flat;
   if (PUB && T > 1) throw new Error('opt.pub: one-transaction plans only');
   if (MFIN && T > 1) throw new Error('opt.mfin: one-transaction plans only');
+  if (FLAT && !MFIN) throw new Error('opt.flat: requires opt.mfin');
   if (R50 && nc !== 1) throw new Error('opt.r50: nc=1 only');
   let perOrder = null;   // periodic column indices in the order of the packed rows (set when AIRPRE is built)
   if (T > 1 && !thread) throw new Error('plan: several transactions need the NFT thread');
@@ -92,7 +93,7 @@ export function buildA(vk, pis, plan, opts = {}) {
   // opt.dag1b: 1-byte triple stack indices (0..127 -> 3*q) and 1-byte LDB/CK1/MK1 operands
   // opt.soz: zero-run/LZ77 compression of vk.SO transcript separators and 0 <n> NUM2BIN for zero buffers / BIAS
   // opt.qloop: looped row-unpack (F.RDV), looped DEEP dot product, and looped QROLE row-key assembly
-  const g = makeGenN(vk, stmt, {...opts, keepG: true, ...(X.dagChunk ? {dagChunk: X.dagChunk} : {}), ...(X.dag1b ? {dag1b: true} : {}), ...(X.dagfast ? {dagfast: true} : {}), ...(X.soz ? {soz: true} : {}), ...(X.qloop ? {qloop: true} : {})});
+  const g = makeGenN(vk, stmt, {...opts, keepG: true, ...(X.dagChunk ? {dagChunk: X.dagChunk} : {}), ...(X.dag1b ? {dag1b: true} : {}), ...(X.dagfast ? {dagfast: true} : {}), ...(X.foldloop ? {foldloop: true} : {}), ...(X.qdeep ? {qdeep: true} : {}), ...(X.pack18 ? {pack18: true} : {}), ...(X.qtrim ? {qtrim: true} : {}), ...(X.soz ? {soz: true} : {}), ...(X.qloop ? {qloop: true} : {})});
   const {D, h, Q, F, fns, defFn, mark, tblFn} = g;
   const I = vk.inst[0], e8 = 8 * D, NR = vk.logArities.length;
   const zeta = names('ze', D), alpha = names('al', D);
@@ -119,11 +120,42 @@ export function buildA(vk, pis, plan, opts = {}) {
     if (F[key]) return F[key];
     const s = new Stk([]);
     s.raw([index, 'INPUTBYTECODE'], 0, ['U']);
-    for (const [x, len] of items) { const pf = pushPrefix(len); s.raw([pf.length, 'SPLIT', 'SWAP', Uint8Array.from(pf), 'EQUALVERIFY', len, 'SPLIT'], 1, [x, 'U']); }
+    const big = items.filter(([, len]) => len >= 256 && len <= 65535);
+    const small = items.filter(([, len]) => len >= 2 && len <= 75);
+    if (X.qtrim && MFIN && key === 'PARSE_H' && big.length + small.length === items.length && items.slice(0, big.length).every(([, l]) => l >= 256)) {
+      const bigLens = Buffer.concat(big.map(([, l]) => Buffer.from([l & 255, l >> 8])));
+      const smallLens = Buffer.from(small.map(([, l]) => l));
+      s.code.push(...asm(bigLens, 'BEGIN', 2, 'SPLIT', 'SWAP', 'DUP', Uint8Array.of(0x4d), 'SWAP', 'CAT', 'TOALTSTACK', B0, 'CAT', 'BIN2NUM', 'ROT', 3, 'SPLIT', 'SWAP', 'FROMALTSTACK', 'EQUALVERIFY', 'SWAP', 'SPLIT', 'ROT', 'SIZE', 'NOT', 'UNTIL', 'DROP'));
+      s.code.push(...asm(smallLens, 'BEGIN', 1, 'SPLIT', 'SWAP', 'DUP', 'TOALTSTACK', B0, 'CAT', 'BIN2NUM', 'ROT', 1, 'SPLIT', 'SWAP', 'FROMALTSTACK', 'EQUALVERIFY', 'SWAP', 'SPLIT', 'ROT', 'SIZE', 'NOT', 'UNTIL', 'DROP'));
+      s.st.splice(s.st.length - 1, 1, ...items.map(([x]) => x), 'U');
+    } else {
+      for (const [x, len] of items) { const pf = pushPrefix(len); s.raw([pf.length, 'SPLIT', 'SWAP', Uint8Array.from(pf), 'EQUALVERIFY', len, 'SPLIT'], 1, [x, 'U']); }
+    }
     s.raw([new Uint8Array(0), 'EQUALVERIFY'], 1);
     return (F[key] = defFn(key, s.bytes()));
   };
-  const parseHead = (S) => S.raw([parser('PARSE_H', 0, hItems), 'INVOKE'], 0, hNames);
+  const hTotalLen = hItems.reduce((a, [, l]) => a + l, 0);
+  if (FLAT && hTotalLen > 10_000) throw new Error(`opt.flat: HEAD blob ${hTotalLen} B > 10000`);
+  const splitHead = (S) => {
+    if (!F.SPLIT_H) {
+      const s = new Stk(['HB']);
+      for (let i = 0; i < hItems.length - 1; i++) s.raw([hItems[i][1], 'SPLIT'], 1, [hItems[i][0], 'HB']);
+      s.rename('HB', hItems[hItems.length - 1][0]);
+      F.SPLIT_H = defFn('SPLIT_H', s.bytes());
+    }
+    S.raw([F.SPLIT_H, 'INVOKE'], 1, hNames);
+  };
+  const parseHead = (S) => {
+    if (FLAT) {
+      if (!F.PARSE_H) {
+        const pf = pushPrefix(hTotalLen), s = new Stk([]);
+        s.raw([0, 'INPUTBYTECODE', pf.length, 'SPLIT', 'SWAP', Uint8Array.from(pf), 'EQUALVERIFY', hTotalLen, 'SPLIT', new Uint8Array(0), 'EQUALVERIFY'], 0, ['HB']);
+        splitHead(s);
+        F.PARSE_H = defFn('PARSE_H', s.bytes());
+      }
+      S.raw([F.PARSE_H, 'INVOKE'], 0, hNames);
+    } else S.raw([parser('PARSE_H', 0, hItems), 'INVOKE'], 0, hNames);
+  };
   // opt.pub: PER from CODE 1's unlocking. CODE 1 pins DEPTH 3 and the sizes of PER and ACC, so its unlocking ends
   // with the PER push and the ACC push (25 B); both push headers are checked here
   const parsePer = (S) => {
@@ -138,7 +170,9 @@ export function buildA(vk, pis, plan, opts = {}) {
   // transcript: NF lanes (< p), CTX lanes (< 2^56), then the S5 transcript (keeps ROOTS OOD FROOTS FIN; G kept)
   const trn = (S) => shared(S, 'TRN', tRegion, (s) => {
     s.pick('NF'); s.raw(['BEGIN', 8, 'SPLIT', 'SWAP', B0, 'CAT', 'BIN2NUM', 'DUP', P, 'LESSTHAN', 'VERIFY', 'SWAP', 'SIZE', 'NOT', 'UNTIL', 'DROP'], 1, names('nf', 4));
-    s.roll('CTXW'); s.raw(['SIZE', 32, 'NUMEQUALVERIFY', ...[0, 1, 2, 3].map((k) => ['DUP', 8 * k + 7, 'SPLIT', 'NIP', 1, 'SPLIT', 'DROP', B0, 'EQUALVERIFY']).flat()], 1, ['CTXB']);
+    s.roll('CTXW');
+    if (X.dp1) s.raw(['SIZE', 32, 'NUMEQUALVERIFY', 'DUP', 'BEGIN', 7, 'SPLIT', 'NIP', 1, 'SPLIT', 'SWAP', B0, 'EQUALVERIFY', 'SIZE', 'NOT', 'UNTIL', 'DROP'], 1, ['CTXB']);
+    else s.raw(['SIZE', 32, 'NUMEQUALVERIFY', ...[0, 1, 2, 3].map((k) => ['DUP', 8 * k + 7, 'SPLIT', 'NIP', 1, 'SPLIT', 'DROP', B0, 'EQUALVERIFY']).flat()], 1, ['CTXB']);
     g.transcript(s);
   });
   const extractVals = (S, k, n, base) => {
@@ -178,11 +212,10 @@ export function buildA(vk, pis, plan, opts = {}) {
       compileSlp(s, b.prog, {keep: [...s.st, ...[...needZ].flatMap((k) => zp[k]), ...D1]});
     }
     const bi = new PB(D, F);
+    const zh = needSel ? subBase(bi, zp[I.logN], 1n) : null;
     const D2 = subBase(bi, zeta, inv(I.gN));
     const Dd = bi.mul(D1, D2, names('Dd', D));
     if (needSel) {
-      const zN = zp[I.logN];
-      const zh = subBase(bi, zN, 1n);
       bi.mul(zh, D2, names('sf', D)); bi.mul(zh, D1, names('sl', D)); bi.mul(Dd, D2, names('st', D));
     }
     compileSlp(s, bi.prog, {keep: [...s.st, ...Dd, ...(needSel ? [...names('sf', D), ...names('sl', D), ...names('st', D)] : [])]});
@@ -249,7 +282,10 @@ export function buildA(vk, pis, plan, opts = {}) {
         }
       }
       const nBool = usePerb ? boolAll.length : 0;
-      const order = [...(usePerb ? boolAll.map(([, k]) => k) : []), ...valOrder];
+      const splitBool = !!(X.pertree && usePerb && X.pack18 && nBool >= 2);
+      const order = splitBool
+        ? [boolAll[0][1], ...valOrder, ...boolAll.slice(1).map(([, k]) => k)]
+        : [...(usePerb ? boolAll.map(([, k]) => k) : []), ...valOrder];
       const cols = order.map((k) => [I.periodic[k], k]), nC = cols.length;
       perOrder = order;
       const SP = (X.pertree || X.per17) && usePerb ? 17 : SB;
@@ -337,15 +373,21 @@ export function buildA(vk, pis, plan, opts = {}) {
         s.push(pw(om, BigInt(m - (half - 1))), 'rot');
         s.push(bm0, 'bm0'); s.push(bm1, 'bm1');
         const stLeaf = [...names('ty0_', D), 'cks', ...names('pk', D), 'rot', 'bm0', 'bm1'];
-        const ZSP = X.soz ? [0, SP - 8, 'NUM2BIN'] : [new Uint8Array(SP - 8)];
+        const ZSP = (X.soz && !X.pack18) ? [0, SP - 8, 'NUM2BIN'] : [new Uint8Array(SP - 8)];
         if (!F.ACC_ROW) F.ACC_ROW = defFn('ACC_ROW', localFn(['cks', ...names('pk', D), 'bm', ...names('L', D)], (t) => {
           t.roll('cks');
           t.raw([1, 'SPLIT', 'SWAP', 'BIN2NUM', 'SPLIT'], 1, ['row', 'cks']);
           t.roll('row');
-          t.raw(['SIZE', 'IF', 0, nBool * SP, 'NUM2BIN', 'SWAP', 'BEGIN', 8, 'SPLIT', 'SWAP', ...ZSP, 'CAT', 'ROT', 'SWAP', 'CAT', 'SWAP', 'SIZE', 'NOT', 'UNTIL', 'DROP', 'BIN2NUM', 'ELSE', 'DROP', 0, 'ENDIF'], 1, ['K']);
+          const preZ = splitBool ? SP : nBool * SP;
+          t.raw(['SIZE', 'IF', 0, preZ, 'NUM2BIN', 'SWAP', 'BEGIN', 8, 'SPLIT', 'SWAP', ...ZSP, 'CAT', 'ROT', 'SWAP', 'CAT', 'SWAP', 'SIZE', 'NOT', 'UNTIL', 'DROP', 'BIN2NUM', 'ELSE', 'DROP', 0, 'ENDIF'], 1, ['K']);
           t.roll('bm'); t.raw(['DUP', 4, 'MOD', 'SWAP', 2, 'RSHIFTNUM', 'SWAP'], 1, ['bm', 'bs']);
-          t.roll('K'); t.push(1, 'one'); t.roll('bs');
-          t.raw(['DUP', 'IF', '1SUB', 8 * SP, 'MUL', 'LSHIFTNUM', 'ADD', 'ELSE', '2DROP', 'ENDIF'], 3, ['K']);
+          if (splitBool) {
+            t.roll('K'); t.roll('bs');
+            t.raw(['DUP', 'IF', 'DUP', 1, 'NUMEQUAL', 'IF', 'DROP', '1ADD', 'ELSE', valOrder.length - 1, 'ADD', 8 * SP, 'MUL', 1, 'SWAP', 'LSHIFTNUM', 'ADD', 'ENDIF', 'ELSE', 'DROP', 'ENDIF'], 2, ['K']);
+          } else {
+            t.roll('K'); t.push(1, 'one'); t.roll('bs');
+            t.raw(['DUP', 'IF', '1SUB', 8 * SP, 'MUL', 'LSHIFTNUM', 'ADD', 'ELSE', '2DROP', 'ENDIF'], 3, ['K']);
+          }
           for (let c = 0; c < D; c++) { t.roll('L' + c); t.pick('K'); t.raw(['MUL'], 2, ['t']); t.roll('pk' + c); t.raw(['ADD'], 2, ['pk' + c]); }
           t.drop('K');
           t.arrange(['cks', ...names('pk', D), 'bm']);
@@ -553,17 +595,34 @@ export function buildA(vk, pis, plan, opts = {}) {
     // DEEP point constants (genn consts, first block)
     if (X.floop) {
       if (!F.DEEP_PT) {
+        if (X.dp1 && !F.DET2) {
+          const bd = new PB(D, F);
+          const p1 = bd.mm('a', 'b'), p2 = bd.mm('c', 'd');
+          bd.red(add(sub(V(p1), V(p2)), K(P)), 'o');
+          F.DET2 = defFn('DET2', localFn(['a', 'b', 'c', 'd'], (t) => { compileSlp(t, bd.prog, {keep: ['o']}); return ['o']; }));
+        }
         F.DEEP_PT = defFn('DEEP_PT', localFn(names('z', D), (t) => {
           const b = new PB(D, F);
           const z = names('z', D);
           const cols = [z]; for (let k = 1; k < D; k++) cols.push(mulU(D, cols[k - 1].map(ex)).map((x) => b.red(x)));
           const M = (i, j) => V(cols[j][i]);
+          const Mn = (i, j) => cols[j][i];
           b.red(add(add(M(0, 0), M(1, 1)), M(2, 2)), 'nt');
-          const m2 = (i, j) => add(mul(M(i, i), M(j, j)), K(P * P)), s2 = (i, j) => mul(M(i, j), M(j, i));
-          b.red(sub(add(add(m2(0, 1), m2(0, 2)), m2(1, 2)), add(add(s2(0, 1), s2(0, 2)), s2(1, 2))), 'nc');
-          const minor = (a, bb, c, d) => sub(add(mul(M(a[0], a[1]), M(bb[0], bb[1])), K(P * P)), mul(M(c[0], c[1]), M(d[0], d[1])));
-          const det = sub(add(add(mul(M(0, 0), R(minor([1, 1], [2, 2], [1, 2], [2, 1]))), mul(M(0, 2), R(minor([1, 0], [2, 1], [1, 1], [2, 0])))), K(P * P)), mul(M(0, 1), R(minor([1, 0], [2, 2], [1, 2], [2, 0]))));
-          b.red(det, 'nd');
+          if (X.dp1) {
+            const d2 = (a, bb, c, d) => b.call(F.DET2, [Mn(a[0], a[1]), Mn(bb[0], bb[1]), Mn(c[0], c[1]), Mn(d[0], d[1])], 1)[0];
+            const c01 = d2([0, 0], [1, 1], [0, 1], [1, 0]), c02 = d2([0, 0], [2, 2], [0, 2], [2, 0]), c12 = d2([1, 1], [2, 2], [1, 2], [2, 1]);
+            b.red(add(add(V(c01), V(c02)), V(c12)), 'nc');
+            const t0 = b.mm(Mn(0, 0), c12);
+            const t2 = b.mm(Mn(0, 2), d2([1, 0], [2, 1], [1, 1], [2, 0]));
+            const t1 = b.mm(Mn(0, 1), d2([1, 0], [2, 2], [1, 2], [2, 0]));
+            b.red(add(sub(add(V(t0), V(t2)), V(t1)), K(P)), 'nd');
+          } else {
+            const m2 = (i, j) => add(mul(M(i, i), M(j, j)), K(P * P)), s2 = (i, j) => mul(M(i, j), M(j, i));
+            b.red(sub(add(add(m2(0, 1), m2(0, 2)), m2(1, 2)), add(add(s2(0, 1), s2(0, 2)), s2(1, 2))), 'nc');
+            const minor = (a, bb, c, d) => sub(add(mul(M(a[0], a[1]), M(bb[0], bb[1])), K(P * P)), mul(M(c[0], c[1]), M(d[0], d[1])));
+            const det = sub(add(add(mul(M(0, 0), R(minor([1, 1], [2, 2], [1, 2], [2, 1]))), mul(M(0, 2), R(minor([1, 0], [2, 1], [1, 1], [2, 0])))), K(P * P)), mul(M(0, 1), R(minor([1, 0], [2, 2], [1, 2], [2, 0]))));
+            b.red(det, 'nd');
+          }
           b.red(add(sub(V(z[0]), V('nt')), K(P)), 'nB0'); b.let(V(z[1]), 'nB1'); b.let(V(z[2]), 'nB2');
           const z2 = b.sq(z); const tz = b.mulF(z, 'nt');
           const cc = b.sub(z2, tz);
@@ -678,9 +737,20 @@ export function buildA(vk, pis, plan, opts = {}) {
   const roles = new Map();   // `${kind}:${index}` -> body
   // HEAD
   const headRole = (kind) => {
-    const S = new Stk([...hNames]);
-    S.emit('DEPTH', hNames.length, 'NUMEQUALVERIFY');
-    for (const [x, len] of hItems) { S.pick(x); S.raw(['SIZE', 'NIP', len, 'NUMEQUALVERIFY'], 1); }
+    const S = new Stk(FLAT ? ['HB'] : [...hNames]);
+    if (FLAT) {
+      S.emit('DEPTH', 1, 'NUMEQUALVERIFY');
+      S.raw(['SIZE', hTotalLen, 'NUMEQUALVERIFY'], 0);
+      splitHead(S);
+    } else {
+      S.emit('DEPTH', hNames.length, 'NUMEQUALVERIFY');
+      if (X.qtrim && MFIN) {
+        const lens = Buffer.concat(hItems.map(([, len]) => Buffer.from([len & 255, len >> 8])));
+        S.code.push(...asm(lens, hItems.length, 'BEGIN', 'SWAP', 2, 'SPLIT', 'SWAP', B0, 'CAT', 'BIN2NUM', 2, 'PICK', 2, 'ADD', 'PICK', 'SIZE', 'NIP', 'NUMEQUALVERIFY', 'SWAP', '1SUB', 'DUP', 'NOT', 'UNTIL', '2DROP'));
+      } else {
+        for (const [x, len] of hItems) { S.pick(x); S.raw(['SIZE', 'NIP', len, 'NUMEQUALVERIFY'], 1); }
+      }
+    }
     if (kind === T - 1 && plan.ctx !== 'witness') { S.pick('CTXW'); S.raw([{raw: ctxCode()}, 'EQUALVERIFY'], 1); }
     if (!MFIN) { parseFin(S); S.drop('TBL'); }
     mark(S, 'entry');
@@ -713,9 +783,9 @@ export function buildA(vk, pis, plan, opts = {}) {
         }
         const zN = zp[I.logN], zh = names('zh', D), Dd = names('qd', D);
         // align zN/zh/Dd and all subsequent triples to 0 mod 3 when dag1b
+        const wantMod = X.dagfast ? 2 : 0;
         if (X.dag1b) {
-          // roll zN out after padding? simpler: pad right before zh/Dd/sf/sl/st/pa/tl/tn
-          const pad = (3 - (S.st.length % 3)) % 3;
+          const pad = (wantMod - (S.st.length % 3) + 3) % 3;
           for (let k = 0; k < pad; k++) S.push(0, `dp${k}`);
         }
         const b0 = new PB(D, F);
@@ -730,7 +800,7 @@ export function buildA(vk, pis, plan, opts = {}) {
         for (const k of hi.pers) emitClosedPer(S, zp[I.logN - I.periodic[k].lm], k);
         for (const lm of needLms) for (const x of zp[I.logN - lm]) if (S.has(x)) S.drop(x);
         if (X.dag1b) {
-          const pad2 = (3 - (S.st.length % 3)) % 3;
+          const pad2 = (wantMod - (S.st.length % 3) + 3) % 3;
           for (let k = 0; k < pad2; k++) S.push(0, `dp2_${k}`);
         }
         if (used.has('main:0')) extractVals(S, I.ov.tl, I.width, 'tl');
@@ -913,9 +983,9 @@ export function buildA(vk, pis, plan, opts = {}) {
     if (reader) parsePer(S);
     if (inlinePre) {
       if (X.dag1b) {
-        // stack is [BLOB, ACC, OOD, al0..2, ze0..2, (nf?)]; airPreBody drops OOD & ze -> pad so Dd/per/tl/tn align to 0 mod 3
+        const wantMod = X.dagfast ? 2 : 0;
         const afterDrop = S.st.length - 1 - D; // after OOD & zeta are dropped
-        const pad = (3 - (afterDrop % 3)) % 3;
+        const pad = (wantMod - (afterDrop % 3) + 3) % 3;
         for (let k = 0; k < pad; k++) S.push(0, `cp${k}`);
       }
       airPreBody(S, {read: false, needSel: ci.needSel});
@@ -965,9 +1035,11 @@ export function buildA(vk, pis, plan, opts = {}) {
   const tblNames = vk.tblLayout.flatMap(([nm, n]) => (n === 1 && !/_$/.test(nm) && nm !== 'idx' ? [nm] : names(nm, n)));
   const qryRole = () => {
     const S = new Stk(['lo', 'hi']);
-    S.pick('hi'); S.pick('lo'); S.raw(['SUB', 2, 'MUL', 3, 'ADD', 'DEPTH', 'NUMEQUALVERIFY'], 2);
+    S.pick('hi'); S.pick('lo'); S.raw(FLAT ? ['SUB', 3, 'ADD', 'DEPTH', 'NUMEQUALVERIFY'] : ['SUB', 2, 'MUL', 3, 'ADD', 'DEPTH', 'NUMEQUALVERIFY'], 2);
     parseHead(S); if (!MFIN) parseFin(S);
     dropAllBut(S, ['lo', 'hi', 'ROOTS', 'FROOTS', 'FIN', 'TBL']);
+    const useQmerkle = !!X.qmerkle && vk.trees.every((tr) => tr.capH === vk.capHeight && (tr.depth - tr.capH) % 2 === 0);
+    if (useQmerkle) { S.roll('ROOTS'); S.roll('FROOTS'); S.raw(['CAT'], 2, ['ALLROOTS']); }
     // TBL -> numbers: Q indices (idxB bytes), then u64 values
     S.roll('TBL'); S.raw([Q * vk.idxB, 'SPLIT', 'SWAP', 'BEGIN', vk.idxB, 'SPLIT', 'SWAP', 'BIN2NUM', 'SWAP', 'SIZE', 'NOT', 'UNTIL', 'DROP'], 1, ['TB8', ...names('idx', Q)]);
     S.roll('TB8'); S.raw([F.RDV, 'INVOKE'], 1, tblNames.slice(Q));
@@ -985,7 +1057,8 @@ export function buildA(vk, pis, plan, opts = {}) {
         if (!F[key]) {
           F[key] = defFn(key, localFn([...st, 'n'], (s) => {
             const bb = new PB(D, F);
-            bb.let(sum(...names('zq', D).map((x, c) => { const sh = 8 * SB * (D * sg.ptl + c); return sh ? op('LSHIFTNUM', V(x), K(sh)) : V(x); })), 'kk');
+            const SD = X.pack18 ? 18 : SB;
+            bb.let(sum(...names('zq', D).map((x, c) => { const sh = 8 * SD * (D * sg.ptl + c); return sh ? op('LSHIFTNUM', V(x), K(sh)) : V(x); })), 'kk');
             compileSlp(s, bb.prog, {keep: names('zq', D)});
             s.roll('kk'); s.raw(['TOALTSTACK'], 1);
             const b3 = new PB(D, F); b3.mul(names('zq', D), names('za', D), names('zn', D)); compileSlp(s, b3.prog, {keep: names('za', D)});
@@ -1080,29 +1153,69 @@ export function buildA(vk, pis, plan, opts = {}) {
     S.roll('hi'); S.roll('lo'); S.rename('lo', 'q');
     const QA = S.clone();
     { QA.pick('q'); const d = QA.depth('idx' + (Q - 1)) - 1 + Q - 1; QA.raw([d, 'SWAP', 'SUB', 'PICK'], 1, ['idx']); }
-    QA.raw(['DEPTH', '1SUB', 'ROLL', 'SIZE', vk.blob.total, 'NUMEQUALVERIFY'], 0, ['L']);
-    g.emitQuery(QA);
-    QA.raw(['FROMALTSTACK'], 0, ['kb']);
-    QA.raw(['DEPTH', '1SUB', 'ROLL', 'SIZE', vk.pathB, 'NUMEQUALVERIFY'], 0, ['PTH']);
-    // opt.ptree: PTH (size checked above) is cut into one piece per tree first, so that a level re-pushes the rest of
-    // its tree's piece only. Piece t is the same byte range of PTH that tree t's climb reads in the baseline.
-    const nTr = vk.trees.length;
-    if (X.ptree) QA.raw(vk.trees.slice(0, -1).flatMap((tr) => [(tr.depth - tr.capH) * h, 'SPLIT']), 1, names('PT', nTr));
-    vk.trees.forEach((tr, ti) => {
-      QA.pick('kb'); QA.raw([4, 'SPLIT', ...(ti ? [ti * h, 'SPLIT', 'NIP'] : []), h, 'SPLIT', 'DROP', 'SWAP', 'BIN2NUM', ...(tr.shift ? [tr.shift, 'RSHIFTNUM'] : []), 1 << tr.depth, 'ADD', 'SWAP'], 1, ['k', 'cur']);
-      if (X.ptree) { QA.roll('PT' + ti); QA.rename('PT' + ti, 'PTH'); } else
-      QA.roll('PTH');
-      let d = tr.depth - tr.capH; const runs = [];
-      for (const [len, id] of [[16, OPS.F16], [8, OPS.F8], [4, OPS.F4], [2, OPS.F2], [1, OPS.F1]]) while (d >= len) { runs.push(id); d -= len; }
-      QA.raw(runs.flatMap((id) => [id, 'INVOKE', 'DROP']), 3, ['k', 'cur', 'PTH']);
-      const [src, off] = tr.kind === 'fri' ? ['FROOTS', vk.friOff[tr.r]] : ['ROOTS', vk.capOff[tr.name]];
-      QA.roll('cur'); QA.pick(src, 'cp'); QA.roll('k');
-      QA.raw([1 << tr.capH, 'SUB', h, 'MUL', ...(off ? [off, 'ADD'] : []), 'SPLIT', 'NIP', h, 'SPLIT', 'DROP', 'EQUALVERIFY'], 3);
-      // opt.ptree: every piece must be used up by its climb (the baseline checks this once, after the last tree)
-      if (X.ptree && ti < nTr - 1) { QA.roll('PTH'); QA.raw([new Uint8Array(0), 'EQUALVERIFY'], 1); }
-    });
-    QA.roll('PTH'); QA.raw([new Uint8Array(0), 'EQUALVERIFY'], 1);
-    QA.drop('kb');
+    if (FLAT) {
+      QA.raw(['DEPTH', '1SUB', 'ROLL', 'SIZE', vk.blob.total + vk.pathB, 'NUMEQUALVERIFY', vk.blob.total, 'SPLIT', 'TOALTSTACK'], 0, ['L']);
+      g.emitQuery(QA);
+      QA.raw(['FROMALTSTACK', 'FROMALTSTACK'], 0, ['kb', 'PTH']);
+    } else {
+      QA.raw(['DEPTH', '1SUB', 'ROLL', 'SIZE', vk.blob.total, 'NUMEQUALVERIFY'], 0, ['L']);
+      g.emitQuery(QA);
+      QA.raw(['FROMALTSTACK'], 0, ['kb']);
+      QA.raw(['DEPTH', '1SUB', 'ROLL', 'SIZE', vk.pathB, 'NUMEQUALVERIFY'], 0, ['PTH']);
+    }
+    if (useQmerkle) {
+      const rootsLen = vk.ptItems.find(([k]) => k === 'ROOTS')[1];
+      if (!F.MCLIMB) {
+        const use4 = vk.trees.every((tr) => (tr.depth - tr.capH) >= 6 && (tr.depth - tr.capH) % 4 === 2);
+        F.MCLIMB = defFn('MCLIMB', localFn(['idxN', 'dgs', 'pth', 'cp', 'off', 'sh', 'd1', 'n2'], (t) => {
+          t.roll('dgs'); t.raw([h, 'SPLIT'], 1, ['cur', 'dgs']);
+          t.pick('idxN'); t.roll('sh'); t.raw(['RSHIFTNUM'], 2, ['k']); t.roll('d1'); t.raw(['ADD'], 2, ['k']);
+          t.roll('pth'); t.pick('n2'); t.raw([2 * h, 'MUL', 'SPLIT'], 2, ['pt', 'pth']);
+          t.roll('k'); t.roll('cur'); t.roll('pt'); t.roll('n2');
+          if (use4) {
+            // n2 = 2*n4 + 1: run F2 twice per iteration (n4 times) + one final F2 (cuts loop overhead in half)
+            t.raw([1, 'RSHIFTNUM', 'BEGIN', 'TOALTSTACK', OPS.F2, 'INVOKE', OPS.F2, 'INVOKE', 'FROMALTSTACK', '1SUB', 'DUP', 'NOT', 'UNTIL', 'DROP', OPS.F2, 'INVOKE'], 4, ['k', 'cur', 'pt']);
+          } else {
+            t.raw(['BEGIN', 'TOALTSTACK', OPS.F2, 'INVOKE', 'FROMALTSTACK', '1SUB', 'DUP', 'NOT', 'UNTIL', 'DROP'], 4, ['k', 'cur', 'pt']);
+          }
+          t.roll('pt'); t.raw([new Uint8Array(0), 'EQUALVERIFY'], 1);
+          t.roll('cur'); t.roll('cp'); t.roll('k'); t.roll('off');
+          t.raw(['SWAP', 1 << vk.capHeight, 'SUB', h, 'MUL', 'ADD', 'SPLIT', 'NIP', h, 'SPLIT', 'DROP', 'EQUALVERIFY'], 4);
+          t.arrange(['idxN', 'dgs', 'pth']);
+          return ['idxN', 'dgs', 'pth'];
+        }));
+      }
+      QA.roll('kb'); QA.raw([4, 'SPLIT', 'SWAP', 'BIN2NUM', 'SWAP'], 1, ['idxN', 'dgs']);
+      QA.roll('PTH'); QA.rename('PTH', 'pth');
+      for (const tr of vk.trees) {
+        const off = tr.kind === 'fri' ? rootsLen + vk.friOff[tr.r] : vk.capOff[tr.name];
+        QA.pick('ALLROOTS', 'cp'); QA.push(off, 'off'); QA.push(tr.shift, 'sh'); QA.push(1 << tr.depth, 'd1'); QA.push((tr.depth - tr.capH) >> 1, 'n2');
+        QA.raw([F.MCLIMB, 'INVOKE'], 8, ['idxN', 'dgs', 'pth']);
+      }
+      QA.roll('pth'); QA.raw([new Uint8Array(0), 'EQUALVERIFY'], 1);
+      QA.roll('dgs'); QA.raw([new Uint8Array(0), 'EQUALVERIFY'], 1);
+      QA.drop('idxN');
+    } else {
+      // opt.ptree: PTH (size checked above) is cut into one piece per tree first, so that a level re-pushes the rest of
+      // its tree's piece only. Piece t is the same byte range of PTH that tree t's climb reads in the baseline.
+      const nTr = vk.trees.length;
+      if (X.ptree) QA.raw(vk.trees.slice(0, -1).flatMap((tr) => [(tr.depth - tr.capH) * h, 'SPLIT']), 1, names('PT', nTr));
+      vk.trees.forEach((tr, ti) => {
+        QA.pick('kb'); QA.raw([4, 'SPLIT', ...(ti ? [ti * h, 'SPLIT', 'NIP'] : []), h, 'SPLIT', 'DROP', 'SWAP', 'BIN2NUM', ...(tr.shift ? [tr.shift, 'RSHIFTNUM'] : []), 1 << tr.depth, 'ADD', 'SWAP'], 1, ['k', 'cur']);
+        if (X.ptree) { QA.roll('PT' + ti); QA.rename('PT' + ti, 'PTH'); } else
+        QA.roll('PTH');
+        let d = tr.depth - tr.capH; const runs = [];
+        for (const [len, id] of [[16, OPS.F16], [8, OPS.F8], [4, OPS.F4], [2, OPS.F2], [1, OPS.F1]]) while (d >= len) { runs.push(id); d -= len; }
+        QA.raw(runs.flatMap((id) => [id, 'INVOKE', 'DROP']), 3, ['k', 'cur', 'PTH']);
+        const [src, off] = tr.kind === 'fri' ? ['FROOTS', vk.friOff[tr.r]] : ['ROOTS', vk.capOff[tr.name]];
+        QA.roll('cur'); QA.pick(src, 'cp'); QA.roll('k');
+        QA.raw([1 << tr.capH, 'SUB', h, 'MUL', ...(off ? [off, 'ADD'] : []), 'SPLIT', 'NIP', h, 'SPLIT', 'DROP', 'EQUALVERIFY'], 3);
+        // opt.ptree: every piece must be used up by its climb (the baseline checks this once, after the last tree)
+        if (X.ptree && ti < nTr - 1) { QA.roll('PTH'); QA.raw([new Uint8Array(0), 'EQUALVERIFY'], 1); }
+      });
+      QA.roll('PTH'); QA.raw([new Uint8Array(0), 'EQUALVERIFY'], 1);
+      QA.drop('kb');
+    }
     if (QA.st.length !== S.st.length || !QA.st.every((x) => S.st.includes(x))) throw new Error('QRY query function changes the shape: ' + QA.st.filter((x) => !S.st.includes(x)) + ' / ' + S.st.filter((x) => !QA.st.includes(x)));
     QA.arrange(S.st);
     const idQ = defFn('QA', QA.bytes());
@@ -1115,10 +1228,14 @@ export function buildA(vk, pis, plan, opts = {}) {
   {
     const freshLevel = ['FROMALTSTACK', 'DUP', 2, 'MOD', 'SWAP', 1, 'RSHIFTNUM', 'FROMALTSTACK', h, 'SPLIT', 'TOALTSTACK', 'SWAP', 'TOALTSTACK', 'SWAP', 'ROLL', 'CAT', 'SHA256'];
     const freshRun = (n) => asm('TOALTSTACK', 'SWAP', 'TOALTSTACK', Array.from({length: n}, () => freshLevel), 'FROMALTSTACK', 'FROMALTSTACK', 'ROT', 'SWAP', 0);
-    defFn('F1', freshRun(1), OPS.F1); defFn('F2', freshRun(2), OPS.F2);
-    defFn('F4', X.floop ? asm(OPS.F2, 'INVOKE', 'DROP', OPS.F2, 'INVOKE') : freshRun(4), OPS.F4);
-    defFn('F8', asm(OPS.F4, 'INVOKE', 'DROP', OPS.F4, 'INVOKE'), OPS.F8);
-    defFn('F16', asm(OPS.F8, 'INVOKE', 'DROP', OPS.F8, 'INVOKE'), OPS.F16);
+    if (X.qmerkle && vk.trees.every((tr) => tr.capH === vk.capHeight && (tr.depth - tr.capH) % 2 === 0)) {
+      defFn('F2', asm('TOALTSTACK', 'SWAP', 'TOALTSTACK', Array.from({length: 2}, () => freshLevel), 'FROMALTSTACK', 'FROMALTSTACK', 'ROT', 'SWAP'), OPS.F2);
+    } else {
+      defFn('F1', freshRun(1), OPS.F1); defFn('F2', freshRun(2), OPS.F2);
+      defFn('F4', X.floop ? asm(OPS.F2, 'INVOKE', 'DROP', OPS.F2, 'INVOKE') : freshRun(4), OPS.F4);
+      defFn('F8', asm(OPS.F4, 'INVOKE', 'DROP', OPS.F4, 'INVOKE'), OPS.F8);
+      defFn('F16', asm(OPS.F8, 'INVOKE', 'DROP', OPS.F8, 'INVOKE'), OPS.F16);
+    }
   }
   const roleFn = (kind, index, body) => { fns.set(`ROLE${kind}_${index}`, {id: ROLE_BASE + 100 * kind + index, body: Uint8Array.from(body)}); };
   const idFIN = MFIN ? null : defFn('FINR', finRole());
@@ -1155,6 +1272,7 @@ export function buildA(vk, pis, plan, opts = {}) {
     { const dt = tokens(dispatch); if (dt.some((t) => t.call !== undefined) || dt.filter((t) => t.computed).length !== 1) throw new Error('opt.compact: unexpected call in the dispatch'); }
     const co = typeof X.compact === 'object' ? {...X.compact} : {};
     if (X.maxN) co.maxN = X.maxN;
+    if (X.c2p) co.c2p = true;
     if (X.compact === 'prof') {
       // priced outlining: an outlined call costs 201 op-cost per execution; role r is charged l<r> percent of the
       // bytes that op-cost would cost as padding, in every input of the role (lh HEAD, lc CODE, lf FIN, lq QRY)
@@ -1195,7 +1313,7 @@ export function buildA(vk, pis, plan, opts = {}) {
       code.map((_, i) => [ID_CODE + i + 1, 'INVOKE']));
   if (redeem.length > 201) throw new Error(`R is ${redeem.length} B > 201 (P2S)`);
   const defineBytes = code.reduce((a, c) => a + c.length, 0) + table.reduce((a, f) => a + f.body.length, 0);
-  return {code, redeem, fns, table, dispatch, g, nc, parts, pub: PUB, pert: PERT, mfin: MFIN, r50: R50, perOrder, hItems, fItems, inCount, FIN_IN, QRY0, codeTotal: total, defineBytes,
+  return {code, redeem, fns, table, dispatch, g, nc, parts, pub: PUB, pert: PERT, mfin: MFIN, r50: R50, flat: FLAT, perOrder, hItems, fItems, inCount, FIN_IN, QRY0, codeTotal: total, defineBytes,
     fnSizes: table.map((f) => [f.name, f.body.length]).sort((a, b) => b[1] - a[1])};
 }
 const le8b = (x) => { const b = Buffer.alloc(8); b.writeBigUInt64LE(BigInt(x)); return b; };

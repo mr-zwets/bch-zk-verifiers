@@ -63,11 +63,12 @@ export function encode({proof, publicValues}) {
   const enc = encodeA(vk, Buffer.from(proof), pis, layout.allParts);
   const nf = u64s(pis.slice(4, 8)), ctx = u64s(pis.slice(8, 12));
   const [tx] = layout.txs;
+  const hRaw = layout.hItems.map((k) => (k === 'NF' ? nf : k === 'CTXW' ? ctx : k === 'TBL' ? enc.TBL : enc.PT[k]));
   const items = [
-    layout.hItems.map((k) => (k === 'NF' ? nf : k === 'CTXW' ? ctx : k === 'TBL' ? enc.TBL : enc.PT[k])),
+    layout.flat ? [Buffer.concat(hRaw)] : hRaw,
     ...blobs.map((c, j) => [c, ...(layout.pub && j === 0 ? [perBytes(enc)] : []), enc.ACC[j]]),
     ...(layout.mfin ? [] : [[enc.PT.FIN, enc.TBL]]),
-    ...tx.qry.map(([lo, hi]) => { const it = []; for (let q = lo; q < hi; q++) it.push(enc.L[q], enc.PTH[q]); return it; }),
+    ...tx.qry.map(([lo, hi]) => { const it = []; for (let q = lo; q < hi; q++) if (layout.flat) it.push(Buffer.concat([enc.L[q], enc.PTH[q]])); else it.push(enc.L[q], enc.PTH[q]); return it; }),
   ];
   return {txs: [{unlockings: items.map(pushes)}]};
 }

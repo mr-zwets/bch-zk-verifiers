@@ -32,7 +32,7 @@ const optStr = args[args.indexOf('--opt') + 1] ?? '';
 const file = args.find((a, i) => !a.startsWith('--') && args[i - 1] !== '--opt');
 if (!args.includes('--opt') || !/(^|,)compact/.test(optStr) || !file) { console.error('usage: node inline-check.mjs --opt OPTIONS_WITH_COMPACT VECTOR.json'); process.exit(2); }
 const withC = parseOpt(optStr);
-const without = Object.fromEntries(Object.entries(withC).filter(([k]) => !/^(compact|l[hcfq]|maxN)$/.test(k)));
+const without = Object.fromEntries(Object.entries(withC).filter(([k]) => !/^(compact|l[hcfq]|maxN|c2p)$/.test(k)));
 
 const v = readVector(file), vk = vkxA(v), pis = v.public_values.flat().map(BigInt);
 const tok = (t) => ({amount: BigInt(t.amount ?? '0'), category: Uint8Array.from(Buffer.from(t.category, 'hex')), ...(t.capability !== undefined ? {nft: {capability: t.capability, commitment: Uint8Array.from(Buffer.from(t.commitment ?? '', 'hex'))}} : {})});

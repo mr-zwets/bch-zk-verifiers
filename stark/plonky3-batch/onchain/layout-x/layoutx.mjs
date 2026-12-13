@@ -65,12 +65,15 @@ export function perBytes(vk, enc, perOrder, pert = false) {
 // witnesses: per transaction, per input, the pushed items (bottom first)
 export function witnessesA(vk, plan, pg, enc, pis) {
   const nf = u64s(pis.slice(4, 8)), ctx = u64s(pis.slice(8, 12));
-  return plan.txs.map((tx, t) => [
-    pg.hItems.map(([k]) => (k === 'NF' ? nf : k === 'CTXW' ? ctx : k === 'TBL' ? enc.TBL : enc.PT[k])),
-    ...pg.code.map((c, j) => (t === 0 ? [c, ...(pg.pub && j === 0 ? [perBytes(vk, enc, pg.perOrder, pg.pert)] : []), enc.ACC[j]] : [c])),
-    ...(pg.mfin ? [] : [[enc.PT.FIN, enc.TBL]]),
-    ...tx.qry.map(([lo, hi]) => { const it = []; for (let q = lo; q < hi; q++) it.push(enc.L[q], enc.PTH[q]); return it; }),
-  ]);
+  return plan.txs.map((tx, t) => {
+    const hRaw = pg.hItems.map(([k]) => (k === 'NF' ? nf : k === 'CTXW' ? ctx : k === 'TBL' ? enc.TBL : enc.PT[k]));
+    return [
+      pg.flat ? [Buffer.concat(hRaw)] : hRaw,
+      ...pg.code.map((c, j) => (t === 0 ? [c, ...(pg.pub && j === 0 ? [perBytes(vk, enc, pg.perOrder, pg.pert)] : []), enc.ACC[j]] : [c])),
+      ...(pg.mfin ? [] : [[enc.PT.FIN, enc.TBL]]),
+      ...tx.qry.map(([lo, hi]) => { const it = []; for (let q = lo; q < hi; q++) if (pg.flat) it.push(Buffer.concat([enc.L[q], enc.PTH[q]])); else it.push(enc.L[q], enc.PTH[q]); return it; }),
+    ];
+  });
 }
 
 // transactions: every input locked by R; values are test fixtures (the note of 1,000,000 sat sits in the final

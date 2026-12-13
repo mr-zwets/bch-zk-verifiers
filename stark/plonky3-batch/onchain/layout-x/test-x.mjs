@@ -66,20 +66,34 @@ const cloneWit = (w) => w.map((tx) => tx.map((it) => it.map((x) => Buffer.from(x
 // ---------------- the a' layout families on one valid proof ----------------
 function layoutCases(vk, plan, v, file, dir, base, outs, pg) {
   const C = []; const add = (family, nm, o) => C.push({family, nm, ...o});
-  const nc = plan.nc, MFIN = !!OPT.mfin, FIN = MFIN ? 0 : nc + 1, Q0 = MFIN ? nc + 1 : nc + 2, T = plan.txs.length;
+  const nc = plan.nc, MFIN = !!OPT.mfin, FLAT = !!OPT.flat, FIN = MFIN ? 0 : nc + 1, Q0 = MFIN ? nc + 1 : nc + 2, T = plan.txs.length;
   const hIdx = (k) => pg.hItems.findIndex(([x]) => x === k);
+  const hOff = (k) => { let off = 0; for (const [x, l] of pg.hItems) { if (x === k) return off; off += l; } throw new Error('hOff: ' + k); };
   const finIdx = MFIN ? hIdx('FIN') : 0, tblIdx = MFIN ? hIdx('TBL') : 1;
   const m = (f) => (w) => { const x = cloneWit(w); f(x); return x; };
   const A = (j) => (OPT.pub && j === 1 ? 2 : 1);   // index of ACC among CODE j's items (opt.pub: CODE 1 = blob, PER, ACC)
+  const flipHead = (x, k, at, txIdx = 0) => {
+    if (FLAT) x[txIdx][0][0] = flip(x[txIdx][0][0], hOff(k) + (at < 0 ? pg.hItems[hIdx(k)][1] + at : at));
+    else x[txIdx][0][hIdx(k)] = flip(x[txIdx][0][hIdx(k)], at);
+  };
+  const flipQ = (x, qIn, qi, isPth, at) => {
+    if (FLAT) {
+      const baseOff = isPth ? vk.blob.total : 0, len = isPth ? vk.pathB : vk.blob.total;
+      x[0][qIn][qi] = flip(x[0][qIn][qi], baseOff + (at < 0 ? len + at : at));
+    } else x[0][qIn][2 * qi + (isPth ? 1 : 0)] = flip(x[0][qIn][2 * qi + (isPth ? 1 : 0)], at);
+  };
   // constants: TBL fields (FIN checks its own push), ACC (each CODE input checks its own), CTXW (final HEAD)
   let o = 0;
   for (const [nm, n, w] of vk.tblLayout) {
     const at = o; o += n * w;
-    add('constants', `FIN: TBL field ${nm} byte 0 flipped`, {mutate: m((x) => { x[0][FIN][tblIdx] = flip(x[0][FIN][tblIdx], at); })});
-    if (nm === 'idx') add('constants', 'FIN: TBL idx_0 replaced by idx_1 (another valid index)', {mutate: m((x) => { const b = Buffer.from(x[0][FIN][tblIdx]); b.copy(b, 0, w, 2 * w); x[0][FIN][tblIdx] = b; })});
+    add('constants', `FIN: TBL field ${nm} byte 0 flipped`, {mutate: m((x) => { if (FLAT) flipHead(x, 'TBL', at); else x[0][FIN][tblIdx] = flip(x[0][FIN][tblIdx], at); })});
+    if (nm === 'idx') add('constants', 'FIN: TBL idx_0 replaced by idx_1 (another valid index)', {mutate: m((x) => {
+      if (FLAT) { const b = Buffer.from(x[0][0][0]), off = hOff('TBL'); b.copy(b, off, off + w, off + 2 * w); x[0][0][0] = b; }
+      else { const b = Buffer.from(x[0][FIN][tblIdx]); b.copy(b, 0, w, 2 * w); x[0][FIN][tblIdx] = b; }
+    })});
   }
-  add('constants', 'FIN: TBL truncated by one byte', {mutate: m((x) => { x[0][FIN][tblIdx] = x[0][FIN][tblIdx].subarray(0, -1); })});
-  add('constants', 'FIN: TBL extended by one byte', {mutate: m((x) => { x[0][FIN][tblIdx] = Buffer.concat([x[0][FIN][tblIdx], Buffer.alloc(1)]); })});
+  add('constants', 'FIN: TBL truncated by one byte', {mutate: m((x) => { if (FLAT) x[0][0][0] = x[0][0][0].subarray(0, -1); else x[0][FIN][tblIdx] = x[0][FIN][tblIdx].subarray(0, -1); })});
+  add('constants', 'FIN: TBL extended by one byte', {mutate: m((x) => { if (FLAT) x[0][0][0] = Buffer.concat([x[0][0][0], Buffer.alloc(1)]); else x[0][FIN][tblIdx] = Buffer.concat([x[0][FIN][tblIdx], Buffer.alloc(1)]); })});
   for (let j = 1; j <= nc; j++) add('constants', `CODE ${j}: ACC byte 3 flipped`, {mutate: m((x) => { x[0][j][A(j)] = flip(x[0][j][A(j)], 3); })});
   if (nc >= 2) {
     add('constants', 'CODE 1 and CODE 2: ACC values swapped', {mutate: m((x) => { [x[0][1][A(1)], x[0][2][A(2)]] = [x[0][2][A(2)], x[0][1][A(1)]]; })});
@@ -96,39 +110,46 @@ function layoutCases(vk, plan, v, file, dir, base, outs, pg) {
     }});
   }
   add('constants', 'CODE 1: ACC push missing', {mutate: m((x) => { x[0][1] = x[0][1].slice(0, -1); })});
-  add('constants', 'HEAD: CTXW lane 0 byte 0 flipped', {mutate: m((x) => { for (const tx of x) tx[0][hIdx('CTXW')] = flip(tx[0][hIdx('CTXW')], 0); })});
-  add('constants', 'HEAD: NF lane 0 byte 0 flipped', {mutate: m((x) => { for (const tx of x) tx[0][hIdx('NF')] = flip(tx[0][hIdx('NF')], 0); })});
+  add('constants', 'HEAD: CTXW lane 0 byte 0 flipped', {mutate: m((x) => { for (let ti = 0; ti < x.length; ti++) flipHead(x, 'CTXW', 0, ti); })});
+  add('constants', 'HEAD: NF lane 0 byte 0 flipped', {mutate: m((x) => { for (let ti = 0; ti < x.length; ti++) flipHead(x, 'NF', 0, ti); })});
   // HEAD and FIN proof data
-  for (const [k, at] of [['ROOTS', 5], ['ROOTS', vk.capOff.quotient + 32 * ((1 << vk.capHeight >> 1) + 1) + 2], ['ROOTS', vk.capOff.random + 9], ['OOD', 100], ['BPOW', 0], ['FROOTS', 32 * ((1 << vk.capHeight) - 1)], ['CPOW', 0], ['QPOW', 0]]) add('input', `HEAD: ${k} byte ${at} flipped`, {mutate: m((x) => { x[0][0][hIdx(k)] = flip(x[0][0][hIdx(k)], at); })});
-  add('input', 'FIN: final polynomial byte flipped', {mutate: m((x) => { x[0][FIN][finIdx] = flip(x[0][FIN][finIdx], 1000); })});
+  for (const [k, at] of [['ROOTS', 5], ['ROOTS', vk.capOff.quotient + 32 * ((1 << vk.capHeight >> 1) + 1) + 2], ['ROOTS', vk.capOff.random + 9], ['OOD', 100], ['BPOW', 0], ['FROOTS', 32 * ((1 << vk.capHeight) - 1)], ['CPOW', 0], ['QPOW', 0]]) add('input', `HEAD: ${k} byte ${at} flipped`, {mutate: m((x) => { flipHead(x, k, at); })});
+  add('input', 'FIN: final polynomial byte flipped', {mutate: m((x) => { if (FLAT) flipHead(x, 'FIN', 1000); else x[0][FIN][finIdx] = flip(x[0][FIN][finIdx], 1000); })});
   add('input', 'HEAD: extra empty item', {mutate: m((x) => { x[0][0].push(Buffer.alloc(0)); })});
   add('input', 'HEAD: CTXW missing', {mutate: m((x) => { x[0][0].pop(); })});
   // QRY inputs
   const hintOff = vk.blob.total - 8;
   add('input', 'QRY: hint T + 1', {mutate: m((x) => { const b = Buffer.from(x[0][Q0][0]); b.writeBigUInt64LE((b.readBigUInt64LE(hintOff) + 1n) % P, hintOff); x[0][Q0][0] = b; })});
-  add('input', 'QRY: hint T of another query', {mutate: m((x) => { const b = Buffer.from(x[0][Q0][0]); x[0][Q0][2].copy(b, hintOff, hintOff, hintOff + 8); x[0][Q0][0] = b; })});
-  add('input', 'QRY: L byte (trace row) flipped', {mutate: m((x) => { x[0][Q0][0] = flip(x[0][Q0][0], 3); })});
-  add('input', 'QRY: L byte (FRI sibling value) flipped', {mutate: m((x) => { x[0][Q0][0] = flip(x[0][Q0][0], vk.blob.total - 8 - 40); })});
-  add('input', 'QRY: path byte (input tree) flipped', {mutate: m((x) => { x[0][Q0][1] = flip(x[0][Q0][1], 100); })});
-  add('input', 'QRY: path byte (FRI tree, last level below the cap) flipped', {mutate: m((x) => { x[0][Q0][1] = flip(x[0][Q0][1], -5); })});
-  add('input', 'QRY: two queries swapped inside an input', {mutate: m((x) => { const a = x[0][Q0]; [a[0], a[2]] = [a[2], a[0]]; [a[1], a[3]] = [a[3], a[1]]; })});
-  add('input', 'QRY: L and path swapped', {mutate: m((x) => { const a = x[0][Q0]; [a[0], a[1]] = [a[1], a[0]]; })});
-  add('input', 'QRY: last query (L, path) missing', {mutate: m((x) => { x[0][Q0] = x[0][Q0].slice(0, -2); })});
+  add('input', 'QRY: hint T of another query', {mutate: m((x) => { const b = Buffer.from(x[0][Q0][0]); x[0][Q0][FLAT ? 1 : 2].copy(b, hintOff, hintOff, hintOff + 8); x[0][Q0][0] = b; })});
+  add('input', 'QRY: L byte (trace row) flipped', {mutate: m((x) => { flipQ(x, Q0, 0, false, 3); })});
+  add('input', 'QRY: L byte (FRI sibling value) flipped', {mutate: m((x) => { flipQ(x, Q0, 0, false, vk.blob.total - 8 - 40); })});
+  add('input', 'QRY: path byte (input tree) flipped', {mutate: m((x) => { flipQ(x, Q0, 0, true, 100); })});
+  add('input', 'QRY: path byte (FRI tree, last level below the cap) flipped', {mutate: m((x) => { flipQ(x, Q0, 0, true, -5); })});
+  add('input', 'QRY: two queries swapped inside an input', {mutate: m((x) => { const a = x[0][Q0]; if (FLAT) { [a[0], a[1]] = [a[1], a[0]]; } else { [a[0], a[2]] = [a[2], a[0]]; [a[1], a[3]] = [a[3], a[1]]; } })});
+  if (!FLAT) add('input', 'QRY: L and path swapped', {mutate: m((x) => { const a = x[0][Q0]; [a[0], a[1]] = [a[1], a[0]]; })});
+  add('input', 'QRY: last query (L, path) missing', {mutate: m((x) => { x[0][Q0] = x[0][Q0].slice(0, FLAT ? -1 : -2); })});
   add('input', 'QRY: extra empty push', {mutate: m((x) => { x[0][Q0].push(Buffer.alloc(0)); })});
-  add('input', 'QRY: paths of two queries swapped', {mutate: m((x) => { const a = x[0][Q0]; [a[1], a[3]] = [a[3], a[1]]; })});
+  add('input', 'QRY: paths of two queries swapped', {mutate: m((x) => {
+    const a = x[0][Q0];
+    if (FLAT) {
+      const b0 = Buffer.from(a[0]), b1 = Buffer.from(a[1]), t = Buffer.from(b0.subarray(vk.blob.total));
+      b1.copy(b0, vk.blob.total, vk.blob.total); t.copy(b1, vk.blob.total); a[0] = b0; a[1] = b1;
+    } else [a[1], a[3]] = [a[3], a[1]];
+  })});
   add('input', 'QRY: two QRY inputs swapped (witnesses)', {mutate: m((x) => { [x[0][Q0], x[0][Q0 + 1]] = [x[0][Q0 + 1], x[0][Q0]]; })});
   // experiment options: the path item (cut into one piece per tree by opt.ptree) and the constraint ranges
   { let o = 0;
+    const pBase = FLAT ? vk.blob.total : 0, pIdx = FLAT ? 0 : 1;
     vk.trees.forEach((tr, ti) => {
       const len = (tr.depth - tr.capH) * 32, at = o;
-      add('xopt', `QRY: path, tree ${ti}: first byte flipped`, {mutate: m((x) => { x[0][Q0][1] = flip(x[0][Q0][1], at); })});
-      add('xopt', `QRY: path, tree ${ti}: last byte flipped`, {mutate: m((x) => { x[0][Q0][1] = flip(x[0][Q0][1], at + len - 1); })});
-      if (ti) add('xopt', `QRY: path, the last digest of tree ${ti - 1} and the first of tree ${ti} swapped`, {mutate: m((x) => { const b = Buffer.from(x[0][Q0][1]); const t = Buffer.from(b.subarray(at - 32, at)); b.copy(b, at - 32, at, at + 32); t.copy(b, at); x[0][Q0][1] = b; })});
+      add('xopt', `QRY: path, tree ${ti}: first byte flipped`, {mutate: m((x) => { x[0][Q0][pIdx] = flip(x[0][Q0][pIdx], pBase + at); })});
+      add('xopt', `QRY: path, tree ${ti}: last byte flipped`, {mutate: m((x) => { x[0][Q0][pIdx] = flip(x[0][Q0][pIdx], pBase + at + len - 1); })});
+      if (ti) add('xopt', `QRY: path, the last digest of tree ${ti - 1} and the first of tree ${ti} swapped`, {mutate: m((x) => { const b = Buffer.from(x[0][Q0][pIdx]); const t = Buffer.from(b.subarray(pBase + at - 32, pBase + at)); b.copy(b, pBase + at - 32, pBase + at, pBase + at + 32); t.copy(b, pBase + at); x[0][Q0][pIdx] = b; })});
       o += len;
     });
-    add('xopt', 'QRY: path one byte short', {mutate: m((x) => { x[0][Q0][1] = x[0][Q0][1].subarray(0, -1); })});
-    add('xopt', 'QRY: path one byte long', {mutate: m((x) => { x[0][Q0][1] = Buffer.concat([x[0][Q0][1], Buffer.alloc(1)]); })});
-    add('xopt', 'QRY: path of the first tree rotated by one digest', {mutate: m((x) => { const b = Buffer.from(x[0][Q0][1]); const l0 = (vk.trees[0].depth - vk.trees[0].capH) * 32; const t = Buffer.concat([b.subarray(32, l0), b.subarray(0, 32)]); t.copy(b, 0); x[0][Q0][1] = b; })});
+    add('xopt', 'QRY: path one byte short', {mutate: m((x) => { x[0][Q0][pIdx] = x[0][Q0][pIdx].subarray(0, -1); })});
+    add('xopt', 'QRY: path one byte long', {mutate: m((x) => { x[0][Q0][pIdx] = Buffer.concat([x[0][Q0][pIdx], Buffer.alloc(1)]); })});
+    add('xopt', 'QRY: path of the first tree rotated by one digest', {mutate: m((x) => { const b = Buffer.from(x[0][Q0][pIdx]); const l0 = (vk.trees[0].depth - vk.trees[0].capH) * 32; const t = Buffer.concat([b.subarray(pBase + 32, pBase + l0), b.subarray(pBase, pBase + 32)]); t.copy(b, pBase); x[0][Q0][pIdx] = b; })});
     if (OPT.pub) {
       // PER (CODE 1's second item): CODE 1 owns it; `owner: 1` asserts that input 1 itself rejects
       const per = (f) => ({owner: 1, mutate: m((x) => { x[0][1][1] = f(Buffer.from(x[0][1][1])); })});

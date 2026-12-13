@@ -91,10 +91,20 @@ export function compactTable(table, opts = {}) {
   const tokLen = (t) => (t.call !== undefined ? callLenOf(t.call) : t.raw.length / 2);
   // during the search every call is costed at CALL bytes (helper calls included); the final sizes come from encode()
   const CALL = opts.callCost ?? 3;
-  const callLenOf = () => CALL;
+  const c2p = !!opts.c2p;
+  let hotCalls = new Set(), thresh1B = Infinity;
+  const callLenOf = (key) => (c2p && hotCalls.has(key) ? 2 : CALL);
+  const n1B = c2p ? 17 : 16; // 0 + 1..16 when c2p
   let hseq = 0;
   if (opts.outline ?? true) {
     for (;;) {
+      if (c2p) {
+        const cc = new Map(fns.map((f) => [f.key, 0]));
+        for (const f of fns) for (const t of f.toks) if (t.call !== undefined) cc.set(t.call, cc.get(t.call) + 1);
+        const nf = fns.filter((f) => f.helper || !fixed.has(f.name)).sort((a, b) => cc.get(b.key) - cc.get(a.key) || a.name.localeCompare(b.name));
+        hotCalls = new Set(nf.slice(0, n1B).map((f) => f.key));
+        thresh1B = nf.length >= n1B ? cc.get(nf[n1B - 1].key) : 0;
+      }
       // count the non-overlapping occurrences of every barred-free n-gram in the unfrozen bodies
       const cand = new Map();
       for (const f of fns) {
@@ -105,7 +115,7 @@ export function compactTable(table, opts = {}) {
           for (let n = 1; n <= maxN && i + n <= T.length; n++) {
             const t = T[i + n - 1]; if (t.barred) break;
             k += keys[i + n - 1] + ' '; len += tokLen(t);
-            if (len < CALL + 1) continue;
+            if (len < (c2p ? 3 : CALL + 1)) continue;
             let c = cand.get(k); if (!c) { c = {n, len, count: 0, last: null, lastEnd: -1, cost: 0}; cand.set(k, c); }
             if (c.last === f && i < c.lastEnd) continue;   // overlaps the previous occurrence
             c.count++; c.last = f; c.lastEnd = i + n; if (priceV.length) c.cost += charge(T[i]);
@@ -115,7 +125,9 @@ export function compactTable(table, opts = {}) {
       let best = null, bestSave = opts.minSave ?? 1, bestKey = null;
       for (const [k, c] of cand) {
         if (c.count < 2) continue;
-        const save = c.count * (c.len - CALL) - defLen(c.len, 2) - c.cost;
+        const save3 = c.count * (c.len - CALL) - defLen(c.len, 2) - c.cost;
+        const save2 = c2p && c.count > thresh1B ? c.count * (c.len - 2) - defLen(c.len, 1) - (thresh1B + 1) - c.cost : -Infinity;
+        const save = save2 > save3 ? save2 : save3;
         if (save > bestSave || (save === bestSave && best && c.len > best.len)) { best = c; bestSave = save; bestKey = k; }
       }
       if (!best) break;
@@ -141,12 +153,15 @@ export function compactTable(table, opts = {}) {
   // ---- identifiers: static call counts, most used first ----
   const count = new Map(fns.map((f) => [f.key, 0]));
   for (const f of fns) for (const t of f.toks) if (t.call !== undefined) count.set(t.call, count.get(t.call) + 1);
-  const idMap = new Map();
-  const taken = new Set();
-  for (const f of fns) if (!f.helper && (fixed.has(f.name) || !(opts.renumber ?? true))) { idMap.set(f.key, f.id); taken.add(f.id); }
-  const free = (function* () { for (let n = 1; ; n++) if (!taken.has(n) && !(opts.reserved ?? []).some(([a, b]) => n >= a && n <= b)) yield n; })();
-  const order = fns.filter((f) => !idMap.has(f.key)).sort((a, b) => count.get(b.key) - count.get(a.key) || a.name.localeCompare(b.name));
-  for (const f of order) idMap.set(f.key, free.next().value);
+  const assignIds = () => {
+    const map = new Map(), taken = new Set();
+    for (const f of fns) if (!f.gone && !f.helper && (fixed.has(f.name) || !(opts.renumber ?? true))) { map.set(f.key, f.id); taken.add(f.id); }
+    const free = (function* () { for (let n = c2p ? 0 : 1; ; n++) if (!taken.has(n) && !(opts.reserved ?? []).some(([a, b]) => n >= a && n <= b)) yield n; })();
+    const order = fns.filter((f) => !f.gone && !map.has(f.key)).sort((a, b) => count.get(b.key) - count.get(a.key) || a.name.localeCompare(b.name));
+    for (const f of order) map.set(f.key, free.next().value);
+    return map;
+  };
+  let idMap = assignIds();
   // ---- inline back the helpers that do not pay with their final identifier ----
   for (let changed = true; changed;) {
     changed = false;
@@ -158,6 +173,7 @@ export function compactTable(table, opts = {}) {
       for (const t of hlp.toks) if (t.call !== undefined) count.set(t.call, count.get(t.call) + k - 1);
       hlp.gone = true; changed = true;
     }
+    if (changed && c2p) idMap = assignIds();
   }
   const live = fns.filter((f) => !f.gone);
   const out = live.map((f) => ({name: f.name, id: idMap.get(f.key), body: encode(f.toks, idMap), helper: f.helper, calls: count.get(f.key)}));

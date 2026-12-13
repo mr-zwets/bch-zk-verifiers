@@ -521,8 +521,12 @@ export function makeGenN(vk, stmt, opts = {}) {
     mark(S, 'tables');
   };
   g.unpack = (S) => {
-    const Z = opts.soz ? [0, SB - 8, 'NUM2BIN'] : [new Uint8Array(SB - 8)];
-    const expand = [8, 'SPLIT', 8, 'SPLIT', ...Z, 'CAT', 'SWAP', ...Z, 'CAT', 'SWAP', 'CAT', 'SWAP', ...Z, 'CAT', 'SWAP', 'CAT'];
+    const SP_FIN = opts.pack18 ? 17 : SB;
+    if (opts.pack18 && BigInt(GG) * ((1n << 64n) - 1n) * (P - 1n) >= (1n << BigInt(8 * SP_FIN - 1))) throw new Error('opt.pack18: SP_FIN overflow');
+    const Z = opts.soz ? [0, SP_FIN - 8, 'NUM2BIN'] : [new Uint8Array(SP_FIN - 8)];
+    const expand = opts.pack18
+      ? [8, 'SPLIT', 8, 'SPLIT', new Uint8Array(SP_FIN - 8), 'TUCK', 'CAT', 'ROT', 2, 'PICK', 'CAT', 'SWAP', 'CAT', 'ROT', 'ROT', 'CAT', 'SWAP', 'CAT']
+      : [8, 'SPLIT', 8, 'SPLIT', ...Z, 'CAT', 'SWAP', ...Z, 'CAT', 'SWAP', 'CAT', 'SWAP', ...Z, 'CAT', 'SWAP', 'CAT'];
     const Pn = names('PF', GG);
     S.raw([GG, 'BEGIN', 0, 'SWAP', '1SUB', 'DUP', 'NOT', 'UNTIL', 'DROP'], 0, Pn);
     S.roll('FIN');
@@ -570,12 +574,14 @@ export function makeGenN(vk, stmt, opts = {}) {
     const ID = {LD: 100, LDB: 101, CK1: 102, CK8: 103, ADD: 104, SUB: 105, NEG: 106, MUL: 107, MK1: 108, MK8: 109, ADDL: 110, SUBL: 111, RSUBL: 112, MULL: 113};
     if (!fns.has('D_LD')) {
       const wrap = (body) => asm('TOALTSTACK', {raw: body}, 'FROMALTSTACK');
-      const opnd = (n) => [n, 'SPLIT', 'SWAP', B0, 'CAT', 'BIN2NUM', 'SWAP', 'TOALTSTACK'];
-      const opnd1s = [1, 'SPLIT', 'SWAP', 'BIN2NUM', 'SWAP', 'TOALTSTACK'];
+      const opnd = (n) => (opts.dagfast ? [n, 'SPLIT', 'TOALTSTACK', B0, 'CAT', 'BIN2NUM'] : [n, 'SPLIT', 'SWAP', B0, 'CAT', 'BIN2NUM', 'SWAP', 'TOALTSTACK']);
+      const opnd1s = opts.dagfast ? [1, 'SPLIT', 'TOALTSTACK', 'BIN2NUM'] : [1, 'SPLIT', 'SWAP', 'BIN2NUM', 'SWAP', 'TOALTSTACK'];
       const ldHead = dag1b ? [...opnd1s, 3, 'MUL'] : opnd(2);
       const ldbHead = dag1b ? opnd1s : opnd(2);
       const ck1Head = dag1b ? opnd1s : opnd(1);
-      const ldBody = opts.dagfast ? ['DEPTH', '1SUB', 'SWAP', 'SUB', 'DUP', 'PICK', 'OVER', 'PICK', 'ROT', '1SUB', 'PICK'] : ['DEPTH', '1SUB', 'SWAP', 'SUB', 'DUP', 'PICK', 'OVER', 'PICK', 2, 'PICK', 'PICK', 3, 'ROLL', 'DROP'];
+      const ldBody = opts.dagfast && dag1b ? ['DEPTH', 'SWAP', 'SUB', 'DUP', 'PICK', 'OVER', 'PICK', 'ROT', '1SUB', 'PICK']
+        : opts.dagfast ? ['DEPTH', '1SUB', 'SWAP', 'SUB', 'DUP', 'PICK', 'OVER', 'PICK', 'ROT', '1SUB', 'PICK']
+        : ['DEPTH', '1SUB', 'SWAP', 'SUB', 'DUP', 'PICK', 'OVER', 'PICK', 2, 'PICK', 'PICK', 3, 'ROLL', 'DROP'];
       defFn('D_LD', asm(ldHead, ldBody, 'FROMALTSTACK'), ID.LD);
       defFn('D_LDB', asm(ldbHead, 'DEPTH', 2, 'SUB', 'SWAP', 'SUB', 'PICK', 0, 0, 'FROMALTSTACK'), ID.LDB);
       defFn('D_CK1', asm(ck1Head, 0, 0, 'FROMALTSTACK'), ID.CK1);
@@ -594,11 +600,12 @@ export function makeGenN(vk, stmt, opts = {}) {
         defFn('D_MK1', asm(ck1Head, {raw: body}, 'FROMALTSTACK'), ID.MK1); defFn('D_MK8', asm(opnd(8), {raw: body}, 'FROMALTSTACK'), ID.MK8); }
     }
     const absOf = new Map(); const copies = [];
-    if (dag1b) { const pad = (3 - (S.st.length % 3)) % 3; for (let k = 0; k < pad; k++) { const nm = `dpad_${I.i}_${k}`; S.push(0, nm); copies.push(nm); } }
+    const wantMod = dag1b && opts.dagfast ? 2 : 0;
+    if (dag1b) { const pad = (wantMod - (S.st.length % 3) + 3) % 3; for (let k = 0; k < pad; k++) { const nm = `dpad_${I.i}_${k}`; S.push(0, nm); copies.push(nm); } }
     const tripleAt = (t) => {
       const key = t.join('|'); if (absOf.has(key)) return absOf.get(key);
       let i = S.st.indexOf(t[0]);
-      if (!(i >= 0 && S.st[i + 1] === t[1] && S.st[i + 2] === t[2] && (!dag1b || i % 3 === 0))) { const cn = t.map((x) => x + '~' + I.i); t.forEach((x, k) => { S.pick(x, cn[k]); copies.push(cn[k]); }); i = S.st.length - 3; }
+      if (!(i >= 0 && S.st[i + 1] === t[1] && S.st[i + 2] === t[2] && (!dag1b || i % 3 === wantMod))) { const cn = t.map((x) => x + '~' + I.i); t.forEach((x, k) => { S.pick(x, cn[k]); copies.push(cn[k]); }); i = S.st.length - 3; }
       absOf.set(key, i); return i;
     };
     const dag = I.dag, sc = I.scale;
@@ -613,7 +620,7 @@ export function makeGenN(vk, stmt, opts = {}) {
     const tScale = dopts.targetScale ?? I.maxScale;
     const base0 = S.st.length;
     const u16 = (x) => { if (x >= 0x7fff) throw new Error('stack index'); return [x & 0xff, x >> 8]; };
-    const idx3 = (x) => { if (!dag1b) return u16(x); if (x % 3 !== 0) throw new Error('dag1b: unaligned triple index ' + x); const q = x / 3; if (q < 0 || q >= 128) throw new Error('dag1b: triple index ' + q); return [q]; };
+    const idx3 = (x) => { if (!dag1b) return u16(x); if (x % 3 !== wantMod) throw new Error('dag1b: unaligned triple index ' + x); const q = opts.dagfast ? (x + 1) / 3 : x / 3; if (q < 0 || q >= 128) throw new Error('dag1b: triple index ' + q); return [q]; };
     const idx1 = (x) => { if (!dag1b) return u16(x); if (x < 0 || x >= 128) throw new Error('dag1b: base index ' + x); return [x]; };
     const u64 = (v) => Array.from(le8(v));
     const instrs = [];
@@ -710,7 +717,7 @@ export function makeGenN(vk, stmt, opts = {}) {
     Qs.raw(lens.flatMap((n) => [n, 'SPLIT']), 1, parts);
     Qs.pick('idx'); Qs.raw([4, 'NUM2BIN'], 1, ['kb']);
     // input trees: tallest-group digest, bottom levels with injections -> the record leaf (level B)
-    inTrees.forEach((tr, ti) => {
+    const doTreeHash = (tr, ti) => {
       Qs.pick(`gp${ti}_0`); Qs.raw(['SHA256'], 1, ['dg']);
       for (let l = 1; l <= tr.B; l++) {
         if (l < tr.B) { Qs.roll(`bs${ti}`); Qs.raw([h, 'SPLIT'], 1, ['sib', `bs${ti}`]); } else { Qs.roll(`bs${ti}`); Qs.rename(`bs${ti}`, 'sib'); }
@@ -721,6 +728,8 @@ export function makeGenN(vk, stmt, opts = {}) {
         if (gi > 0) { Qs.pick(`gp${ti}_${gi}`); Qs.raw(['SHA256'], 1, ['ih']); Qs.roll('dg'); Qs.roll('ih'); Qs.raw(['CAT', 'SHA256'], 2, ['dg']); }
       }
       Qs.roll('kb'); Qs.roll('dg'); Qs.raw(['CAT'], 2, ['kb']);
+    };
+    const doTreeRows = (tr, ti) => {
       // row values
       tr.groups.forEach((gg, gi) => {
         Qs.roll(`gp${ti}_${gi}`);
@@ -747,7 +756,14 @@ export function makeGenN(vk, stmt, opts = {}) {
         }
         Qs.raw(code, 1, outs);
       });
-    });
+    };
+    if (opts.qloop && opts.qdeep) {
+      // keep kb below all rw values so rw blocks across all input trees are contiguous for loopDot
+      inTrees.forEach(doTreeHash);
+      inTrees.forEach(doTreeRows);
+    } else {
+      inTrees.forEach((tr, ti) => { doTreeHash(tr, ti); doTreeRows(tr, ti); });
+    }
     // hints (canonical)
     Qs.roll('TT');
     Qs.raw(Array.from({length: nH - 1}, () => [8, 'SPLIT']).flat(), 1, names('tb', nH));
@@ -771,8 +787,12 @@ export function makeGenN(vk, stmt, opts = {}) {
         if (rwOk && (krFwd || krRev)) {
           const A = Qs.st.length - (iRw + M);
           const G = iRw - ((krFwd ? iKrF : iKrR) + M);
-          const pickKr = krFwd ? [M + G + A + 2, 'PICK'] : ['OVER', 'DUP', 'ADD', G + A + 1, 'ADD', 'PICK'];
-          Qs.code.push(...asm(0, M, 'BEGIN', A + 2, 'ROLL', ...pickKr, 'MUL', 'ROT', 'ADD', 'SWAP', '1SUB', 'DUP', 'NOT', 'UNTIL', 'DROP'));
+          if (opts.pack18 && krRev) {
+            Qs.code.push(...asm(0, M, 'BEGIN', 'DUP', A + 1, 'ADD', 'ROLL', M + G + A + 2, 'PICK', 'MUL', 'ROT', 'ADD', 'SWAP', '1SUB', 'DUP', 'NOT', 'UNTIL', 'DROP'));
+          } else {
+            const pickKr = krFwd ? [M + G + A + 2, 'PICK'] : ['OVER', 'DUP', 'ADD', G + A + 1, 'ADD', 'PICK'];
+            Qs.code.push(...asm(0, M, 'BEGIN', A + 2, 'ROLL', ...pickKr, 'MUL', 'ROT', 'ADD', 'SWAP', '1SUB', 'DUP', 'NOT', 'UNTIL', 'DROP'));
+          }
           Qs.st.splice(iRw, M);
           Qs.st.push('dot');
           loopDot = true;
@@ -783,6 +803,16 @@ export function makeGenN(vk, stmt, opts = {}) {
       if (hi > 0) { let y = xoPrev; for (let i = 0; i < hPrev - hh; i++) y = b.mm(y, y); xoPrev = y; hPrev = hh; x = b.red(mul(V(y), K(7))); }
       const x2 = b.mm(x, x);
       const N = pts.map((pt) => {
+        if (opts.qdeep) {
+          if (!F.DEEP_N) {
+            const bn = new PB(D, F);
+            const n1 = bn.red(add(mul(add(sub(V('x'), V('nt')), K(P)), V('x')), V('nc')));
+            const n2 = bn.mm(n1, 'x');
+            bn.red(add(sub(V('nd'), V(n2)), K(P)), 'o');
+            F.DEEP_N = defFn('DEEP_N', slpFn(['x', 'nt', 'nc', 'nd'], bn.prog, ['o']));
+          }
+          return b.call(F.DEEP_N, [x, `nt${pt}`, `nc${pt}`, `nd${pt}`], 1)[0];
+        }
         const n1 = b.red(add(mul(add(sub(V(x), V(`nt${pt}`)), K(P)), V(x)), V(`nc${pt}`)));
         const n2 = b.mm(n1, x);
         return b.red(add(sub(V(`nd${pt}`), V(n2)), K(P)));
@@ -793,14 +823,31 @@ export function makeGenN(vk, stmt, opts = {}) {
       if (!loopDot) b.let(sum(...g.rowList[hh].map(([bi, mi, j], ri) => mul(V(`rw${bi}_${mi}_${j}`), V(`kr${hh}_${ri}`)))), 'dot');
       const roPrev = vk.heights.slice(0, hi).flatMap((_, k) => names(`ro${k}_`, D));
       compileSlp(Qs, b.prog, {keep: [...keepC(), 's0', 'xo', 'si0', xoPrev, x, x2, 'tq' + hi, ...N, ...roPrev, ...(loopDot ? ['dot'] : []), ...vk.heights.slice(hi + 1).map((_, k) => 'tq' + (hi + 1 + k))]});
-      Qs.roll('dot'); Qs.raw(unpackCode(m * D, SB, true), 1, names('dp', m * D));
+      const SD = opts.pack18 ? 18 : SB;
+      if (opts.pack18 && BigInt(g.rowList[hh].length) * ((1n << 64n) - 1n) * (P - 1n) >= (1n << BigInt(8 * SD - 1))) throw new Error('opt.pack18: SD overflow');
+      Qs.roll('dot');
+      if (opts.pack18) Qs.raw([SD * m * D, 'NUM2BIN', 'BEGIN', SD, 'SPLIT', 'SWAP', 'BIN2NUM', P, 'MOD', 'SWAP', 'SIZE', 'NOT', 'UNTIL', 'DROP'], 1, names('dp', m * D));
+      else Qs.raw(unpackCode(m * D, SB, true), 1, names('dp', m * D));
       const b2 = new PB(D, F);
-      const num = pts.map((_, k) => names(`nA${hh}_${k}_`, D).map((a, c) => b2.red(add(sub(V(a), V(`dp${k * D + c}`)), K(P)))));
-      const adj = pts.map((pt) => [b2.red(add(add(V(x2), mul(V(`nB${pt}_0`), V(x))), V(`nC${pt}_0`))), b2.red(add(mul(V(`nB${pt}_1`), V(x)), V(`nC${pt}_1`))), b2.red(add(mul(V(`nB${pt}_2`), V(x)), V(`nC${pt}_2`)))]);
       const ts = hi === 0 ? b2.mm('tq0', 's0') : 'tq' + hi;
       const mk = pts.map((_, k) => { let y = ts; N.forEach((Nj, j) => { if (j !== k) y = b2.mm(y, Nj); }); return y; });
-      const pk = pts.map((_, k) => mulE(D, num[k], adj[k]));
-      const ro = Array.from({length: D}, (_, c) => b2.red(sum(...pts.map((_, k) => mul(R(pk[k][c]), V(mk[k])))), `ro${hi}_${c}`));
+      let ro;
+      if (opts.qdeep) {
+        if (!F.DEEP_T) {
+          const bt = new PB(D, F);
+          const num = Array.from({length: D}, (_, c) => bt.red(add(sub(V('a' + c), V('dp' + c)), K(P))));
+          const adj = [bt.red(add(add(V('x2'), mul(V('b0'), V('x'))), V('c0'))), bt.red(add(mul(V('b1'), V('x')), V('c1'))), bt.red(add(mul(V('b2'), V('x')), V('c2')))];
+          bt.mul(num, adj, names('o', D));
+          F.DEEP_T = defFn('DEEP_T', slpFn(['x', 'x2', ...names('a', D), ...names('dp', D), ...names('b', D), ...names('c', D)], bt.prog, names('o', D)));
+        }
+        const pk = pts.map((pt, k) => b2.call(F.DEEP_T, [x, x2, ...names(`nA${hh}_${k}_`, D), ...Array.from({length: D}, (_, c) => `dp${k * D + c}`), ...names(`nB${pt}_`, D), ...names(`nC${pt}_`, D)], D));
+        ro = Array.from({length: D}, (_, c) => b2.red(sum(...pts.map((_, k) => mul(V(pk[k][c]), V(mk[k])))), `ro${hi}_${c}`));
+      } else {
+        const num = pts.map((_, k) => names(`nA${hh}_${k}_`, D).map((a, c) => b2.red(add(sub(V(a), V(`dp${k * D + c}`)), K(P)))));
+        const adj = pts.map((pt) => [b2.red(add(add(V(x2), mul(V(`nB${pt}_0`), V(x))), V(`nC${pt}_0`))), b2.red(add(mul(V(`nB${pt}_1`), V(x)), V(`nC${pt}_1`))), b2.red(add(mul(V(`nB${pt}_2`), V(x)), V(`nC${pt}_2`)))]);
+        const pk = pts.map((_, k) => mulE(D, num[k], adj[k]));
+        ro = Array.from({length: D}, (_, c) => b2.red(sum(...pts.map((_, k) => mul(R(pk[k][c]), V(mk[k])))), `ro${hi}_${c}`));
+      }
       compileSlp(Qs, b2.prog, {keep: [...keepC(), 'xo', 'si0', xoPrev, ...ro, ...roPrev, ...(hi === 0 ? [] : []), ...vk.heights.slice(hi + 1).map((_, k) => 'tq' + (hi + 1 + k))]});
       for (const y of [x, x2, ...N, ts, ...mk, 'tq' + hi, ...(hi === 0 ? ['s0', 'x0'] : [])]) if (Qs.has(y) && y !== 'xo' && y !== xoPrev && !ro.includes(y)) Qs.drop(y);
     });
@@ -826,18 +873,57 @@ export function makeGenN(vk, stmt, opts = {}) {
         const args = [...names('v', a), ...Array.from({length: la}, (_, l) => names(`c${l}_`, D)).flat(), 'X'];
         const b = new PB(D, F);
         const ga = g2(la);
-        let cur = names('v', a), X = 'X';
-        for (let l = 0; l < la; l++) {
-          const half = cur.length / 2, nxt = [];
-          for (let mm = 0; mm < half; mm++) {
-            const cm = inv(pw(ga, rev(mm, la - 1)));
-            const xi = mm === 0 ? X : b.mm(X, K(cm));
-            nxt.push(b.call(F.PAIRK, [...names(`c${l}_`, D), xi, cur[2 * mm], cur[2 * mm + 1]], 1, l === la - 1 ? ['o'] : undefined)[0]);
+        if (opts.foldloop && la === 4) {
+          if (!F.FOLD2_4) {
+            const f2Args = [...names('v', 4), ...names('ca', D), ...names('cb', D), 'X'];
+            const b2 = new PB(D, F);
+            const cm4 = inv(pw(ga, 4n));
+            const u0 = b2.call(F.PAIRK, [...names('ca', D), 'X', 'v0', 'v1'], 1)[0];
+            const x1 = b2.mm('X', K(cm4));
+            const u1 = b2.call(F.PAIRK, [...names('ca', D), x1, 'v2', 'v3'], 1)[0];
+            const x2 = b2.mm('X', 'X');
+            b2.call(F.PAIRK, [...names('cb', D), x2, u0, u1], 1, ['o']);
+            F.FOLD2_4 = defFn('FOLD2_4', slpFn(f2Args, b2.prog, ['o']));
           }
-          cur = nxt;
-          if (l < la - 1) X = b.mm(X, X);
+          if (opts.qtrim) {
+            const mults = Buffer.concat([3n, 1n, 2n, 0n].map((e) => le8(inv(pw(ga, e)))));
+            F[key] = defFn(key, asm(
+              mults,
+              'BEGIN',
+                8, 'SPLIT', 'SWAP', B0, 'CAT', 'BIN2NUM', 2, 'PICK', F.MM, 'INVOKE', 'TOALTSTACK',
+                17, 'ROLL', 17, 'ROLL', 17, 'ROLL', 17, 'ROLL',
+                17, 'PICK', 17, 'PICK', 17, 'PICK', 17, 'PICK', 17, 'PICK', 17, 'PICK',
+                'FROMALTSTACK', F.FOLD2_4, 'INVOKE', 'TOALTSTACK',
+                'SIZE', 'NOT',
+              'UNTIL', 'DROP',
+              'DUP', F.MM, 'INVOKE', 'DUP', F.MM, 'INVOKE',
+              'FROMALTSTACK', 'FROMALTSTACK', 'FROMALTSTACK', 'FROMALTSTACK',
+              10, 'ROLL', 10, 'ROLL', 10, 'ROLL', 10, 'ROLL', 10, 'ROLL', 10, 'ROLL', 10, 'ROLL',
+              F.FOLD2_4, 'INVOKE',
+              'NIP', 'NIP', 'NIP', 'NIP', 'NIP', 'NIP'));
+          } else {
+            const qs = [0n, 2n, 1n, 3n].map((e, q) => {
+              const xq = e === 0n ? 'X' : b.mm('X', K(inv(pw(ga, e))));
+              return b.call(F.FOLD2_4, [names('v', a)[4 * q], names('v', a)[4 * q + 1], names('v', a)[4 * q + 2], names('v', a)[4 * q + 3], ...names('c0_', D), ...names('c1_', D), xq], 1)[0];
+            });
+            const x4 = b.pow2k('X', 2);
+            b.call(F.FOLD2_4, [...qs, ...names('c2_', D), ...names('c3_', D), x4], 1, ['o']);
+            F[key] = defFn(key, slpFn(args, b.prog, ['o']));
+          }
+        } else {
+          let cur = names('v', a), X = 'X';
+          for (let l = 0; l < la; l++) {
+            const half = cur.length / 2, nxt = [];
+            for (let mm = 0; mm < half; mm++) {
+              const cm = inv(pw(ga, rev(mm, la - 1)));
+              const xi = mm === 0 ? X : b.mm(X, K(cm));
+              nxt.push(b.call(F.PAIRK, [...names(`c${l}_`, D), xi, cur[2 * mm], cur[2 * mm + 1]], 1, l === la - 1 ? ['o'] : undefined)[0]);
+            }
+            cur = nxt;
+            if (l < la - 1) X = b.mm(X, X);
+          }
+          F[key] = defFn(key, slpFn(args, b.prog, ['o']));
         }
-        F[key] = defFn(key, slpFn(args, b.prog, ['o']));
       }
       { const si = `si${r}`; const b = new PB(D, F); b.call(F[key], [...names('v', a), ...Array.from({length: la}, (_, l) => names(`fc${r}_${l}_`, D)).flat(), si], 1, ['fo']); compileSlp(Qs, b.prog, {keep: [...keepC(), si]}); }
       const ainv = inv(BigInt(a));
@@ -893,8 +979,9 @@ export function makeGenN(vk, stmt, opts = {}) {
       const nsl = D * GH;
       const sl = names('sl', nsl);
       Qs.roll('acc');
-      if (opts.qloop && nsl > 6) Qs.raw([SB * nsl, 'NUM2BIN', 'BEGIN', SB, 'SPLIT', 'SIZE', SB, 'NUMEQUAL', 'UNTIL'], 1, sl);
-      else Qs.raw([SB * nsl, 'NUM2BIN', ...Array(nsl - 1).fill([SB, 'SPLIT']).flat()], 1, sl);
+      const SP_FIN = opts.pack18 ? 17 : SB;
+      if (opts.qloop && nsl > 6) Qs.raw([SP_FIN * nsl, 'NUM2BIN', 'BEGIN', SP_FIN, 'SPLIT', 'SIZE', SP_FIN, 'NUMEQUAL', 'UNTIL'], 1, sl);
+      else Qs.raw([SP_FIN * nsl, 'NUM2BIN', ...Array(nsl - 1).fill([SP_FIN, 'SPLIT']).flat()], 1, sl);
       Qs.raw(Array.from({length: D}, () => [D - 1, 'ROLL', 'BIN2NUM']).flat(), D, names('ra', D));
       Qs.raw(['FROMALTSTACK'], 0, ['YG']);
       if (GH > 1) {

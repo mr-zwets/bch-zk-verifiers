@@ -14,7 +14,7 @@ import {makePlanA, spendA, parseOpt} from './layoutx.mjs';
 export const PROFILE_FILE = new URL('./exec-profile.json', import.meta.url).pathname;
 export const ROLES = ['HEAD', 'CODE1', 'CODE2', 'FIN', 'QRY'];
 // the options that change the function bodies (compact itself and its prices do not)
-export const profileKey = (opt = {}) => Object.entries(opt).filter(([k]) => !/^(compact|l[hcfq]|maxN)$/.test(k)).sort().map(([k, v]) => `${k}=${v}`).join(',') || 'base';
+export const profileKey = (opt = {}) => Object.entries(opt).filter(([k]) => !/^(compact|l[hcfq]|maxN|c2p)$/.test(k)).sort().map(([k, v]) => `${k}=${v}`).join(',') || 'base';
 const rle = (a) => { const out = []; for (const x of a) { const l = out[out.length - 1]; if (l && l[0] === x) l[1]++; else out.push([x, 1]); } return out; };
 export const unrle = (r) => r.flatMap(([x, n]) => Array(n).fill(x));
 
