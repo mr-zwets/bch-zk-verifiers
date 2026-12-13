@@ -20,7 +20,7 @@ const allPlans = {
   '2tx': (vk) => { const p = per(vk); return [p.slice(0, -1), p.slice(-1)]; },
 };
 const plans = Object.fromEntries(Object.entries(allPlans).filter(([k]) => WHICH === 'both' || k === WHICH));
-export const roleOf = (plan, i) => (i === 0 ? 'HEAD' : i <= plan.nc ? `CODE${i}` : i === plan.nc + 1 ? 'FIN' : 'QRY');
+export const roleOf = (plan, i) => (i === 0 ? (plan.opt?.mfin ? 'HEAD+FIN' : 'HEAD') : i <= plan.nc ? `CODE${i}` : (!plan.opt?.mfin && i === plan.nc + 1) ? 'FIN' : 'QRY');
 const rows = [];
 for (const path of files) {
   const v = readVector(path); const vk = vkxA(v); const pis = v.public_values.flat().map(BigInt);

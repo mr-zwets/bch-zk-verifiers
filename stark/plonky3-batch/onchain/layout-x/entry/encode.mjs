@@ -54,7 +54,8 @@ function perBytes(enc) {
     let acc = F.zero(); for (let k = coef.length - 1; k >= 0; k--) acc = F.add(F.mul(acc, y), F.lift(coef[k]));
     return acc;
   });
-  return Buffer.concat([0, 1, 2].flatMap((c) => layout.perOrder.map((k) => { const b = Buffer.alloc(8); b.writeBigUInt64LE(per[k][c]); return b; })));
+  const le = (v) => { const b = Buffer.alloc(8); b.writeBigUInt64LE(v); return b; };
+  return Buffer.concat(layout.pert ? layout.perOrder.flatMap((k) => [0, 1, 2].map((c) => le(per[k][c]))) : [0, 1, 2].flatMap((c) => layout.perOrder.map((k) => le(per[k][c]))));
 }
 
 export function encode({proof, publicValues}) {
@@ -63,9 +64,9 @@ export function encode({proof, publicValues}) {
   const nf = u64s(pis.slice(4, 8)), ctx = u64s(pis.slice(8, 12));
   const [tx] = layout.txs;
   const items = [
-    layout.hItems.map((k) => (k === 'NF' ? nf : k === 'CTXW' ? ctx : enc.PT[k])),
+    layout.hItems.map((k) => (k === 'NF' ? nf : k === 'CTXW' ? ctx : k === 'TBL' ? enc.TBL : enc.PT[k])),
     ...blobs.map((c, j) => [c, ...(layout.pub && j === 0 ? [perBytes(enc)] : []), enc.ACC[j]]),
-    [enc.PT.FIN, enc.TBL],
+    ...(layout.mfin ? [] : [[enc.PT.FIN, enc.TBL]]),
     ...tx.qry.map(([lo, hi]) => { const it = []; for (let q = lo; q < hi; q++) it.push(enc.L[q], enc.PTH[q]); return it; }),
   ];
   return {txs: [{unlockings: items.map(pushes)}]};

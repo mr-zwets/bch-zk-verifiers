@@ -575,7 +575,8 @@ export function makeGenN(vk, stmt, opts = {}) {
       const ldHead = dag1b ? [...opnd1s, 3, 'MUL'] : opnd(2);
       const ldbHead = dag1b ? opnd1s : opnd(2);
       const ck1Head = dag1b ? opnd1s : opnd(1);
-      defFn('D_LD', asm(ldHead, 'DEPTH', '1SUB', 'SWAP', 'SUB', 'DUP', 'PICK', 'OVER', 'PICK', 2, 'PICK', 'PICK', 3, 'ROLL', 'DROP', 'FROMALTSTACK'), ID.LD);
+      const ldBody = opts.dagfast ? ['DEPTH', '1SUB', 'SWAP', 'SUB', 'DUP', 'PICK', 'OVER', 'PICK', 'ROT', '1SUB', 'PICK'] : ['DEPTH', '1SUB', 'SWAP', 'SUB', 'DUP', 'PICK', 'OVER', 'PICK', 2, 'PICK', 'PICK', 3, 'ROLL', 'DROP'];
+      defFn('D_LD', asm(ldHead, ldBody, 'FROMALTSTACK'), ID.LD);
       defFn('D_LDB', asm(ldbHead, 'DEPTH', 2, 'SUB', 'SWAP', 'SUB', 'PICK', 0, 0, 'FROMALTSTACK'), ID.LDB);
       defFn('D_CK1', asm(ck1Head, 0, 0, 'FROMALTSTACK'), ID.CK1);
       defFn('D_CK8', asm(opnd(8), 0, 0, 'FROMALTSTACK'), ID.CK8);
@@ -584,7 +585,7 @@ export function makeGenN(vk, stmt, opts = {}) {
       defFn('D_SUB', wrap(bin((x, y) => add(sub(x, y), K(2n * P)))), ID.SUB); // 2p offset: raw lanes < 2^64 < 2p (SOUNDNESS-T8 sec. 9.1)
       { const b = new PB(D); names('a', D).forEach((x, i) => b.red(sub(K(2n * P), V(x)), 'c' + i)); defFn('D_NEG', wrap(slpFn(names('a', D), b.prog, names('c', D))), ID.NEG); }
       defFn('D_MUL', wrap(asm(F.MULE, 'INVOKE')), ID.MUL);
-      const ldc = asm(ldHead, 'DEPTH', '1SUB', 'SWAP', 'SUB', 'DUP', 'PICK', 'OVER', 'PICK', 2, 'PICK', 'PICK', 3, 'ROLL', 'DROP');
+      const ldc = asm(ldHead, ldBody);
       defFn('D_ADDL', asm({raw: ldc}, {raw: bin((x, y) => add(x, y))}, 'FROMALTSTACK'), ID.ADDL);
       defFn('D_SUBL', asm({raw: ldc}, {raw: bin((x, y) => add(sub(x, y), K(2n * P)))}, 'FROMALTSTACK'), ID.SUBL);
       defFn('D_RSUBL', asm({raw: ldc}, {raw: bin((x, y) => add(sub(y, x), K(2n * P)))}, 'FROMALTSTACK'), ID.RSUBL);
@@ -608,7 +609,8 @@ export function makeGenN(vk, stmt, opts = {}) {
     dag.nodes.forEach((nd, k) => { if (reach && !reach.has(k)) return; if (nd.a !== undefined) uses[nd.a]++; if (nd.b !== undefined) uses[nd.b]++; });
     const leaves = dag.nodes.map((nd, k) => (reach && !reach.has(k) ? null : leafOf(nd, k)));
     leaves.forEach((l) => { if (l?.ext) tripleAt(l.ext); });
-    const iAlpha = tripleAt(al), iDd = tripleAt(Dd);
+    const iAlpha = tripleAt(al), iDd = dopts.noDd ? null : tripleAt(Dd);
+    const tScale = dopts.targetScale ?? I.maxScale;
     const base0 = S.st.length;
     const u16 = (x) => { if (x >= 0x7fff) throw new Error('stack index'); return [x & 0xff, x >> 8]; };
     const idx3 = (x) => { if (!dag1b) return u16(x); if (x % 3 !== 0) throw new Error('dag1b: unaligned triple index ' + x); const q = x / 3; if (q < 0 || q >= 128) throw new Error('dag1b: triple index ' + q); return [q]; };
@@ -619,7 +621,7 @@ export function makeGenN(vk, stmt, opts = {}) {
     const reg = new Map();
     let steps = 0;
     const emitK = (v) => { v = ((v % P) + P) % P; if (v < 0x80n) prog.push(ID.CK1, Number(v)); else prog.push(ID.CK8, ...u64(v)); };
-    const up = (k) => { for (let i = 0; i < k; i++) prog.push(ID.MULL, ...idx3(iDd)); };
+    const up = (k) => { if (k > 0 && iDd === null) throw new Error('dagProgram: noDd but scale up needed'); for (let i = 0; i < k; i++) prog.push(ID.MULL, ...idx3(iDd)); };
     const ldIdx = (k) => (reg.has(k) ? reg.get(k) : leaves[k]?.ext ? absOf.get(leaves[k].ext.join('|')) : null);
     const constOf = (k) => (leaves[k] && leaves[k].k !== undefined ? leaves[k].k : null);
     const emit = (k, top = false) => {
@@ -657,9 +659,9 @@ export function makeGenN(vk, stmt, opts = {}) {
     dag.nodes.forEach((nd, k) => { if (uses[k] > 1 && !leaves[k]) { emit(k, true); reg.set(k, base0 + 3 * nReg); nReg++; } });
     consList.forEach((c, i) => {
       if (i) prog.push(ID.MULL, ...idx3(iAlpha));
-      const ic = I.maxScale === sc[c.node] ? ldIdx(c.node) : null;
+      const ic = tScale === sc[c.node] ? ldIdx(c.node) : null;
       if (i && ic !== null) { prog.push(ID.ADDL, ...idx3(ic)); return; }
-      emit(c.node); up(I.maxScale - sc[c.node]);
+      emit(c.node); up(tScale - sc[c.node]);
       if (i) prog.push(ID.ADD);
     });
     const regNames = Array.from({length: 3 * nReg}, (_, i) => `rg${I.i}_${i}`);

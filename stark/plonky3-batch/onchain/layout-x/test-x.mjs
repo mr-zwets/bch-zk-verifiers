@@ -64,40 +64,43 @@ const flip = (b, at) => { const c = Buffer.from(b); const i = at < 0 ? c.length 
 const cloneWit = (w) => w.map((tx) => tx.map((it) => it.map((x) => Buffer.from(x))));
 
 // ---------------- the a' layout families on one valid proof ----------------
-function layoutCases(vk, plan, v, file, dir, base, outs) {
+function layoutCases(vk, plan, v, file, dir, base, outs, pg) {
   const C = []; const add = (family, nm, o) => C.push({family, nm, ...o});
-  const nc = plan.nc, FIN = nc + 1, Q0 = nc + 2, T = plan.txs.length;
-  const hIdx = (k) => ['ROOTS', 'OOD', 'BPOW', 'FROOTS', 'CPOW', 'QPOW', 'NF', 'CTXW'].indexOf(k);
+  const nc = plan.nc, MFIN = !!OPT.mfin, FIN = MFIN ? 0 : nc + 1, Q0 = MFIN ? nc + 1 : nc + 2, T = plan.txs.length;
+  const hIdx = (k) => pg.hItems.findIndex(([x]) => x === k);
+  const finIdx = MFIN ? hIdx('FIN') : 0, tblIdx = MFIN ? hIdx('TBL') : 1;
   const m = (f) => (w) => { const x = cloneWit(w); f(x); return x; };
   const A = (j) => (OPT.pub && j === 1 ? 2 : 1);   // index of ACC among CODE j's items (opt.pub: CODE 1 = blob, PER, ACC)
   // constants: TBL fields (FIN checks its own push), ACC (each CODE input checks its own), CTXW (final HEAD)
   let o = 0;
   for (const [nm, n, w] of vk.tblLayout) {
     const at = o; o += n * w;
-    add('constants', `FIN: TBL field ${nm} byte 0 flipped`, {mutate: m((x) => { x[0][FIN][1] = flip(x[0][FIN][1], at); })});
-    if (nm === 'idx') add('constants', 'FIN: TBL idx_0 replaced by idx_1 (another valid index)', {mutate: m((x) => { const b = Buffer.from(x[0][FIN][1]); b.copy(b, 0, w, 2 * w); x[0][FIN][1] = b; })});
+    add('constants', `FIN: TBL field ${nm} byte 0 flipped`, {mutate: m((x) => { x[0][FIN][tblIdx] = flip(x[0][FIN][tblIdx], at); })});
+    if (nm === 'idx') add('constants', 'FIN: TBL idx_0 replaced by idx_1 (another valid index)', {mutate: m((x) => { const b = Buffer.from(x[0][FIN][tblIdx]); b.copy(b, 0, w, 2 * w); x[0][FIN][tblIdx] = b; })});
   }
-  add('constants', 'FIN: TBL truncated by one byte', {mutate: m((x) => { x[0][FIN][1] = x[0][FIN][1].subarray(0, -1); })});
-  add('constants', 'FIN: TBL extended by one byte', {mutate: m((x) => { x[0][FIN][1] = Buffer.concat([x[0][FIN][1], Buffer.alloc(1)]); })});
+  add('constants', 'FIN: TBL truncated by one byte', {mutate: m((x) => { x[0][FIN][tblIdx] = x[0][FIN][tblIdx].subarray(0, -1); })});
+  add('constants', 'FIN: TBL extended by one byte', {mutate: m((x) => { x[0][FIN][tblIdx] = Buffer.concat([x[0][FIN][tblIdx], Buffer.alloc(1)]); })});
   for (let j = 1; j <= nc; j++) add('constants', `CODE ${j}: ACC byte 3 flipped`, {mutate: m((x) => { x[0][j][A(j)] = flip(x[0][j][A(j)], 3); })});
-  add('constants', 'CODE 1 and CODE 2: ACC values swapped', {mutate: m((x) => { [x[0][1][A(1)], x[0][2][A(2)]] = [x[0][2][A(2)], x[0][1][A(1)]]; })});
-  // ACC_1 + delta and ACC_2 - alpha^(C - hi_1) delta: HEAD's sum still holds; each CODE input checks its own push
-  add('constants', 'CODE: ACC_1 + 1 and ACC_2 compensated (HEAD sum unchanged)', {mutate: (w, enc) => {
-    const F = vk.F, t = enc.t; const x = cloneWit(w);
-    const rd = (b) => [0, 1, 2].map((k) => b.readBigUInt64LE(8 * k));
-    const wr = (a) => Buffer.concat(a.map((y) => { const b = Buffer.alloc(8); b.writeBigUInt64LE(y); return b; }));
-    const a1 = rd(x[0][1][A(1)]), a2 = rd(x[0][2][A(2)]);
-    const e = BigInt(plan.parts[1][1] - plan.parts[0][1]);   // ACC_j enters HEAD's sum with alpha^(C - hi_j)
-    const d = F.lift(1n);
-    x[0][1][A(1)] = wr(F.add(a1, d)); x[0][2][A(2)] = wr(F.sub(a2, F.mul(d, F.pow(t.alpha, e))));
-    return x;
-  }});
+  if (nc >= 2) {
+    add('constants', 'CODE 1 and CODE 2: ACC values swapped', {mutate: m((x) => { [x[0][1][A(1)], x[0][2][A(2)]] = [x[0][2][A(2)], x[0][1][A(1)]]; })});
+    // ACC_1 + delta and ACC_2 - alpha^(C - hi_1) delta: HEAD's sum still holds; each CODE input checks its own push
+    add('constants', 'CODE: ACC_1 + 1 and ACC_2 compensated (HEAD sum unchanged)', {mutate: (w, enc) => {
+      const F = vk.F, t = enc.t; const x = cloneWit(w);
+      const rd = (b) => [0, 1, 2].map((k) => b.readBigUInt64LE(8 * k));
+      const wr = (a) => Buffer.concat(a.map((y) => { const b = Buffer.alloc(8); b.writeBigUInt64LE(y); return b; }));
+      const a1 = rd(x[0][1][A(1)]), a2 = rd(x[0][2][A(2)]);
+      const e = BigInt(plan.parts[1][1] - plan.parts[0][1]);   // ACC_j enters HEAD's sum with alpha^(C - hi_j)
+      const d = F.lift(1n);
+      x[0][1][A(1)] = wr(F.add(a1, d)); x[0][2][A(2)] = wr(F.sub(a2, F.mul(d, F.pow(t.alpha, e))));
+      return x;
+    }});
+  }
   add('constants', 'CODE 1: ACC push missing', {mutate: m((x) => { x[0][1] = x[0][1].slice(0, -1); })});
   add('constants', 'HEAD: CTXW lane 0 byte 0 flipped', {mutate: m((x) => { for (const tx of x) tx[0][hIdx('CTXW')] = flip(tx[0][hIdx('CTXW')], 0); })});
   add('constants', 'HEAD: NF lane 0 byte 0 flipped', {mutate: m((x) => { for (const tx of x) tx[0][hIdx('NF')] = flip(tx[0][hIdx('NF')], 0); })});
   // HEAD and FIN proof data
   for (const [k, at] of [['ROOTS', 5], ['ROOTS', vk.capOff.quotient + 32 * ((1 << vk.capHeight >> 1) + 1) + 2], ['ROOTS', vk.capOff.random + 9], ['OOD', 100], ['BPOW', 0], ['FROOTS', 32 * ((1 << vk.capHeight) - 1)], ['CPOW', 0], ['QPOW', 0]]) add('input', `HEAD: ${k} byte ${at} flipped`, {mutate: m((x) => { x[0][0][hIdx(k)] = flip(x[0][0][hIdx(k)], at); })});
-  add('input', 'FIN: final polynomial byte flipped', {mutate: m((x) => { x[0][FIN][0] = flip(x[0][FIN][0], 1000); })});
+  add('input', 'FIN: final polynomial byte flipped', {mutate: m((x) => { x[0][FIN][finIdx] = flip(x[0][FIN][finIdx], 1000); })});
   add('input', 'HEAD: extra empty item', {mutate: m((x) => { x[0][0].push(Buffer.alloc(0)); })});
   add('input', 'HEAD: CTXW missing', {mutate: m((x) => { x[0][0].pop(); })});
   // QRY inputs
@@ -141,18 +144,21 @@ function layoutCases(vk, plan, v, file, dir, base, outs) {
       add('xopt', 'CODE 1: PER one byte long', per((b) => Buffer.concat([b, Buffer.alloc(1)])));
       add('xopt', 'CODE 1: PER push missing', {owner: 1, mutate: m((x) => { x[0][1].splice(1, 1); })});
       add('xopt', 'CODE 1: PER and ACC pushed in the other order', {owner: 1, mutate: m((x) => { [x[0][1][1], x[0][1][2]] = [x[0][1][2], x[0][1][1]]; })});
-      add('xopt', 'CODE 2: an extra PER push (CODE 2 does not own one)', {owner: 2, mutate: m((x) => { x[0][2].splice(1, 0, Buffer.from(x[0][1][1])); })});
+      if (nc >= 2) add('xopt', 'CODE 2: an extra PER push (CODE 2 does not own one)', {owner: 2, mutate: m((x) => { x[0][2].splice(1, 0, Buffer.from(x[0][1][1])); })});
     }
     for (let j = 1; j <= nc; j++) add('xopt', `CODE ${j}: ACC limb 2 + 1`, {owner: j, mutate: m((x) => { const b = Buffer.from(x[0][j][A(j)]); b.writeBigUInt64LE((b.readBigUInt64LE(16) + 1n) % P, 16); x[0][j][A(j)] = b; })});
-    add('xopt', 'CODE 2: ACC replaced by zero', {mutate: m((x) => { x[0][2][A(2)] = Buffer.alloc(24); })});
+    if (nc >= 2) add('xopt', 'CODE 2: ACC replaced by zero', {mutate: m((x) => { x[0][2][A(2)] = Buffer.alloc(24); })});
+    else add('xopt', 'CODE 1: ACC replaced by zero', {owner: 1, mutate: m((x) => { x[0][1][A(1)] = Buffer.alloc(24); })});
     add('xopt', 'CODE 1: ACC + p in limb 0 (non-canonical)', {mutate: m((x) => { const b = Buffer.from(x[0][1][A(1)]); const v = b.readBigUInt64LE(0) + P; if (v < (1n << 64n)) b.writeBigUInt64LE(v, 0); else b[0] ^= 1; x[0][1][A(1)] = b; })});
   }
   // the input graph and the code
   add('graph', 'CODE 1: code blob byte flipped', {mutate: m((x) => { x[0][1][0] = flip(x[0][1][0], 500); })});
-  add('graph', 'CODE 2: code blob truncated by one byte', {mutate: m((x) => { x[0][2][0] = x[0][2][0].subarray(0, -1); })});
+  if (nc >= 2) add('graph', 'CODE 2: code blob truncated by one byte', {mutate: m((x) => { x[0][2][0] = x[0][2][0].subarray(0, -1); })});
+  else add('graph', 'CODE 1: code blob truncated by one byte', {mutate: m((x) => { x[0][1][0] = x[0][1][0].subarray(0, -1); })});
   const swapIn = (a, b) => (txs) => { const tx = txs[0]; const i = tx.transaction.inputs; [i[a], i[b]] = [i[b], i[a]]; [tx.sourceOutputs[a], tx.sourceOutputs[b]] = [tx.sourceOutputs[b], tx.sourceOutputs[a]]; return txs; };
-  add('graph', 'inputs HEAD and FIN swapped (order)', {txMutate: swapIn(0, FIN)});
-  add('graph', 'inputs CODE 1 and CODE 2 swapped (order)', {txMutate: swapIn(1, 2)});
+  if (!MFIN) add('graph', 'inputs HEAD and FIN swapped (order)', {txMutate: swapIn(0, FIN)});
+  else add('graph', 'inputs HEAD+FIN and CODE 1 swapped (order)', {txMutate: swapIn(0, 1)});
+  if (nc >= 2) add('graph', 'inputs CODE 1 and CODE 2 swapped (order)', {txMutate: swapIn(1, 2)});
   add('graph', 'two QRY inputs swapped (order)', {txMutate: swapIn(Q0, Q0 + 1)});
   add('graph', 'one input with another locking (R + one byte)', {txMutate: (txs) => { const so = txs[0].sourceOutputs; so[Q0] = {...so[Q0], lockingBytecode: Uint8Array.from([...so[Q0].lockingBytecode, 0x61])}; return txs; }});
   add('graph', 'extra input (a copy of a QRY input)', {txMutate: (txs) => { const tx = txs[0]; tx.transaction.inputs.push({...tx.transaction.inputs[Q0], outpointIndex: 99}); tx.sourceOutputs.push(tx.sourceOutputs[Q0]); return txs; }});
@@ -167,8 +173,10 @@ function layoutCases(vk, plan, v, file, dir, base, outs) {
     const ov = readVector(path), op = ov.public_values.flat().map(BigInt);
     const ow = () => spendA(vk, plan, Buffer.from(ov.proof_hex, 'hex'), op, outs).wit;
     add('mix', `HEAD from ${label}`, {mutate: (w) => { const x = cloneWit(w), y = ow(); x[0][0] = y[0][0]; return x; }});
-    add('mix', `FIN from ${label}`, {mutate: (w) => { const x = cloneWit(w), y = ow(); x[0][FIN] = y[0][FIN]; return x; }});
-    add('mix', `HEAD and FIN from ${label}`, {mutate: (w) => { const x = cloneWit(w), y = ow(); x[0][0] = y[0][0]; x[0][FIN] = y[0][FIN]; return x; }});
+    if (!MFIN) {
+      add('mix', `FIN from ${label}`, {mutate: (w) => { const x = cloneWit(w), y = ow(); x[0][FIN] = y[0][FIN]; return x; }});
+      add('mix', `HEAD and FIN from ${label}`, {mutate: (w) => { const x = cloneWit(w), y = ow(); x[0][0] = y[0][0]; x[0][FIN] = y[0][FIN]; return x; }});
+    }
     if (OPT.pub) add('mix', `PER of CODE 1 from ${label}`, {mutate: (w) => { const x = cloneWit(w), y = ow(); x[0][1][1] = y[0][1][1]; return x; }});
     add('mix', `ACC of CODE 1 from ${label}`, {mutate: (w) => { const x = cloneWit(w), y = ow(); x[0][1][A(1)] = y[0][1][A(1)]; return x; }});
     add('mix', `one QRY input from ${label}`, {mutate: (w) => { const x = cloneWit(w), y = ow(); x[0][Q0 + 1] = y[0][Q0 + 1]; return x; }});
@@ -268,7 +276,7 @@ for (const f of files) {
     for (const [nm, fn] of txc) { const c = chainRun(vk, plan, buf, base, fn(outs), false); record(file, 'tx', nm, false, c.acc, null, null, c.acc ? '' : String(c.err).slice(0, 60)); }
     { const r = [...base]; r[3] = (r[3] + 1n) % P; const c = chainRun(vk, plan, buf, r, outs, false); record(file, 'root', 'script ROOT[3] + 1', false, c.acc, null, null); }
   }
-  if (LAYOUT) for (const lc of layoutCases(vk, plan, v, file, dir, base, outs)) {
+  if (LAYOUT) for (const lc of layoutCases(vk, plan, v, file, dir, base, outs, valid0.pg)) {
     if (lc.other) {
       const [ov, op] = lc.other; const c = chainRun(vk, plan, Buffer.from(ov.proof_hex, 'hex'), op, outs, true);
       record(file, lc.family, lc.nm, true, c.acc, null, null, c.acc ? '' : String(c.err).slice(0, 80));

@@ -89,7 +89,7 @@ put('layout.json', json({
   source: `bch-zk-verifiers stark/plonky3-batch/onchain/layout-x (genx.mjs, layoutx.mjs), options ${OPTSTR || 'none'}, plan 1tx, set ${SET}, ROOT of tree T0`,
   locking: 'code/R.hex', blobs: pg.code.map((_, j) => `code/blob${j + 1}.hex`),
   opt: OPT, nc: plan.nc, parts: plan.parts, allParts: allParts(plan), txs: plan.txs, hItems: pg.hItems.map(([k]) => k),
-  pub: !!pg.pub, ...(pg.pub ? {perOrder: pg.perOrder} : {}),
+  pub: !!pg.pub, ...(pg.pub ? {perOrder: pg.perOrder} : {}), ...(pg.pert ? {pert: true} : {}), ...(pg.mfin ? {mfin: true} : {}),
 }));
 put('vk.json', JSON.stringify({set: vkFile.params, shape: vkFile.shape, dag: vkFile.dag, preprocessed_commitment: vkFile.preprocessedCommitment}) + '\n');
 put('encode.mjs', readFileSync(join(here, 'entry/encode.mjs')));
@@ -109,11 +109,11 @@ for (const f of libFiles) put(join('lib', relative(stark, f)), readFileSync(f));
 
 const premises = [
   'ROOT of the benchmark tree T0 is a constant of the code. The code verifies statements of that tree only.',
-  'Every input of the verdict transaction is locked by R (code/R.hex, bare script). R holds the SHA-256 of both code blobs.',
+  `Every input of the verdict transaction is locked by R (code/R.hex, bare script). R holds the SHA-256 of ${pg.code.length === 1 ? 'the code blob' : 'both code blobs'}.`,
   'M1 is not a pool: nothing here prevents a second transaction with the same proof (RULES §10).',
   'The code does not look at tokens on its inputs. A token the statement pays out is carried by the coin of input 0 (plan.json statementTokens).',
 ];
-const changedFiles = ['plan.json', 'code/R.hex', 'code/blob1.hex', 'code/blob2.hex', 'encode.mjs', 'layout.json', 'vk.json', 'claims.json', 'ARGUMENT.md', 'SOURCE.json'];
+const changedFiles = ['plan.json', ...code.map(([, file]) => file), 'encode.mjs', 'layout.json', 'vk.json', 'claims.json', 'ARGUMENT.md', 'SOURCE.json'];
 put('claims.json', json({schema: 'stark-claims-v1', zeroKnowledge: 'yes', malleablePushes: [], deploymentPremises: premises, baseline: {id: 'layout-a-1tx-cap5', changedFiles}}));
 put('ARGUMENT.md', readFileSync(join(here, 'entry/ARGUMENT.md')));
 const gen = [['layout-x/genx.mjs'], ['layout-x/layoutx.mjs'], ['layout-x/compact.mjs'], ['layout-x/exec-profile.json'], ['genn.mjs'], ['gen.mjs'], ['ctx.mjs'], ['lib/asm.mjs'], ['lib/slp.mjs']];

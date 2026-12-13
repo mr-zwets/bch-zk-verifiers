@@ -89,19 +89,25 @@ console.log(`deployed: R ${C.R.length} B, blobs ${C.blobs.map((b) => b.length).j
 
 // 1. R
 for (const [nm, T] of [['deployed', C], ['uncompacted', U]]) {
-  const exp = Uint8Array.from([
-    ...T.blobs.flatMap((b, i) => { const hd = pushData(b).slice(0, 3); return [...pushNum(i + 1), OP.INPUTBYTECODE, ...pushNum(3), OP.SPLIT, OP.SWAP, ...pushData(hd), OP.EQUALVERIFY, ...pushNum(b.length), OP.SPLIT, OP.DROP, OP.DUP, OP.SHA256, ...pushData(createHash('sha256').update(b).digest()), OP.EQUALVERIFY, ...pushNum(991 + i), OP.DEFINE]; }),
-    ...T.blobs.flatMap((_, i) => [...pushNum(991 + i), OP.INVOKE])]);
-  ok(T.lockings === 1 && hx(exp) === hx(T.R), `1 ${nm}: every coin is locked by one R; R = for input(s) 1..${nc}: first push header and length checked, SHA-256 = the blob's, define 991..${990 + nc}; then invoke all (${T.R.length} B)`);
+  const exp = withC.r50 && nc === 1
+    ? (() => { const b = T.blobs[0], hd = pushData(b).slice(0, 3); return Uint8Array.from([...pushNum(1), OP.INPUTBYTECODE, ...pushNum(3 + b.length), OP.SPLIT, OP.DROP, OP.DUP, OP.SHA256, ...pushData(createHash('sha256').update(Uint8Array.from([...hd, ...b])).digest()), OP.EQUALVERIFY, ...pushNum(3), OP.SPLIT, OP.NIP, 0x4f, OP.DEFINE, 0x4f, OP.INVOKE]); })()
+    : Uint8Array.from([
+      ...T.blobs.flatMap((b, i) => { const hd = pushData(b).slice(0, 3); return [...pushNum(i + 1), OP.INPUTBYTECODE, ...pushNum(3), OP.SPLIT, OP.SWAP, ...pushData(hd), OP.EQUALVERIFY, ...pushNum(b.length), OP.SPLIT, OP.DROP, OP.DUP, OP.SHA256, ...pushData(createHash('sha256').update(b).digest()), OP.EQUALVERIFY, ...pushNum(991 + i), OP.DEFINE]; }),
+      ...T.blobs.flatMap((_, i) => [...pushNum(991 + i), OP.INVOKE])]);
+  ok(T.lockings === 1 && hx(exp) === hx(T.R), `1 ${nm}: every coin is locked by one R; R authenticates input(s) 1..${nc} first push header, length, and SHA-256 and defines/invokes (${T.R.length} B)`);
 }
 // 2. definitions and dispatch
 ok(C.dup === 0 && C.stray === 0 && U.dup === 0 && U.stray === 0, `2 the blobs are definition lists (each identifier once, no other OP_DEFINE); the dispatch follows the definitions of the last blob`);
 {
   const nIn = C.inputs;
-  const exp = Uint8Array.from([0x00, ...pushNum(nIn), OP.TXINPUTCOUNT, OP.NUMEQUALVERIFY, OP.INPUTINDEX, OP.UTXOBYTECODE, OP.TXINPUTCOUNT, OP['1SUB'],
-    OP.BEGIN, OP.DUP, OP.UTXOBYTECODE, ...pushNum(2), OP.PICK, OP.EQUALVERIFY, OP['1SUB'], OP.DUP, 0x00, OP.LESSTHAN, OP.UNTIL, OP['2DROP'],
-    ...pushNum(100), OP.MUL, OP.INPUTINDEX, OP.ADD, ...pushNum(1000), OP.ADD, OP.INVOKE]);
-  ok(hx(C.dispatch) === hx(exp) && hx(U.dispatch) === hx(exp), `2 the dispatch is the expected ${exp.length} bytes in both builds: input count ${nIn}, every locking = this input's, role 1000 + 100 * 0 + input index`);
+  const exp = withC.mfin
+    ? Uint8Array.from([...pushNum(nIn), OP.TXINPUTCOUNT, OP.NUMEQUALVERIFY, OP.INPUTINDEX, OP.UTXOBYTECODE, ...pushNum(nIn - 1),
+      OP.BEGIN, OP.DUP, OP.UTXOBYTECODE, ...pushNum(2), OP.PICK, OP.EQUALVERIFY, OP['1SUB'], OP.DUP, 0x00, OP.LESSTHAN, OP.UNTIL, OP['2DROP'],
+      OP.INPUTINDEX, ...pushNum(1000), OP.ADD, OP.INVOKE])
+    : Uint8Array.from([0x00, ...pushNum(nIn), OP.TXINPUTCOUNT, OP.NUMEQUALVERIFY, OP.INPUTINDEX, OP.UTXOBYTECODE, OP.TXINPUTCOUNT, OP['1SUB'],
+      OP.BEGIN, OP.DUP, OP.UTXOBYTECODE, ...pushNum(2), OP.PICK, OP.EQUALVERIFY, OP['1SUB'], OP.DUP, 0x00, OP.LESSTHAN, OP.UNTIL, OP['2DROP'],
+      ...pushNum(100), OP.MUL, OP.INPUTINDEX, OP.ADD, ...pushNum(1000), OP.ADD, OP.INVOKE]);
+  ok(hx(C.dispatch) === hx(exp) && hx(U.dispatch) === hx(exp), `2 the dispatch is the expected ${exp.length} bytes in both builds: input count ${nIn}, every locking = this input's, role 1000 + input index`);
 }
 // 3. balance
 const balanced = (body) => { const st = []; for (const x of dec(body)) { if (x.o === 0x63 || x.o === 0x64) st.push(1); else if (x.o === 0x67) { if (st[st.length - 1] !== 1) return false; } else if (x.o === 0x68) { if (st.pop() !== 1) return false; } else if (x.o === 0x65) st.push(2); else if (x.o === 0x66) { if (st.pop() !== 2) return false; } } return st.length === 0; };

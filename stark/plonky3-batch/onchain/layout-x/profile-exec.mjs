@@ -34,7 +34,7 @@ export function execProfile(sp, plan) {
   const tx = sp.txs[0], nc = plan.nc;
   const byHex = new Map(sp.pg.table.map((f) => [Buffer.from(f.body).toString('hex'), f.name]));
   const bodies = Object.fromEntries(sp.pg.table.map((f) => [f.name, {}]));
-  const inputs = {HEAD: [0], CODE1: [1], ...(nc >= 2 ? {CODE2: [2]} : {}), FIN: [nc + 1], QRY: tx.unl.map((_, i) => i).filter((i) => i >= nc + 2)};
+  const inputs = {HEAD: [0], CODE1: [1], ...(nc >= 2 ? {CODE2: [2]} : {}), ...(sp.pg.mfin ? {} : {FIN: [sp.pg.FIN_IN]}), QRY: tx.unl.map((_, i) => i).filter((i) => i >= sp.pg.QRY0)};
   for (const role of ROLES) for (const i of inputs[role] ?? []) {
     cur = new Map();
     const st = vm.evaluate({inputIndex: i, sourceOutputs: tx.sourceOutputs, transaction: tx.transaction});

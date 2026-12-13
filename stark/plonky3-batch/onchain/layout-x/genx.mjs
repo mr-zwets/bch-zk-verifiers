@@ -73,8 +73,10 @@ export function buildA(vk, pis, plan, opts = {}) {
   const X = plan.opt ?? {};   // layout experiment options (NOTES.md); none = the baseline generator
   // opt.pub: CODE 1 publishes PER, the periodic columns at zeta (push between its blob and ACC), and checks it; the
   // other inputs that evaluate constraints (CODE j > 1, HEAD with opt.hpart) read PER instead of recomputing it
-  const PUB = !!X.pub, PERT = !!X.pert;
+  const PUB = !!X.pub, PERT = !!X.pert, MFIN = !!X.mfin, HPER = !!X.hper, DDF = !!X.ddf, R50 = !!X.r50;
   if (PUB && T > 1) throw new Error('opt.pub: one-transaction plans only');
+  if (MFIN && T > 1) throw new Error('opt.mfin: one-transaction plans only');
+  if (R50 && nc !== 1) throw new Error('opt.r50: nc=1 only');
   let perOrder = null;   // periodic column indices in the order of the packed rows (set when AIRPRE is built)
   if (T > 1 && !thread) throw new Error('plan: several transactions need the NFT thread');
   const parts = plan.parts;
@@ -90,15 +92,18 @@ export function buildA(vk, pis, plan, opts = {}) {
   // opt.dag1b: 1-byte triple stack indices (0..127 -> 3*q) and 1-byte LDB/CK1/MK1 operands
   // opt.soz: zero-run/LZ77 compression of vk.SO transcript separators and 0 <n> NUM2BIN for zero buffers / BIAS
   // opt.qloop: looped row-unpack (F.RDV), looped DEEP dot product, and looped QROLE row-key assembly
-  const g = makeGenN(vk, stmt, {...opts, keepG: true, ...(X.dagChunk ? {dagChunk: X.dagChunk} : {}), ...(X.dag1b ? {dag1b: true} : {}), ...(X.soz ? {soz: true} : {}), ...(X.qloop ? {qloop: true} : {})});
+  const g = makeGenN(vk, stmt, {...opts, keepG: true, ...(X.dagChunk ? {dagChunk: X.dagChunk} : {}), ...(X.dag1b ? {dag1b: true} : {}), ...(X.dagfast ? {dagfast: true} : {}), ...(X.soz ? {soz: true} : {}), ...(X.qloop ? {qloop: true} : {})});
   const {D, h, Q, F, fns, defFn, mark, tblFn} = g;
   const I = vk.inst[0], e8 = 8 * D, NR = vk.logArities.length;
   const zeta = names('ze', D), alpha = names('al', D);
-  const FIN_IN = nc + 1, QRY0 = nc + 2;
+  const FIN_IN = MFIN ? 0 : nc + 1, QRY0 = MFIN ? nc + 1 : nc + 2;
 
   // ---------------- item layouts ----------------
-  const hItems = [...vk.ptItems.filter(([k]) => k !== 'FIN'), ['NF', 32], ['CTXW', 32]];
-  const fItems = [['FIN', vk.L * e8], ['TBL', vk.tblB]];
+  // opt.mfin: HEAD and FIN merge on input 0; largest items first so PARSE_H shrinks the remaining bytecode immediately
+  const hItems = MFIN
+    ? [...vk.ptItems, ['TBL', vk.tblB], ['NF', 32], ['CTXW', 32]].sort((a, b) => b[1] - a[1])
+    : [...vk.ptItems.filter(([k]) => k !== 'FIN'), ['NF', 32], ['CTXW', 32]];
+  const fItems = MFIN ? [] : [['FIN', vk.L * e8], ['TBL', vk.tblB]];
   const hNames = hItems.map(([k]) => k);
   const tRegion = [...vk.ptItems.map(([k]) => k), 'NF', 'CTXW'];
   const cleanup = (S) => { if (!S.st.length) S.push(0, 'z'); S.raw(['BEGIN', 'DROP', 'DEPTH', 'NOT', 'UNTIL'], S.st.length); S.push(1); };
@@ -150,8 +155,8 @@ export function buildA(vk, pis, plan, opts = {}) {
   const used = new Set(I.dag.nodes.map((nd) => `${nd.op}:${nd.row ?? ''}`));
   const perB = I.periodic.length * e8;
   const perItems = () => { if (!perOrder) throw new Error('opt.pub: AIRPRE must be built first'); return PERT ? perOrder.flatMap((k) => perNames[k]) : Array.from({length: D}, (_, c) => perOrder.map((k) => perNames[k][c])).flat(); };
-  const airPre = (S, read = false) => shared(S, read ? 'AIRPRE2' : 'AIRPRE', ['OOD', ...alpha, ...zeta, ...names('nf', 4), ...(read ? ['PERB'] : [])], (s) => {
-    const needZ = new Set([I.logN, ...(read ? [] : I.periodic.map((pc) => I.logN - pc.lm))]);
+  const airPreBody = (s, {read = false, needSel = true} = {}) => {
+    const needZ = new Set([...(needSel ? [I.logN] : []), ...(read ? [] : I.periodic.map((pc) => I.logN - pc.lm))]);
     const zp = {0: zeta};
     let D1;
     if (X.floop) {
@@ -173,12 +178,14 @@ export function buildA(vk, pis, plan, opts = {}) {
       compileSlp(s, b.prog, {keep: [...s.st, ...[...needZ].flatMap((k) => zp[k]), ...D1]});
     }
     const bi = new PB(D, F);
-    const zN = zp[I.logN];
-    const zh = subBase(bi, zN, 1n);
     const D2 = subBase(bi, zeta, inv(I.gN));
     const Dd = bi.mul(D1, D2, names('Dd', D));
-    bi.mul(zh, D2, names('sf', D)); bi.mul(zh, D1, names('sl', D)); bi.mul(Dd, D2, names('st', D));
-    compileSlp(s, bi.prog, {keep: [...s.st, ...Dd, ...names('sf', D), ...names('sl', D), ...names('st', D)]});
+    if (needSel) {
+      const zN = zp[I.logN];
+      const zh = subBase(bi, zN, 1n);
+      bi.mul(zh, D2, names('sf', D)); bi.mul(zh, D1, names('sl', D)); bi.mul(Dd, D2, names('st', D));
+    }
+    compileSlp(s, bi.prog, {keep: [...s.st, ...Dd, ...(needSel ? [...names('sf', D), ...names('sl', D), ...names('st', D)] : [])]});
     // keep only what the periodic columns still need (zeta^(n / period)); D1 shares ze1, ze2 with zeta
     const perZ = new Set(read ? [] : I.periodic.map((pc) => I.logN - pc.lm));
     if (s.has(D1[0])) s.drop(D1[0]);
@@ -245,6 +252,129 @@ export function buildA(vk, pis, plan, opts = {}) {
       const order = [...(usePerb ? boolAll.map(([, k]) => k) : []), ...valOrder];
       const cols = order.map((k) => [I.periodic[k], k]), nC = cols.length;
       perOrder = order;
+      const SP = (X.pertree || X.per17) && usePerb ? 17 : SB;
+      if (SP !== SB && BigInt(m) * (P - 1n) * (P - 1n) >= (1n << BigInt(8 * SP - 1))) throw new Error('opt.per17: SP slot overflow');
+      if (X.pertree && usePerb) {
+        if (BigInt(m) * (P - 1n) * (P - 1n) >= (1n << BigInt(8 * SP - 1))) throw new Error('opt.pertree: SP slot overflow');
+        // Verify 30-MULE binary-tree Lagrange basis L_r(y) = m^-1 * prod_{j=0}^{lm-1} (1 + om^{-2^j r} y^{2^j}) on 2*m points
+        for (let t = 0; t < 2 * m; t++) {
+          const x = md(1234567n + 7919n * BigInt(t) * BigInt(t) + BigInt(t));
+          const ys = [x]; for (let j = 1; j < lm; j++) ys.push(md(ys[j - 1] * ys[j - 1]));
+          let nodes = [md(mInv * md(1n + ys[lm - 1])), md(mInv * md(1n - ys[lm - 1] + P))];
+          for (let lv = 1; lv < lm; lv++) {
+            const j = lm - 1 - lv, step = 1 << lv, nxt = new Array(2 * step);
+            for (let r = 0; r < step; r++) {
+              const rot = pw(om, BigInt((m - ((r << j) % m)) % m));
+              const T = md(nodes[r] * md(rot * ys[j]));
+              nxt[r] = md(nodes[r] + T); nxt[r + step] = md(nodes[r] - T + P);
+            }
+            nodes = nxt;
+          }
+          for (const [c, k] of all) {
+            let a = 0n; for (let r = 0; r < m; r++) a = md(a + valOf.get(k)[r] * nodes[r]);
+            if (a !== horner(c.coef, x)) throw new Error('opt.pertree: tree Lagrange form differs from coefficient form');
+          }
+        }
+        // Build y, y^2, ..., y^(2^(lm-1))
+        y.forEach((x, c) => s.pick(x, 'ty0_' + c));
+        for (let j = 1; j < lm; j++) {
+          for (const x of names(`ty${j - 1}_`, D)) s.pick(x);
+          s.raw([F.SQE, 'INVOKE'], D, names(`ty${j}_`, D));
+        }
+        // Level 0 (j = lm - 1): A0 = mInv * (1 + y^(m/2)), A1 = mInv * (1 - y^(m/2))
+        {
+          const bb = new PB(D, F);
+          const tm = bb.mulF(names(`ty${lm - 1}_`, D), K(mInv));
+          bb.red(add(K(mInv), V(tm[0])), 'nd0_0'); bb.let(V(tm[1]), 'nd0_1'); bb.let(V(tm[2]), 'nd0_2');
+          bb.red(add(sub(K(mInv), V(tm[0])), K(P)), 'nd1_0');
+          bb.red(sub(K(P), V(tm[1])), 'nd1_1'); bb.red(sub(K(P), V(tm[2])), 'nd1_2');
+          compileSlp(s, bb.prog, {keep: [...s.st.filter((x) => !x.startsWith(`ty${lm - 1}_`)), ...names('nd0_', D), ...names('nd1_', D)]});
+        }
+        // Levels 1 .. lm - 2 via reusable PT_STEP: [X_0..X_{step-1}, yj(3), rot=1, rotStep, step, n=step] -> [C_0..C_{2*step-1}]
+        if (!F.PT_STEP) {
+          F.PT_STEP = defFn('PT_STEP', asm(
+            'BEGIN',
+            'OVER', 3, 'MUL', 6, 'ADD', 'DUP', '1ADD', 'ROLL', 'OVER', '1ADD', 'ROLL', 'ROT', 'ROLL',
+            2, 'PICK', 2, 'PICK', 2, 'PICK', 12, 'PICK', 12, 'PICK', 12, 'PICK', F.MULE, 'INVOKE',
+            9, 'PICK', F.MULF, 'INVOKE',
+            5, 'PICK', 5, 'PICK', 5, 'PICK', 5, 'PICK', 5, 'PICK', 5, 'PICK', F.SUBE, 'INVOKE',
+            'TOALTSTACK', 'TOALTSTACK', 'TOALTSTACK',
+            F.ADDE, 'INVOKE',
+            9, 'ROLL', 9, 'ROLL', 9, 'ROLL',
+            9, 'ROLL', 9, 'PICK', F.MM, 'INVOKE',
+            9, 'ROLL', 9, 'ROLL', 9, 'ROLL', '1SUB', 'DUP', 'NOT', 'UNTIL',
+            'DROP', 'TOALTSTACK', '2DROP', '2DROP', 'DROP', 'FROMALTSTACK',
+            'DUP', 'BEGIN', 'FROMALTSTACK', 'FROMALTSTACK', 'FROMALTSTACK', 4, 'ROLL', 4, 'ROLL', '1SUB', 'DUP', 'NOT', 'UNTIL', 'DROP',
+            1, 'BEGIN', 'DUP', 3, 'MUL', 4, 'ADD', 'DUP', '1ADD', 'ROLL', 'OVER', '1ADD', 'ROLL', 'ROT', 'ROLL', 4, 'ROLL', 4, 'ROLL', '1ADD', '2DUP', 'NUMEQUAL', 'UNTIL', '2DROP'
+          ));
+        }
+        for (let lv = 1; lv < lm - 1; lv++) {
+          const j = lm - 1 - lv, step = 1 << lv, rotStep = pw(om, BigInt(m - (1 << j)));
+          for (const x of names(`ty${j}_`, D)) s.roll(x);
+          s.push(1, 'rt'); s.push(rotStep, 'rs'); s.push(step, 'st'); s.push(step, 'nn');
+          const ins = [...Array.from({length: step}, (_, r) => names(`nd${r}_`, D)).flat(), ...names(`ty${j}_`, D), 'rt', 'rs', 'st', 'nn'];
+          const outs = Array.from({length: 2 * step}, (_, r) => names(`nd${r}_`, D)).flat();
+          s.raw([F.PT_STEP, 'INVOKE'], ins.length, outs);
+        }
+        // Level lm - 1 (step = m/2, j = 0): consume D_0..D_{m/2-1} in reverse (r = m/2-1 .. 0) and accumulate into pk0..2
+        const half = m >> 1;
+        const valRowLen = (r) => { let n = valOrder.length; while (n > 0 && valOf.get(valOrder[n - 1])[r] === 0n) n--; return n; };
+        const cksParts = [];
+        let bm0 = 0n, bm1 = 0n;
+        for (let i = 0; i < half; i++) {
+          const r0 = half - 1 - i, r1 = m - 1 - i;
+          for (const rr of [r1, r0]) {
+            const d = Buffer.concat(valOrder.slice(0, valRowLen(rr)).map((k) => le8b(valOf.get(k)[rr])));
+            cksParts.push(Buffer.from([d.length]), d);
+          }
+          bm0 += BigInt(slotOf[r0]) << BigInt(2 * i);
+          bm1 += BigInt(slotOf[r1]) << BigInt(2 * i);
+        }
+        const cksBuf = Buffer.concat(cksParts);
+        for (const x of names('ty0_', D)) s.roll(x);
+        s.push(cksBuf, 'cks');
+        for (let c = 0; c < D; c++) s.push(0, 'pk' + c);
+        s.push(pw(om, BigInt(m - (half - 1))), 'rot');
+        s.push(bm0, 'bm0'); s.push(bm1, 'bm1');
+        const stLeaf = [...names('ty0_', D), 'cks', ...names('pk', D), 'rot', 'bm0', 'bm1'];
+        const ZSP = X.soz ? [0, SP - 8, 'NUM2BIN'] : [new Uint8Array(SP - 8)];
+        if (!F.ACC_ROW) F.ACC_ROW = defFn('ACC_ROW', localFn(['cks', ...names('pk', D), 'bm', ...names('L', D)], (t) => {
+          t.roll('cks');
+          t.raw([1, 'SPLIT', 'SWAP', 'BIN2NUM', 'SPLIT'], 1, ['row', 'cks']);
+          t.roll('row');
+          t.raw(['SIZE', 'IF', 0, nBool * SP, 'NUM2BIN', 'SWAP', 'BEGIN', 8, 'SPLIT', 'SWAP', ...ZSP, 'CAT', 'ROT', 'SWAP', 'CAT', 'SWAP', 'SIZE', 'NOT', 'UNTIL', 'DROP', 'BIN2NUM', 'ELSE', 'DROP', 0, 'ENDIF'], 1, ['K']);
+          t.roll('bm'); t.raw(['DUP', 4, 'MOD', 'SWAP', 2, 'RSHIFTNUM', 'SWAP'], 1, ['bm', 'bs']);
+          t.roll('K'); t.push(1, 'one'); t.roll('bs');
+          t.raw(['DUP', 'IF', '1SUB', 8 * SP, 'MUL', 'LSHIFTNUM', 'ADD', 'ELSE', '2DROP', 'ENDIF'], 3, ['K']);
+          for (let c = 0; c < D; c++) { t.roll('L' + c); t.pick('K'); t.raw(['MUL'], 2, ['t']); t.roll('pk' + c); t.raw(['ADD'], 2, ['pk' + c]); }
+          t.drop('K');
+          t.arrange(['cks', ...names('pk', D), 'bm']);
+          return ['cks', ...names('pk', D), 'bm'];
+        }));
+        if (!F.PT_LEAF) F.PT_LEAF = defFn('PT_LEAF', localFn([...names('d', D), ...stLeaf, 'n'], (t) => {
+          {
+            const bb = new PB(D, F);
+            const u = bb.mul(names('d', D), names('ty0_', D));
+            const T = bb.mulF(u, 'rot');
+            bb.add(names('d', D), T, names('Lp', D));
+            bb.sub(names('d', D), T, names('Lm', D));
+            bb.mm('rot', K(om), 'rn');
+            compileSlp(t, bb.prog, {keep: [...names('ty0_', D), 'cks', ...names('pk', D), 'bm0', 'bm1', 'n']});
+            t.rename('rn', 'rot');
+          }
+          // accumulate Lm with bm1 (r + 16), then Lp with bm0 (r)
+          for (const x of ['cks', ...names('pk', D), 'bm1', ...names('Lm', D)]) t.roll(x);
+          t.raw([F.ACC_ROW, 'INVOKE'], 5 + D, ['cks', ...names('pk', D), 'bm1']);
+          for (const x of ['cks', ...names('pk', D), 'bm0', ...names('Lp', D)]) t.roll(x);
+          t.raw([F.ACC_ROW, 'INVOKE'], 5 + D, ['cks', ...names('pk', D), 'bm0']);
+          t.roll('n'); t.raw(['1SUB'], 1, ['n']);
+          t.arrange([...stLeaf, 'n']);
+          return [...stLeaf, 'n'];
+        }));
+        s.raw([half, 'BEGIN', F.PT_LEAF, 'INVOKE', 'DUP', 'NOT', 'UNTIL', 'DROP'], half * D + stLeaf.length, stLeaf);
+        s.roll('cks'); s.raw([new Uint8Array(0), 'EQUALVERIFY'], 1);
+        for (const x of [...names('ty0_', D), 'rot', 'bm0', 'bm1']) s.drop(x);
+      } else {
       for (let r = m - 1; r >= 0; r--) s.push(Buffer.concat(valOrder.slice(0, rowLen(valOrder, r)).map((k) => le8b(wOf.get(k)[r]))), `ck${lm}_${r}`);
       // pass 1: suffix products to the alternate stack
       s.push(1, 's0'); s.push(0, 's1'); s.push(0, 's2'); s.push(pw(om, BigInt(m - 1)), 'wj');
@@ -275,12 +405,12 @@ export function buildA(vk, pis, plan, opts = {}) {
         t.raw(['FROMALTSTACK', 'FROMALTSTACK', 'FROMALTSTACK'], 0, ['u2', 'u1', 'u0']);
         { const bb = new PB(D, F); bb.mul(names('p', D), names('u', D), names('N', D)); compileSlp(t, bb.prog, {keep: [...names('p', D), ...names('py', D), 'wj', ...(usePerb ? ['bm'] : [])]}); }
         t.roll('ck');
-        const ZSB = X.soz ? [0, SB - 8, 'NUM2BIN'] : [new Uint8Array(SB - 8)];
+        const ZSB = X.soz ? [0, SP - 8, 'NUM2BIN'] : [new Uint8Array(SP - 8)];
         if (usePerb) {
-          t.raw(['SIZE', 'IF', 0, nBool * SB, 'NUM2BIN', 'SWAP', 'BEGIN', 8, 'SPLIT', 'SWAP', ...ZSB, 'CAT', 'ROT', 'SWAP', 'CAT', 'SWAP', 'SIZE', 'NOT', 'UNTIL', 'DROP', 'BIN2NUM', 'ELSE', 'DROP', 0, 'ENDIF'], 1, ['K']);
+          t.raw(['SIZE', 'IF', 0, nBool * SP, 'NUM2BIN', 'SWAP', 'BEGIN', 8, 'SPLIT', 'SWAP', ...ZSB, 'CAT', 'ROT', 'SWAP', 'CAT', 'SWAP', 'SIZE', 'NOT', 'UNTIL', 'DROP', 'BIN2NUM', 'ELSE', 'DROP', 0, 'ENDIF'], 1, ['K']);
           t.roll('bm'); t.raw(['DUP', 4, 'MOD', 'SWAP', 2, 'RSHIFTNUM', 'SWAP'], 1, ['bm', 'bs']);
           t.roll('K'); t.pick('wj'); t.roll('bs');
-          t.raw(['DUP', 'IF', '1SUB', 8 * SB, 'MUL', 'LSHIFTNUM', 'ADD', 'ELSE', '2DROP', 'ENDIF'], 3, ['K']);
+          t.raw(['DUP', 'IF', '1SUB', 8 * SP, 'MUL', 'LSHIFTNUM', 'ADD', 'ELSE', '2DROP', 'ENDIF'], 3, ['K']);
         } else {
           t.raw([new Uint8Array(0), 'SWAP', 'BEGIN', 8, 'SPLIT', 'SWAP', ...ZSB, 'CAT', 'ROT', 'SWAP', 'CAT', 'SWAP', 'SIZE', 'NOT', 'UNTIL', 'DROP', 'BIN2NUM'], 1, ['K']);
         }
@@ -296,23 +426,24 @@ export function buildA(vk, pis, plan, opts = {}) {
       }));
       s.raw([m, 'BEGIN', F[k2], 'INVOKE', 'DUP', 'NOT', 'UNTIL', 'DROP'], m + st2.length, st2);
       for (const x of [...names('p', D), 'wj', ...(usePerb ? ['bm'] : []), ...names('py', D)]) s.drop(x);
+      }
       if (PERT) {
         const uk = `UPK3_${lm}_${nC}`;
         if (!F[uk]) {
-          const step = ['ROT', SB, 'SPLIT', 'TOALTSTACK', 'BIN2NUM', P, 'MOD'];
-          F[uk] = defFn(uk, asm(SB * nC, 'NUM2BIN', 'ROT', SB * nC, 'NUM2BIN', 'ROT', SB * nC, 'NUM2BIN', 'ROT',
+          const step = ['ROT', SP, 'SPLIT', 'TOALTSTACK', 'BIN2NUM', P, 'MOD'];
+          F[uk] = defFn(uk, asm(SP * nC, 'NUM2BIN', 'ROT', SP * nC, 'NUM2BIN', 'ROT', SP * nC, 'NUM2BIN', 'ROT',
             'BEGIN', ...step, ...step, ...step, 'FROMALTSTACK', 'FROMALTSTACK', 'FROMALTSTACK', 'SWAP', 'ROT', 'SIZE', 'NOT', 'UNTIL', '2DROP', 'DROP'));
         }
         for (let c = 0; c < D; c++) s.roll('pk' + c);
         s.raw([F[uk], 'INVOKE'], D, cols.flatMap(([, k]) => perNames[k]));
       } else if (X.floop) {
         const uk = `UPK${lm}_${nC}`;
-        if (!F[uk]) F[uk] = defFn(uk, asm(SB * nC, 'NUM2BIN', 'BEGIN', SB, 'SPLIT', 'SWAP', 'BIN2NUM', P, 'MOD', 'SWAP', 'SIZE', 'NOT', 'UNTIL', 'DROP'));
+        if (!F[uk]) F[uk] = defFn(uk, asm(SP * nC, 'NUM2BIN', 'BEGIN', SP, 'SPLIT', 'SWAP', 'BIN2NUM', P, 'MOD', 'SWAP', 'SIZE', 'NOT', 'UNTIL', 'DROP'));
         for (let c = 0; c < D; c++) { s.roll('pk' + c); s.raw([F[uk], 'INVOKE'], 1, cols.map(([, k]) => perNames[k][c])); }
       } else {
         for (let c = 0; c < D; c++) {
           s.roll('pk' + c);
-          s.raw([SB * nC, 'NUM2BIN', ...Array(nC - 1).fill([SB, 'SPLIT']).flat()], 1, cols.map((_, j) => `ps${j}`));
+          s.raw([SP * nC, 'NUM2BIN', ...Array(nC - 1).fill([SP, 'SPLIT']).flat()], 1, cols.map((_, j) => `ps${j}`));
           cols.forEach(([, k], j) => { s.roll(`ps${j}`); s.raw(['BIN2NUM', P, 'MOD'], 1, [perNames[k][c]]); });
         }
       }
@@ -351,7 +482,8 @@ export function buildA(vk, pis, plan, opts = {}) {
     if (used.has('main:0')) extractVals(s, I.ov.tl, I.width, 'tl');
     if (used.has('main:1')) extractVals(s, I.ov.tn, I.width, 'tn');
     s.drop('OOD');
-  });
+  };
+  const airPre = (S, read = false) => shared(S, read ? 'AIRPRE2' : 'AIRPRE', ['OOD', ...alpha, ...zeta, ...names('nf', 4), ...(read ? ['PERB'] : [])], (s) => airPreBody(s, {read}));
   const leafOf = (nd) => {
     switch (nd.op) {
       case 'main': return {ext: names(`${nd.row === 0 ? 'tl' : 'tn'}${nd.col}_`, D)};
@@ -370,6 +502,178 @@ export function buildA(vk, pis, plan, opts = {}) {
     }
   };
 
+  // rangeInfo: exact reachability & scale summary for a constraint range [lo, hi)
+  const rangeInfo = ([lo, hi]) => {
+    const reach = new Set(), cons = I.dag.constraints.slice(lo, hi);
+    const st = cons.map((c) => c.node);
+    while (st.length) { const k = st.pop(); if (reach.has(k)) continue; reach.add(k); const nd = I.dag.nodes[k]; if (nd.a !== undefined) st.push(nd.a); if (nd.b !== undefined) st.push(nd.b); }
+    const ops = new Set([...reach].map((k) => I.dag.nodes[k].op));
+    const pers = [...new Set([...reach].filter((k) => I.dag.nodes[k].op === 'periodic').map((k) => I.dag.nodes[k].col))].sort((a, b) => a - b);
+    const maxSc = Math.max(...cons.map((c) => I.scale[c.node]));
+    const maxNodeSc = Math.max(...[...reach].map((k) => I.scale[k]));
+    return {pers, maxSc, maxNodeSc, needSel: ops.has('is_first_row') || ops.has('is_last_row') || ops.has('is_transition'), needPub: ops.has('public')};
+  };
+  // opt.hper: closed-form single-row indicator periodic column g(y) = m^-1 * prod_{j=0}^{lm-1} (1 + (rot * y)^(2^j))
+  const emitClosedPer = (s, y, colIdx) => {
+    const pc = I.periodic[colIdx], lm = pc.lm, m = 1 << lm;
+    const om = pw(I.gN, BigInt(1 << (I.logN - lm))), mInv = inv(BigInt(m));
+    const horner = (coef, x) => { let a = 0n; for (let k = coef.length - 1; k >= 0; k--) a = md(a * x + BigInt(coef[k])); return a; };
+    const vals = Array.from({length: m}, (_, r) => horner(pc.coef, pw(om, BigInt(r))));
+    const ones = vals.map((v, r) => (v === 1n ? r : v === 0n ? -1 : -2));
+    if (ones.some((x) => x === -2) || ones.filter((x) => x >= 0).length !== 1) throw new Error(`opt.hper: periodic[${colIdx}] is not a single-row indicator`);
+    const r0 = ones.find((x) => x >= 0), rot = pw(om, BigInt((m - r0) % m));
+    for (let t = 0; t < 2 * m; t++) {
+      const x = md(1234567n + 7919n * BigInt(t) * BigInt(t) + BigInt(t));
+      let u = md(rot * x), acc = mInv;
+      for (let j = 0; j < lm; j++) { acc = md(acc * md(1n + u)); u = md(u * u); }
+      if (acc !== horner(pc.coef, x)) throw new Error(`opt.hper: closed-form mismatch for periodic[${colIdx}]`);
+    }
+    const uNames = names('hu', D), aNames = perNames[colIdx];
+    for (const x of y) s.pick(x);
+    if (rot !== 1n) s.raw([rot, F.MULF, 'INVOKE'], D, uNames); else uNames.forEach((u, c) => s.rename(s.st[s.st.length - D + c], u));
+    s.push(mInv, aNames[0]); s.push(0, aNames[1]); s.push(0, aNames[2]);
+    // state on stack: [u0, u1, u2, a0, a1, a2] -> loop lm times: a *= (u + 1), u = u^2
+    if (!F.HPER_STEP) F.HPER_STEP = defFn('HPER_STEP', localFn([...names('u', D), ...names('a', D), 'n'], (t) => {
+      const bb = new PB(D, F);
+      const u1 = [bb.red(add(V('u0'), K(1))), 'u1', 'u2'];
+      bb.mul(names('a', D), u1, names('an', D));
+      bb.sq(names('u', D), names('un', D));
+      compileSlp(t, bb.prog, {keep: []});
+      names('un', D).forEach((x, c) => t.rename(x, 'u' + c));
+      names('an', D).forEach((x, c) => t.rename(x, 'a' + c));
+      t.roll('n'); t.raw(['1SUB'], 1, ['n']);
+      t.arrange([...names('u', D), ...names('a', D), 'n']);
+      return [...names('u', D), ...names('a', D), 'n'];
+    }));
+    s.raw([lm, 'BEGIN', F.HPER_STEP, 'INVOKE', 'DUP', 'NOT', 'UNTIL', 'DROP'], 2 * D, [...uNames, ...aNames]);
+    for (const x of uNames) s.drop(x);
+  };
+  // FIN checks (shared between finRole and mfin headRole): DEEP point constants, A sums, TBL serialize + EQUALVERIFY
+  const finChecks = (S, {keepZeta = false} = {}) => {
+    // DEEP point constants (genn consts, first block)
+    if (X.floop) {
+      if (!F.DEEP_PT) {
+        F.DEEP_PT = defFn('DEEP_PT', localFn(names('z', D), (t) => {
+          const b = new PB(D, F);
+          const z = names('z', D);
+          const cols = [z]; for (let k = 1; k < D; k++) cols.push(mulU(D, cols[k - 1].map(ex)).map((x) => b.red(x)));
+          const M = (i, j) => V(cols[j][i]);
+          b.red(add(add(M(0, 0), M(1, 1)), M(2, 2)), 'nt');
+          const m2 = (i, j) => add(mul(M(i, i), M(j, j)), K(P * P)), s2 = (i, j) => mul(M(i, j), M(j, i));
+          b.red(sub(add(add(m2(0, 1), m2(0, 2)), m2(1, 2)), add(add(s2(0, 1), s2(0, 2)), s2(1, 2))), 'nc');
+          const minor = (a, bb, c, d) => sub(add(mul(M(a[0], a[1]), M(bb[0], bb[1])), K(P * P)), mul(M(c[0], c[1]), M(d[0], d[1])));
+          const det = sub(add(add(mul(M(0, 0), R(minor([1, 1], [2, 2], [1, 2], [2, 1]))), mul(M(0, 2), R(minor([1, 0], [2, 1], [1, 1], [2, 0])))), K(P * P)), mul(M(0, 1), R(minor([1, 0], [2, 2], [1, 2], [2, 0]))));
+          b.red(det, 'nd');
+          b.red(add(sub(V(z[0]), V('nt')), K(P)), 'nB0'); b.let(V(z[1]), 'nB1'); b.let(V(z[2]), 'nB2');
+          const z2 = b.sq(z); const tz = b.mulF(z, 'nt');
+          const cc = b.sub(z2, tz);
+          b.red(add(V(cc[0]), V('nc')), 'nC0'); b.let(V(cc[1]), 'nC1'); b.let(V(cc[2]), 'nC2');
+          const outs = ['nt', 'nc', 'nd', ...names('nB', D), ...names('nC', D)];
+          compileSlp(t, b.prog, {keep: outs});
+          return outs;
+        }));
+      }
+      vk.points.forEach((pt, pi) => {
+        for (const x of zeta) S.pick(x);
+        if (pt.logN !== null) S.raw([g2(pt.logN), F.MULF, 'INVOKE'], D, names('zp', D));
+        S.raw([F.DEEP_PT, 'INVOKE'], D, [`nt${pi}`, `nc${pi}`, `nd${pi}`, ...names(`nB${pi}_`, D), ...names(`nC${pi}_`, D)]);
+      });
+    } else {
+      const b = new PB(D, F);
+      vk.points.forEach((pt, pi) => {
+        const z = pt.logN === null ? zeta : b.mulF(zeta, K(g2(pt.logN)));
+        const cols = [z]; for (let k = 1; k < D; k++) cols.push(mulU(D, cols[k - 1].map(ex)).map((x) => b.red(x)));
+        const M = (i, j) => V(cols[j][i]);
+        b.red(add(add(M(0, 0), M(1, 1)), M(2, 2)), `nt${pi}`);
+        const m2 = (i, j) => add(mul(M(i, i), M(j, j)), K(P * P)), s2 = (i, j) => mul(M(i, j), M(j, i));
+        b.red(sub(add(add(m2(0, 1), m2(0, 2)), m2(1, 2)), add(add(s2(0, 1), s2(0, 2)), s2(1, 2))), `nc${pi}`);
+        const minor = (a, bb, c, d) => sub(add(mul(M(a[0], a[1]), M(bb[0], bb[1])), K(P * P)), mul(M(c[0], c[1]), M(d[0], d[1])));
+        const det = sub(add(add(mul(M(0, 0), R(minor([1, 1], [2, 2], [1, 2], [2, 1]))), mul(M(0, 2), R(minor([1, 0], [2, 1], [1, 1], [2, 0])))), K(P * P)), mul(M(0, 1), R(minor([1, 0], [2, 2], [1, 2], [2, 0]))));
+        b.red(det, `nd${pi}`);
+        b.red(add(sub(V(z[0]), V(`nt${pi}`)), K(P)), `nB${pi}_0`); b.let(V(z[1]), `nB${pi}_1`); b.let(V(z[2]), `nB${pi}_2`);
+        const z2 = b.sq(z); const tz = b.mulF(z, `nt${pi}`);
+        const cc = b.sub(z2, tz);
+        b.red(add(V(cc[0]), V(`nc${pi}`)), `nC${pi}_0`); b.let(V(cc[1]), `nC${pi}_1`); b.let(V(cc[2]), `nC${pi}_2`);
+      });
+      const keepN = vk.points.flatMap((_, pi) => [`nt${pi}`, `nc${pi}`, `nd${pi}`, ...names(`nB${pi}_`, D), ...names(`nC${pi}_`, D)]);
+      compileSlp(S, b.prog, {keep: [...S.st.filter((x) => keepZeta || !zeta.includes(x)), ...keepN]});
+    }
+    if (!keepZeta) for (const x of zeta) if (S.has(x)) S.drop(x);
+    mark(S, 'deep-points');
+    // A sums per height and point: A_p = sum over the height's claims at point p of alpha'^(ladder) v
+    for (const hh of vk.heights) {
+      const m = vk.hp[hh].length;
+      const cl = vk.claims.filter((c) => c.logH === hh);
+      const ranges = []; for (const c of cl) { const l = ranges[ranges.length - 1]; if (l && l.v0 + l.n === c.v0) l.n += c.width; else ranges.push({v0: c.v0, n: c.width}); }
+      ranges.forEach((rg, i) => {
+        S.pick('OOD'); S.raw([...(rg.v0 ? [rg.v0 * e8, 'SPLIT', 'NIP'] : []), ...(rg.v0 + rg.n < vk.numVals ? [rg.n * e8, 'SPLIT', 'DROP'] : [])], 1, [i ? 'hz2' : 'hz']);
+        if (i) S.raw(['CAT'], 2, ['hz']);
+      });
+      const st = [...Array.from({length: m}, (_, p) => names(`A${p}_`, D)).flat(), ...names('zq', D), ...names('za', D), 'hz'];
+      S.roll('hz');
+      for (let k = 0; k < m * D; k++) S.push(0, st[k]);
+      S.push(1, 'zq0'); S.push(0, 'zq1'); S.push(0, 'zq2');
+      names('ap', D).forEach((x, i) => S.pick(x, 'za' + i));
+      S.roll('hz');
+      const segs = []; cl.forEach((c) => { const l = segs[segs.length - 1]; if (l && l.ptl === c.ptl) l.n += c.width; else segs.push({ptl: c.ptl, n: c.width}); });
+      for (const sg of segs) {
+        const key = `AS${m}_${sg.ptl}`;
+        if (!F[key]) {
+          F[key] = defFn(key, localFn([...st, 'n'], (s) => {
+            s.roll('hz'); s.raw([e8, 'SPLIT', 'SWAP', F.RDV, 'INVOKE'], 1, ['hz', ...names('vv', D)]);
+            const bb = new PB(D, F);
+            const t = bb.mul(names('zq', D), names('vv', D));
+            t.forEach((x, c) => bb.let(add(V(`A${sg.ptl}_${c}`), V(x)), `A${sg.ptl}_${c}`));
+            bb.mul(names('zq', D), names('za', D), names('zn', D));
+            compileSlp(s, bb.prog, {keep: names('za', D)});
+            names('zn', D).forEach((x, i) => s.rename(x, 'zq' + i));
+            s.roll('n'); s.raw(['1SUB'], 1, ['n']);
+            s.arrange([...st, 'n']);
+            return [...st, 'n'];
+          }));
+        }
+        S.raw([sg.n, 'BEGIN', F[key], 'INVOKE', 'DUP', 'NOT', 'UNTIL', 'DROP'], st.length, st);
+      }
+      S.roll('hz'); S.raw([new Uint8Array(0), 'EQUALVERIFY'], 1);
+      for (const x of [...names('zq', D), ...names('za', D)]) S.drop(x);
+      for (let p = 0; p < m; p++) names(`A${p}_`, D).forEach((x, c) => S.rename(x, `nA${hh}_${p}_${c}`));
+    }
+    mark(S, 'a-sums');
+    // serialize in TBL order and compare with the own TBL push
+    let didTblLoop = false;
+    if (X.floop && vk.tblLayout[0][0] === 'idx' && vk.tblLayout.slice(1).every(([, , w]) => w === 8)) {
+      const idxNames = names('idx', Q), u64Names = vk.tblLayout.slice(1).flatMap(([nm, n]) => (n === 1 && !/_$/.test(nm) ? [nm] : names(nm, n)));
+      const iIdx = S.st.indexOf(idxNames[0]);
+      const idxContig = iIdx >= 0 && idxNames.every((x, k) => S.st[iIdx + k] === x);
+      const restAfter = S.st.filter((x) => !idxNames.includes(x));
+      const u64Tail = restAfter.length >= u64Names.length && u64Names.every((x, k) => restAfter[restAfter.length - u64Names.length + k] === x);
+      if (idxContig && u64Tail) {
+        const aboveIdx = S.st.length - (iIdx + Q);
+        const wIdx = vk.tblLayout[0][2], nU64 = u64Names.length;
+        // Loop 1: serialize Q indices (idx0 .. idx_{Q-1})
+        S.code.push(...asm(new Uint8Array(0), Q, 'BEGIN', 'DUP', aboveIdx + 1, 'ADD', 'ROLL', wIdx, 'NUM2BIN', 'ROT', 'SWAP', 'CAT', 'SWAP', '1SUB', 'DUP', 'NOT', 'UNTIL', 'DROP'));
+        S.st.splice(iIdx, Q);
+        S.st.push('tb');
+        // Loop 2: serialize nU64 canonical u64 values (now contiguous right below 'tb')
+        S.code.push(...asm(nU64, 'BEGIN', 'DUP', '1ADD', 'ROLL', P, 'MOD', 9, 'NUM2BIN', 8, 'SPLIT', 'DROP', 'ROT', 'SWAP', 'CAT', 'SWAP', '1SUB', 'DUP', 'NOT', 'UNTIL', 'DROP'));
+        S.st.splice(S.st.length - 1 - nU64, nU64);
+        didTblLoop = true;
+      }
+    }
+    if (!didTblLoop) {
+      S.push(new Uint8Array(0), 'tb');
+      for (const [nm, n, w] of vk.tblLayout) {
+        for (let i = 0; i < n; i++) {
+          S.roll(n === 1 && !/_$/.test(nm) && nm !== 'idx' ? nm : `${nm}${i}`);
+          S.raw(w === 8 ? [P, 'MOD', 9, 'NUM2BIN', 8, 'SPLIT', 'DROP'] : [w, 'NUM2BIN'], 1, ['v']);
+          S.raw(['CAT'], 2, ['tb']);
+        }
+      }
+    }
+    S.roll('TBL'); S.raw(['EQUALVERIFY'], 2);
+    mark(S, 'tbl');
+  };
+
   // ---------------- roles ----------------
   const roles = new Map();   // `${kind}:${index}` -> body
   // HEAD
@@ -378,41 +682,89 @@ export function buildA(vk, pis, plan, opts = {}) {
     S.emit('DEPTH', hNames.length, 'NUMEQUALVERIFY');
     for (const [x, len] of hItems) { S.pick(x); S.raw(['SIZE', 'NIP', len, 'NUMEQUALVERIFY'], 1); }
     if (kind === T - 1 && plan.ctx !== 'witness') { S.pick('CTXW'); S.raw([{raw: ctxCode()}, 'EQUALVERIFY'], 1); }
-    parseFin(S); S.drop('TBL');
+    if (!MFIN) { parseFin(S); S.drop('TBL'); }
     mark(S, 'entry');
     trn(S);
     mark(S, 'transcript');
+    if (MFIN) {
+      dropAllBut(S, ['TBL', 'OOD', /^nf\d$/, ...alpha, ...zeta, ...names('ap', D), /^be\d+_\d$/, /^idx\d+$/]);
+      finChecks(S, {keepZeta: true});
+    }
+    const rkc = I.C > 2 ? md(I.kc[1] * inv(I.kc[0])) : 0n;
+    const chStep = I.C > 2 ? I.ov.ch[1] - I.ov.ch[0] : 0;
+    const useQch = !!X.qch && I.C > 2
+      && I.kc.every((x, j) => x === md(I.kc[0] * pw(rkc, BigInt(j))))
+      && I.zpConst.every((x) => x === I.zpConst[0])
+      && chStep >= D && I.ov.ch.every((v, k) => v === I.ov.ch[0] + k * chStep);
+    let sharedZ = false;
     if (kind === 0 && hpart) {
-      // opt.hpart: HEAD's own range, on copies of OOD, alpha, zeta, NF (AIRPRE consumes its region); leaves ac0_*
-      const before = S.st.length;
-      if (X.dag1b) { const pad = (2 - (before % 3) + 3) % 3; for (let k = 0; k < pad; k++) S.push(0, `dp${k}`); }
-      for (const x of ['OOD', ...alpha, ...zeta, ...names('nf', 4)]) S.pick(x, x);
-      if (PUB) parsePer(S);
-      airPre(S, PUB);
-      g.dagProgram(S, I, leafOf, {alpha, Dd: names('Dd', D)}, {part: hpart});
-      const nDrop = S.st.length - 3 - before;
-      S.raw(['TOALTSTACK', 'TOALTSTACK', 'TOALTSTACK', nDrop, 'BEGIN', 'NIP', '1SUB', 'DUP', 'NOT', 'UNTIL', 'DROP', 'FROMALTSTACK', 'FROMALTSTACK', 'FROMALTSTACK'], nDrop + 3, names('ac0_', D));
-      if (S.st.length !== before + 3) throw new Error('HEAD range: stack shape');
-      mark(S, 'air-own');
+      if (HPER && !PUB) {
+        const hi = rangeInfo(hpart);
+        const needLms = [...new Set(hi.pers.map((k) => I.periodic[k].lm))];
+        const needZ = new Set([I.logN, ...needLms.map((lm) => I.logN - lm)]);
+        // compute zp powers, zh, Dd (shared with useQch when possible), selectors, closed-form periodic cols, tl/tn
+        const zp = {0: zeta};
+        let cur = zeta, curP = 0;
+        for (const target of [...needZ].sort((a, b) => a - b)) {
+          for (const x of cur) S.pick(x);
+          const out = names(target === I.logN ? 'zn' : `zp${target}_`, D);
+          S.raw([target - curP, pow2Fn(), 'INVOKE'], D, out);
+          zp[target] = out; cur = out; curP = target;
+        }
+        const zN = zp[I.logN], zh = names('zh', D), Dd = names('qd', D);
+        // align zN/zh/Dd and all subsequent triples to 0 mod 3 when dag1b
+        if (X.dag1b) {
+          // roll zN out after padding? simpler: pad right before zh/Dd/sf/sl/st/pa/tl/tn
+          const pad = (3 - (S.st.length % 3)) % 3;
+          for (let k = 0; k < pad; k++) S.push(0, `dp${k}`);
+        }
+        const b0 = new PB(D, F);
+        const zh0 = subBase(b0, zN, 1n); zh0.forEach((x, c) => b0.let(ex(x), zh[c]));
+        if (useQch) { nonzero(b0, zh); nonzero(b0, [b0.red(add(ex(zN[0]), K(1))), ...zN.slice(1)]); }
+        const D1 = subBase(b0, zeta, 1n), D2 = subBase(b0, zeta, inv(I.gN));
+        b0.mul(D1, D2, Dd);
+        b0.mul(zh, D2, names('sf', D)); b0.mul(zh, D1, names('sl', D)); b0.mul(Dd, D2, names('st', D));
+        compileSlp(S, b0.prog, {keep: [...S.st.filter((x) => !useQch || !zeta.includes(x)), ...zh, ...Dd, ...names('sf', D), ...names('sl', D), ...names('st', D)]});
+        if (useQch) { for (const x of zeta) if (S.has(x)) S.drop(x); sharedZ = true; }
+        const keepAfterHpart = S.st.indexOf('sf0');
+        for (const k of hi.pers) emitClosedPer(S, zp[I.logN - I.periodic[k].lm], k);
+        for (const lm of needLms) for (const x of zp[I.logN - lm]) if (S.has(x)) S.drop(x);
+        if (X.dag1b) {
+          const pad2 = (3 - (S.st.length % 3)) % 3;
+          for (let k = 0; k < pad2; k++) S.push(0, `dp2_${k}`);
+        }
+        if (used.has('main:0')) extractVals(S, I.ov.tl, I.width, 'tl');
+        if (used.has('main:1')) extractVals(S, I.ov.tn, I.width, 'tn');
+        g.dagProgram(S, I, leafOf, {alpha, Dd}, {part: hpart});
+        const nDrop = S.st.length - 3 - keepAfterHpart;
+        S.raw(['TOALTSTACK', 'TOALTSTACK', 'TOALTSTACK', nDrop, 'BEGIN', 'NIP', '1SUB', 'DUP', 'NOT', 'UNTIL', 'DROP', 'FROMALTSTACK', 'FROMALTSTACK', 'FROMALTSTACK'], nDrop + 3, names('ac0_', D));
+        if (S.st.length !== keepAfterHpart + 3) throw new Error('HEAD range (hper): stack shape');
+        mark(S, 'air-own');
+      } else {
+        // opt.hpart: HEAD's own range, on copies of OOD, alpha, zeta, NF (AIRPRE consumes its region); leaves ac0_*
+        const before = S.st.length;
+        if (X.dag1b) { const pad = (2 - (before % 3) + 3) % 3; for (let k = 0; k < pad; k++) S.push(0, `dp${k}`); }
+        for (const x of ['OOD', ...alpha, ...zeta, ...names('nf', 4)]) S.pick(x, x);
+        if (PUB) parsePer(S);
+        airPre(S, PUB);
+        g.dagProgram(S, I, leafOf, {alpha, Dd: names('Dd', D)}, {part: hpart});
+        const nDrop = S.st.length - 3 - before;
+        S.raw(['TOALTSTACK', 'TOALTSTACK', 'TOALTSTACK', nDrop, 'BEGIN', 'NIP', '1SUB', 'DUP', 'NOT', 'UNTIL', 'DROP', 'FROMALTSTACK', 'FROMALTSTACK', 'FROMALTSTACK'], nDrop + 3, names('ac0_', D));
+        if (S.st.length !== before + 3) throw new Error('HEAD range: stack shape');
+        mark(S, 'air-own');
+      }
     }
     if (kind === 0) {
       // the CODE inputs' accumulators: the last push of their unlocking (0x18 ‖ 24 bytes; they pin DEPTH, 2 or with opt.pub 3 for CODE 1, and its size)
       for (let j = 1; j <= nc; j++) S.raw([j, 'INPUTBYTECODE', 'SIZE', 25, 'SUB', 'SPLIT', 'NIP', 1, 'SPLIT', 'SWAP', Uint8Array.of(0x18), 'EQUALVERIFY', F.RDV, 'INVOKE'], 0, names(`ac${j}_`, D));
-      // opt.qch: looped quotient recomposition when kc is geometric, zpConst is uniform, and ov.ch is uniform-stride
-      const rkc = I.C > 2 ? md(I.kc[1] * inv(I.kc[0])) : 0n;
-      const chStep = I.C > 2 ? I.ov.ch[1] - I.ov.ch[0] : 0;
-      const useQch = !!X.qch && I.C > 2
-        && I.kc.every((x, j) => x === md(I.kc[0] * pw(rkc, BigInt(j))))
-        && I.zpConst.every((x) => x === I.zpConst[0])
-        && chStep >= D && I.ov.ch.every((v, k) => v === I.ov.ch[0] + k * chStep);
       if (useQch) {
         const zp0 = I.zpConst[0], rkcInv = inv(rkc);
-        const keepBefore = S.st.filter((x) => !/^ac\d/.test(x));
-        // zN = zeta^(2^I.logN) via POW2
-        for (const x of zeta) S.pick(x);
-        S.raw([I.logN, pow2Fn(), 'INVOKE'], D, names('zn', D));
+        const keepBefore = T === 1 ? [] : S.st.filter((x) => !/^ac\d/.test(x));
         const zN = names('zn', D), zh = names('zh', D), Dd = names('qd', D);
-        {
+        if (!sharedZ) {
+          // zN = zeta^(2^I.logN) via POW2
+          for (const x of zeta) S.pick(x);
+          S.raw([I.logN, pow2Fn(), 'INVOKE'], D, zN);
           const b0 = new PB(D, F);
           const zh0 = subBase(b0, zN, 1n);
           zh0.forEach((x, c) => b0.let(ex(x), zh[c]));
@@ -551,13 +903,23 @@ export function buildA(vk, pis, plan, opts = {}) {
     S.emit('DEPTH', S.st.length, 'NUMEQUALVERIFY');
     S.pick('ACC'); S.raw(['SIZE', 'NIP', 24, 'NUMEQUALVERIFY'], 1);
     if (owner) { S.pick('PER'); S.raw(['SIZE', 'NIP', perB, 'NUMEQUALVERIFY'], 1); }
-    parseHead(S); parseFin(S); S.drop('TBL');
+    parseHead(S); if (!MFIN) parseFin(S); S.drop('TBL');
     mark(S, 'entry');
     trn(S);
     mark(S, 'transcript');
-    dropAllBut(S, ['BLOB', 'PER', 'ACC', 'OOD', ...alpha, ...zeta, /^nf\d$/]);
+    const ci = (HPER || DDF) ? rangeInfo(parts[j - 1]) : null;
+    const inlinePre = HPER && !PUB && nc === 1;
+    dropAllBut(S, ['BLOB', 'PER', 'ACC', 'OOD', ...alpha, ...zeta, ...(!inlinePre || ci.needPub ? [/^nf\d$/] : [])]);
     if (reader) parsePer(S);
-    airPre(S, reader);
+    if (inlinePre) {
+      if (X.dag1b) {
+        // stack is [BLOB, ACC, OOD, al0..2, ze0..2, (nf?)]; airPreBody drops OOD & ze -> pad so Dd/per/tl/tn align to 0 mod 3
+        const afterDrop = S.st.length - 1 - D; // after OOD & zeta are dropped
+        const pad = (3 - (afterDrop % 3)) % 3;
+        for (let k = 0; k < pad; k++) S.push(0, `cp${k}`);
+      }
+      airPreBody(S, {read: false, needSel: ci.needSel});
+    } else airPre(S, reader);
     if (owner) {
       // the own PER push: the 8-byte lanes of the periodic values (reduced, non-negative: BIN2NUM P MOD in AIRPRE)
       const items = perItems(), i0 = S.st.indexOf(items[0]);
@@ -568,8 +930,17 @@ export function buildA(vk, pis, plan, opts = {}) {
       S.roll('PER'); S.raw(['EQUALVERIFY'], 2);
     }
     mark(S, 'air-pre');
-    const res = g.dagProgram(S, I, leafOf, {alpha, Dd: names('Dd', D)}, {part: parts[j - 1]});
+    const useDdf = DDF && ci.maxSc < I.maxScale;
+    const res = g.dagProgram(S, I, leafOf, {alpha, Dd: names('Dd', D)}, {part: parts[j - 1], ...(useDdf ? {targetScale: ci.maxSc, noDd: ci.maxNodeSc === 0} : {})});
     mark(S, 'air-dag');
+    if (useDdf) {
+      const bd = new PB(D, F);
+      let acc = res.acc;
+      for (let k = ci.maxSc; k < I.maxScale; k++) acc = bd.mul(acc, names('Dd', D));
+      acc.forEach((x, c) => bd.let(V(x), `df${c}`));
+      compileSlp(S, bd.prog, {keep: ['ACC', ...names('df', D)]});
+      for (const x of names('df', D)) S.roll(x);
+    }
     S.raw([F.ENC, 'INVOKE'], D, ['ae']);
     S.roll('ACC'); S.raw(['EQUALVERIFY'], 2);
     void res;
@@ -586,129 +957,7 @@ export function buildA(vk, pis, plan, opts = {}) {
     trn(S);
     mark(S, 'transcript');
     dropAllBut(S, ['TBL', 'OOD', ...zeta, ...names('ap', D), /^be\d+_\d$/, /^idx\d+$/]);
-    // DEEP point constants (genn consts, first block)
-    if (X.floop) {
-      if (!F.DEEP_PT) {
-        F.DEEP_PT = defFn('DEEP_PT', localFn(names('z', D), (t) => {
-          const b = new PB(D, F);
-          const z = names('z', D);
-          const cols = [z]; for (let k = 1; k < D; k++) cols.push(mulU(D, cols[k - 1].map(ex)).map((x) => b.red(x)));
-          const M = (i, j) => V(cols[j][i]);
-          b.red(add(add(M(0, 0), M(1, 1)), M(2, 2)), 'nt');
-          const m2 = (i, j) => add(mul(M(i, i), M(j, j)), K(P * P)), s2 = (i, j) => mul(M(i, j), M(j, i));
-          b.red(sub(add(add(m2(0, 1), m2(0, 2)), m2(1, 2)), add(add(s2(0, 1), s2(0, 2)), s2(1, 2))), 'nc');
-          const minor = (a, bb, c, d) => sub(add(mul(M(a[0], a[1]), M(bb[0], bb[1])), K(P * P)), mul(M(c[0], c[1]), M(d[0], d[1])));
-          const det = sub(add(add(mul(M(0, 0), R(minor([1, 1], [2, 2], [1, 2], [2, 1]))), mul(M(0, 2), R(minor([1, 0], [2, 1], [1, 1], [2, 0])))), K(P * P)), mul(M(0, 1), R(minor([1, 0], [2, 2], [1, 2], [2, 0]))));
-          b.red(det, 'nd');
-          b.red(add(sub(V(z[0]), V('nt')), K(P)), 'nB0'); b.let(V(z[1]), 'nB1'); b.let(V(z[2]), 'nB2');
-          const z2 = b.sq(z); const tz = b.mulF(z, 'nt');
-          const cc = b.sub(z2, tz);
-          b.red(add(V(cc[0]), V('nc')), 'nC0'); b.let(V(cc[1]), 'nC1'); b.let(V(cc[2]), 'nC2');
-          const outs = ['nt', 'nc', 'nd', ...names('nB', D), ...names('nC', D)];
-          compileSlp(t, b.prog, {keep: outs});
-          return outs;
-        }));
-      }
-      vk.points.forEach((pt, pi) => {
-        for (const x of zeta) S.pick(x);
-        if (pt.logN !== null) S.raw([g2(pt.logN), F.MULF, 'INVOKE'], D, names('zp', D));
-        S.raw([F.DEEP_PT, 'INVOKE'], D, [`nt${pi}`, `nc${pi}`, `nd${pi}`, ...names(`nB${pi}_`, D), ...names(`nC${pi}_`, D)]);
-      });
-    } else {
-      const b = new PB(D, F);
-      vk.points.forEach((pt, pi) => {
-        const z = pt.logN === null ? zeta : b.mulF(zeta, K(g2(pt.logN)));
-        const cols = [z]; for (let k = 1; k < D; k++) cols.push(mulU(D, cols[k - 1].map(ex)).map((x) => b.red(x)));
-        const M = (i, j) => V(cols[j][i]);
-        b.red(add(add(M(0, 0), M(1, 1)), M(2, 2)), `nt${pi}`);
-        const m2 = (i, j) => add(mul(M(i, i), M(j, j)), K(P * P)), s2 = (i, j) => mul(M(i, j), M(j, i));
-        b.red(sub(add(add(m2(0, 1), m2(0, 2)), m2(1, 2)), add(add(s2(0, 1), s2(0, 2)), s2(1, 2))), `nc${pi}`);
-        const minor = (a, bb, c, d) => sub(add(mul(M(a[0], a[1]), M(bb[0], bb[1])), K(P * P)), mul(M(c[0], c[1]), M(d[0], d[1])));
-        const det = sub(add(add(mul(M(0, 0), R(minor([1, 1], [2, 2], [1, 2], [2, 1]))), mul(M(0, 2), R(minor([1, 0], [2, 1], [1, 1], [2, 0])))), K(P * P)), mul(M(0, 1), R(minor([1, 0], [2, 2], [1, 2], [2, 0]))));
-        b.red(det, `nd${pi}`);
-        b.red(add(sub(V(z[0]), V(`nt${pi}`)), K(P)), `nB${pi}_0`); b.let(V(z[1]), `nB${pi}_1`); b.let(V(z[2]), `nB${pi}_2`);
-        const z2 = b.sq(z); const tz = b.mulF(z, `nt${pi}`);
-        const cc = b.sub(z2, tz);
-        b.red(add(V(cc[0]), V(`nc${pi}`)), `nC${pi}_0`); b.let(V(cc[1]), `nC${pi}_1`); b.let(V(cc[2]), `nC${pi}_2`);
-      });
-      const keepN = vk.points.flatMap((_, pi) => [`nt${pi}`, `nc${pi}`, `nd${pi}`, ...names(`nB${pi}_`, D), ...names(`nC${pi}_`, D)]);
-      compileSlp(S, b.prog, {keep: [...S.st.filter((x) => !zeta.includes(x)), ...keepN]});
-    }
-    for (const x of zeta) if (S.has(x)) S.drop(x);
-    mark(S, 'deep-points');
-    // A sums per height and point: A_p = sum over the height's claims at point p of alpha'^(ladder) v (genn AZ loop
-    // without the row-key parts)
-    for (const hh of vk.heights) {
-      const m = vk.hp[hh].length;
-      const cl = vk.claims.filter((c) => c.logH === hh);
-      const ranges = []; for (const c of cl) { const l = ranges[ranges.length - 1]; if (l && l.v0 + l.n === c.v0) l.n += c.width; else ranges.push({v0: c.v0, n: c.width}); }
-      ranges.forEach((rg, i) => {
-        S.pick('OOD'); S.raw([...(rg.v0 ? [rg.v0 * e8, 'SPLIT', 'NIP'] : []), ...(rg.v0 + rg.n < vk.numVals ? [rg.n * e8, 'SPLIT', 'DROP'] : [])], 1, [i ? 'hz2' : 'hz']);
-        if (i) S.raw(['CAT'], 2, ['hz']);
-      });
-      const st = [...Array.from({length: m}, (_, p) => names(`A${p}_`, D)).flat(), ...names('zq', D), ...names('za', D), 'hz'];
-      S.roll('hz');
-      for (let k = 0; k < m * D; k++) S.push(0, st[k]);
-      S.push(1, 'zq0'); S.push(0, 'zq1'); S.push(0, 'zq2');
-      names('ap', D).forEach((x, i) => S.pick(x, 'za' + i));
-      S.roll('hz');
-      const segs = []; cl.forEach((c) => { const l = segs[segs.length - 1]; if (l && l.ptl === c.ptl) l.n += c.width; else segs.push({ptl: c.ptl, n: c.width}); });
-      for (const sg of segs) {
-        const key = `AS${m}_${sg.ptl}`;
-        if (!F[key]) {
-          F[key] = defFn(key, localFn([...st, 'n'], (s) => {
-            s.roll('hz'); s.raw([e8, 'SPLIT', 'SWAP', F.RDV, 'INVOKE'], 1, ['hz', ...names('vv', D)]);
-            const bb = new PB(D, F);
-            const t = bb.mul(names('zq', D), names('vv', D));
-            t.forEach((x, c) => bb.let(add(V(`A${sg.ptl}_${c}`), V(x)), `A${sg.ptl}_${c}`));
-            bb.mul(names('zq', D), names('za', D), names('zn', D));
-            compileSlp(s, bb.prog, {keep: names('za', D)});
-            names('zn', D).forEach((x, i) => s.rename(x, 'zq' + i));
-            s.roll('n'); s.raw(['1SUB'], 1, ['n']);
-            s.arrange([...st, 'n']);
-            return [...st, 'n'];
-          }));
-        }
-        S.raw([sg.n, 'BEGIN', F[key], 'INVOKE', 'DUP', 'NOT', 'UNTIL', 'DROP'], st.length, st);
-      }
-      S.roll('hz'); S.raw([new Uint8Array(0), 'EQUALVERIFY'], 1);
-      for (const x of [...names('zq', D), ...names('za', D)]) S.drop(x);
-      for (let p = 0; p < m; p++) names(`A${p}_`, D).forEach((x, c) => S.rename(x, `nA${hh}_${p}_${c}`));
-    }
-    mark(S, 'a-sums');
-    // serialize in TBL order and compare with the own TBL push
-    let didTblLoop = false;
-    if (X.floop && vk.tblLayout[0][0] === 'idx' && vk.tblLayout.slice(1).every(([, , w]) => w === 8)) {
-      const idxNames = names('idx', Q), u64Names = vk.tblLayout.slice(1).flatMap(([nm, n]) => (n === 1 && !/_$/.test(nm) ? [nm] : names(nm, n)));
-      const iIdx = S.st.indexOf(idxNames[0]);
-      const idxContig = iIdx >= 0 && idxNames.every((x, k) => S.st[iIdx + k] === x);
-      const restAfter = S.st.filter((x) => !idxNames.includes(x));
-      const u64Tail = restAfter.length >= u64Names.length && u64Names.every((x, k) => restAfter[restAfter.length - u64Names.length + k] === x);
-      if (idxContig && u64Tail) {
-        const aboveIdx = S.st.length - (iIdx + Q);
-        const wIdx = vk.tblLayout[0][2], nU64 = u64Names.length;
-        // Loop 1: serialize Q indices (idx0 .. idx_{Q-1})
-        S.code.push(...asm(new Uint8Array(0), Q, 'BEGIN', 'DUP', aboveIdx + 1, 'ADD', 'ROLL', wIdx, 'NUM2BIN', 'ROT', 'SWAP', 'CAT', 'SWAP', '1SUB', 'DUP', 'NOT', 'UNTIL', 'DROP'));
-        S.st.splice(iIdx, Q);
-        S.st.push('tb');
-        // Loop 2: serialize nU64 canonical u64 values (now contiguous right below 'tb')
-        S.code.push(...asm(nU64, 'BEGIN', 'DUP', '1ADD', 'ROLL', P, 'MOD', 9, 'NUM2BIN', 8, 'SPLIT', 'DROP', 'ROT', 'SWAP', 'CAT', 'SWAP', '1SUB', 'DUP', 'NOT', 'UNTIL', 'DROP'));
-        S.st.splice(S.st.length - 1 - nU64, nU64);
-        didTblLoop = true;
-      }
-    }
-    if (!didTblLoop) {
-      S.push(new Uint8Array(0), 'tb');
-      for (const [nm, n, w] of vk.tblLayout) {
-        for (let i = 0; i < n; i++) {
-          S.roll(n === 1 && !/_$/.test(nm) && nm !== 'idx' ? nm : `${nm}${i}`);
-          S.raw(w === 8 ? [P, 'MOD', 9, 'NUM2BIN', 8, 'SPLIT', 'DROP'] : [w, 'NUM2BIN'], 1, ['v']);
-          S.raw(['CAT'], 2, ['tb']);
-        }
-      }
-    }
-    S.roll('TBL'); S.raw(['EQUALVERIFY'], 2);
-    mark(S, 'tbl');
+    finChecks(S);
     cleanup(S);
     return S.bytes();
   };
@@ -717,7 +966,7 @@ export function buildA(vk, pis, plan, opts = {}) {
   const qryRole = () => {
     const S = new Stk(['lo', 'hi']);
     S.pick('hi'); S.pick('lo'); S.raw(['SUB', 2, 'MUL', 3, 'ADD', 'DEPTH', 'NUMEQUALVERIFY'], 2);
-    parseHead(S); parseFin(S);
+    parseHead(S); if (!MFIN) parseFin(S);
     dropAllBut(S, ['lo', 'hi', 'ROOTS', 'FROOTS', 'FIN', 'TBL']);
     // TBL -> numbers: Q indices (idxB bytes), then u64 values
     S.roll('TBL'); S.raw([Q * vk.idxB, 'SPLIT', 'SWAP', 'BEGIN', vk.idxB, 'SPLIT', 'SWAP', 'BIN2NUM', 'SWAP', 'SIZE', 'NOT', 'UNTIL', 'DROP'], 1, ['TB8', ...names('idx', Q)]);
@@ -872,24 +1121,30 @@ export function buildA(vk, pis, plan, opts = {}) {
     defFn('F16', asm(OPS.F8, 'INVOKE', 'DROP', OPS.F8, 'INVOKE'), OPS.F16);
   }
   const roleFn = (kind, index, body) => { fns.set(`ROLE${kind}_${index}`, {id: ROLE_BASE + 100 * kind + index, body: Uint8Array.from(body)}); };
-  const idFIN = defFn('FINR', finRole());
+  const idFIN = MFIN ? null : defFn('FINR', finRole());
   const idQRY = defFn('QROLE', qryRole());
-  const codeRoles = parts.map((_, j) => defFn('CODE' + (j + 1), codeRole(j + 1)));
+  const codeBodies = MFIN ? parts.map((_, j) => codeRole(j + 1)) : null;
+  const codeRoles = MFIN ? null : parts.map((_, j) => defFn('CODE' + (j + 1), codeRole(j + 1)));
   plan.txs.forEach((tx, kind) => {
     roleFn(kind, 0, headRole(kind));
-    for (let i = 1; i <= nc; i++) roleFn(kind, i, kind === 0 ? asm(codeRoles[i - 1], 'INVOKE') : asm('DEPTH', 1, 'NUMEQUALVERIFY', 'DROP', 1));
-    roleFn(kind, FIN_IN, asm(idFIN, 'INVOKE'));
+    for (let i = 1; i <= nc; i++) roleFn(kind, i, MFIN ? codeBodies[i - 1] : (kind === 0 ? asm(codeRoles[i - 1], 'INVOKE') : asm('DEPTH', 1, 'NUMEQUALVERIFY', 'DROP', 1)));
+    if (!MFIN) roleFn(kind, FIN_IN, asm(idFIN, 'INVOKE'));
     tx.qry.forEach(([lo, hi], j) => roleFn(kind, QRY0 + j, asm(lo, hi, idQRY, 'INVOKE')));
   });
   // ---------------- code blobs and R ----------------
   const kindCode = T === 1 ? asm(0) : asm(0, 'UTXOTOKENCATEGORY', 'SIZE', 'NIP', 33, 'NUMEQUAL', 'IF', 0, 'ELSE', 0, 'UTXOTOKENCOMMITMENT', 1, 'SPLIT', 'DROP', 'BIN2NUM', 'ENDIF');
   const inCount = plan.txs.map((tx) => QRY0 + tx.qry.length);
-  const dispatch = asm({raw: kindCode},
-    ...(T === 1 ? [inCount[0]] : [...[...inCount].reverse(), T, 'PICK', 'PICK', 'TOALTSTACK', ...Array(T).fill('DROP'), 'FROMALTSTACK']),
-    'TXINPUTCOUNT', 'NUMEQUALVERIFY',
-    'INPUTINDEX', 'UTXOBYTECODE', 'TXINPUTCOUNT', '1SUB',
-    'BEGIN', 'DUP', 'UTXOBYTECODE', 2, 'PICK', 'EQUALVERIFY', '1SUB', 'DUP', 0, 'LESSTHAN', 'UNTIL', '2DROP',
-    100, 'MUL', 'INPUTINDEX', 'ADD', ROLE_BASE, 'ADD', 'INVOKE');
+  const dispatch = MFIN
+    ? asm(inCount[0], 'TXINPUTCOUNT', 'NUMEQUALVERIFY',
+      'INPUTINDEX', 'UTXOBYTECODE', inCount[0] - 1,
+      'BEGIN', 'DUP', 'UTXOBYTECODE', 2, 'PICK', 'EQUALVERIFY', '1SUB', 'DUP', 0, 'LESSTHAN', 'UNTIL', '2DROP',
+      'INPUTINDEX', ROLE_BASE, 'ADD', 'INVOKE')
+    : asm({raw: kindCode},
+      ...(T === 1 ? [inCount[0]] : [...[...inCount].reverse(), T, 'PICK', 'PICK', 'TOALTSTACK', ...Array(T).fill('DROP'), 'FROMALTSTACK']),
+      'TXINPUTCOUNT', 'NUMEQUALVERIFY',
+      'INPUTINDEX', 'UTXOBYTECODE', 'TXINPUTCOUNT', '1SUB',
+      'BEGIN', 'DUP', 'UTXOBYTECODE', 2, 'PICK', 'EQUALVERIFY', '1SUB', 'DUP', 0, 'LESSTHAN', 'UNTIL', '2DROP',
+      100, 'MUL', 'INPUTINDEX', 'ADD', ROLE_BASE, 'ADD', 'INVOKE');
   // opt.compact: the function table is rewritten by compact.mjs (outlined helpers, renumbered identifiers). The role
   // identifiers (computed by the dispatch) and the DAG op identifiers (bytes of the constraint program, invoked by
   // D_RUN) keep their values. compactTable checks that inlining the helpers gives this table back, byte for byte.
@@ -933,12 +1188,14 @@ export function buildA(vk, pis, plan, opts = {}) {
   }
   void bi; void usedB;
   const code = blobs.map((b, i) => Uint8Array.from([...b.flatMap((x) => [...x.bytes]), ...(i === nc - 1 ? dispatch : [])]));
-  const redeem = asm(
-    code.map((c, i) => { const hd = pushPrefix(c.length); return [i + 1, 'INPUTBYTECODE', hd.length, 'SPLIT', 'SWAP', Uint8Array.from(hd), 'EQUALVERIFY', c.length, 'SPLIT', 'DROP', 'DUP', 'SHA256', sha(c), 'EQUALVERIFY', ID_CODE + i + 1, 'DEFINE']; }),
-    code.map((_, i) => [ID_CODE + i + 1, 'INVOKE']));
+  const redeem = R50
+    ? (() => { const c = code[0], hd = pushPrefix(c.length); return asm(1, 'INPUTBYTECODE', hd.length + c.length, 'SPLIT', 'DROP', 'DUP', 'SHA256', sha(Uint8Array.from([...hd, ...c])), 'EQUALVERIFY', hd.length, 'SPLIT', 'NIP', -1, 'DEFINE', -1, 'INVOKE'); })()
+    : asm(
+      code.map((c, i) => { const hd = pushPrefix(c.length); return [i + 1, 'INPUTBYTECODE', hd.length, 'SPLIT', 'SWAP', Uint8Array.from(hd), 'EQUALVERIFY', c.length, 'SPLIT', 'DROP', 'DUP', 'SHA256', sha(c), 'EQUALVERIFY', ID_CODE + i + 1, 'DEFINE']; }),
+      code.map((_, i) => [ID_CODE + i + 1, 'INVOKE']));
   if (redeem.length > 201) throw new Error(`R is ${redeem.length} B > 201 (P2S)`);
   const defineBytes = code.reduce((a, c) => a + c.length, 0) + table.reduce((a, f) => a + f.body.length, 0);
-  return {code, redeem, fns, table, dispatch, g, nc, parts, pub: PUB, pert: PERT, perOrder, hItems, fItems, inCount, FIN_IN, QRY0, codeTotal: total, defineBytes,
+  return {code, redeem, fns, table, dispatch, g, nc, parts, pub: PUB, pert: PERT, mfin: MFIN, r50: R50, perOrder, hItems, fItems, inCount, FIN_IN, QRY0, codeTotal: total, defineBytes,
     fnSizes: table.map((f) => [f.name, f.body.length]).sort((a, b) => b[1] - a[1])};
 }
 const le8b = (x) => { const b = Buffer.alloc(8); b.writeBigUInt64LE(BigInt(x)); return b; };
