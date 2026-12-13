@@ -88,7 +88,8 @@ export function buildA(vk, pis, plan, opts = {}) {
   const stmt = {mode: 'pool', root: pis.slice(0, 4), ctx: 'witness'};
   // opt.dagChunk: bytes per pushed chunk of the constraint program (genn default 40; a generator option)
   // opt.dag1b: 1-byte triple stack indices (0..127 -> 3*q) and 1-byte LDB/CK1/MK1 operands
-  const g = makeGenN(vk, stmt, {...opts, keepG: true, ...(X.dagChunk ? {dagChunk: X.dagChunk} : {}), ...(X.dag1b ? {dag1b: true} : {})});
+  // opt.soz: zero-run/LZ77 compression of vk.SO transcript separators and 0 <n> NUM2BIN for zero buffers / BIAS
+  const g = makeGenN(vk, stmt, {...opts, keepG: true, ...(X.dagChunk ? {dagChunk: X.dagChunk} : {}), ...(X.dag1b ? {dag1b: true} : {}), ...(X.soz ? {soz: true} : {})});
   const {D, h, Q, F, fns, defFn, mark, tblFn} = g;
   const I = vk.inst[0], e8 = 8 * D, NR = vk.logArities.length;
   const zeta = names('ze', D), alpha = names('al', D);
@@ -257,13 +258,14 @@ export function buildA(vk, pis, plan, opts = {}) {
         t.raw(['FROMALTSTACK', 'FROMALTSTACK', 'FROMALTSTACK'], 0, ['u2', 'u1', 'u0']);
         { const bb = new PB(D, F); bb.mul(names('p', D), names('u', D), names('N', D)); compileSlp(t, bb.prog, {keep: [...names('p', D), ...names('py', D), 'wj', ...(usePerb ? ['bm'] : [])]}); }
         t.roll('ck');
+        const ZSB = X.soz ? [0, SB - 8, 'NUM2BIN'] : [new Uint8Array(SB - 8)];
         if (usePerb) {
-          t.raw(['SIZE', 'IF', 0, nBool * SB, 'NUM2BIN', 'SWAP', 'BEGIN', 8, 'SPLIT', 'SWAP', new Uint8Array(SB - 8), 'CAT', 'ROT', 'SWAP', 'CAT', 'SWAP', 'SIZE', 'NOT', 'UNTIL', 'DROP', 'BIN2NUM', 'ELSE', 'DROP', 0, 'ENDIF'], 1, ['K']);
+          t.raw(['SIZE', 'IF', 0, nBool * SB, 'NUM2BIN', 'SWAP', 'BEGIN', 8, 'SPLIT', 'SWAP', ...ZSB, 'CAT', 'ROT', 'SWAP', 'CAT', 'SWAP', 'SIZE', 'NOT', 'UNTIL', 'DROP', 'BIN2NUM', 'ELSE', 'DROP', 0, 'ENDIF'], 1, ['K']);
           t.roll('bm'); t.raw(['DUP', 4, 'MOD', 'SWAP', 2, 'RSHIFTNUM', 'SWAP'], 1, ['bm', 'bs']);
           t.roll('K'); t.pick('wj'); t.roll('bs');
           t.raw(['DUP', 'IF', '1SUB', 8 * SB, 'MUL', 'LSHIFTNUM', 'ADD', 'ELSE', '2DROP', 'ENDIF'], 3, ['K']);
         } else {
-          t.raw([new Uint8Array(0), 'SWAP', 'BEGIN', 8, 'SPLIT', 'SWAP', new Uint8Array(SB - 8), 'CAT', 'ROT', 'SWAP', 'CAT', 'SWAP', 'SIZE', 'NOT', 'UNTIL', 'DROP', 'BIN2NUM'], 1, ['K']);
+          t.raw([new Uint8Array(0), 'SWAP', 'BEGIN', 8, 'SPLIT', 'SWAP', ...ZSB, 'CAT', 'ROT', 'SWAP', 'CAT', 'SWAP', 'SIZE', 'NOT', 'UNTIL', 'DROP', 'BIN2NUM'], 1, ['K']);
         }
         for (let c = 0; c < D; c++) { t.roll('N' + c); t.pick('K'); t.raw(['MUL'], 2, ['t']); t.roll('pk' + c); t.raw(['ADD'], 2, ['pk' + c]); }
         t.drop('K');

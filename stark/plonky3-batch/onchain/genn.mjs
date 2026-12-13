@@ -21,6 +21,7 @@ import {compileSlp, V, K, op, chk, call, add, sub, mul, modp, sum, ex} from './l
 import {mulE, sqE, mulU, PB, SK, SB, assertPackBounds} from './gen.mjs';
 import {P, pw, inv, g2, rev, le8, OPS} from './modeln.mjs';
 import {ctxCode} from './ctx.mjs';
+import {evaluate} from './vm.mjs';
 import {encodeDataPush} from '@bitauth/libauth';
 
 const B0 = Uint8Array.of(0);
@@ -44,10 +45,18 @@ function rotColumns(D, bn, sb) {
   for (let k = 0; k < D; k++) { cols.push(sum(...col.map((t, j) => (j === 0 ? t : op('LSHIFTNUM', t, K(8 * sb * j)))))); col = mulU(D, col); }
   return cols;
 }
-function pairkBody(D) {
+function pairkBody(D, soz = false) {
   const BIAS = Array.from({length: D}, (_, k) => (P << 137n) << BigInt(8 * SK * k)).reduce((x, y) => x + y);
   const st = new Stk([...names('R', D), 'xi', 's', ...names('d', D)]);
-  st.code.push(...asm('2DUP', 'ADD', 'ROT', 'ROT', 'SUB', BIAS, 'ADD', ...unpackCode(D, SK, true)));
+  let biasPush = [BIAS];
+  if (soz && D === 3 && SK === 26) {
+    // BIAS = 3 identical 26-byte slots: 17 zero bytes || (P << 1 as 9-byte LE)
+    const p2 = Buffer.alloc(9); p2.writeBigUInt64LE((P << 1n) & ((1n << 64n) - 1n)); p2[8] = Number((P << 1n) >> 64n);
+    biasPush = [0, 17, 'NUM2BIN', Uint8Array.from(p2), 'CAT', 'DUP', 'DUP', 'CAT', 'CAT', 'BIN2NUM'];
+    const ck = evaluate('looseStd', asm(...biasPush, BIAS, 'NUMEQUAL'), new Uint8Array(0));
+    if (!ck.accepted) throw new Error('opt.soz: PAIRK BIAS VM check failed: ' + ck.error);
+  }
+  st.code.push(...asm('2DUP', 'ADD', 'ROT', 'ROT', 'SUB', ...biasPush, 'ADD', ...unpackCode(D, SK, true)));
   for (let k = D - 1; k >= 0; k--) {
     if (k < D - 1) st.roll('d' + k);
     st.roll('R' + k); st.raw(['MUL'], 2, ['p' + k]);
@@ -56,6 +65,29 @@ function pairkBody(D) {
   }
   st.roll('xi'); st.raw(['MUL'], 2, ['xT']); st.raw(['ADD'], 2, ['o']);
   return st.bytes();
+}
+// opt.soz: straight-line zero-run compression via `0 <n> OP_NUM2BIN` (avoids loop op-cost; repeated tail
+// patterns like `08 0*8 01 0*4` are further shared by compact.mjs). Checked on the BCH VM at build time.
+function compileSOZ(buf, minZ = 4) {
+  const ops = [];
+  let i = 0, first = true, lit = [];
+  const flush = () => {
+    if (!lit.length) return;
+    ops.push(Uint8Array.from(lit));
+    if (!first) ops.push('CAT');
+    first = false; lit = [];
+  };
+  while (i < buf.length) {
+    let z = 0; while (i + z < buf.length && buf[i + z] === 0) z++;
+    if (z >= minZ) {
+      flush();
+      ops.push(0, z, 'NUM2BIN');
+      if (!first) ops.push('CAT');
+      first = false; i += z;
+    } else lit.push(buf[i++]);
+  }
+  flush();
+  return asm(...ops);
 }
 const pushPrefix = (len) => Buffer.from(encodeDataPush(new Uint8Array(len))).subarray(0, -len || undefined);
 
@@ -106,11 +138,11 @@ export function makeGenN(vk, stmt, opts = {}) {
   F.POP8 = defFn('POP8', asm('SIZE', 'NOT', 'IF', 'DROP', 'SHA256', 'DUP', 'ENDIF', 'SIZE', 8, 'SUB', 'SPLIT', 'REVERSEBYTES', B0, 'CAT', 'BIN2NUM'));
   F.POPB = defFn('POPB', asm(F.POP8, 'INVOKE', 'DUP', P, 'LESSTHAN', 'VERIFY', 'ROT', 'ROT'));
   {
-    const Z = new Uint8Array(SK - 8);
-    const expand = [...Array.from({length: D - 1}, (_, k) => [8 + k * SK, 'SPLIT', Z, 'SWAP', 'CAT', 'CAT']).flat(), B0, 'CAT'];
+    const Z = opts.soz ? [0, SK - 8, 'NUM2BIN'] : [new Uint8Array(SK - 8)];
+    const expand = [...Array.from({length: D - 1}, (_, k) => [8 + k * SK, 'SPLIT', ...Z, 'SWAP', 'CAT', 'CAT']).flat(), B0, 'CAT'];
     F.PKL = defFn('PKL', asm('BEGIN', e8, 'SPLIT', 'SWAP', ...expand, 'BIN2NUM', 'SWAP', 'SIZE', 'NOT', 'UNTIL', 'DROP'));
   }
-  F.PAIRK = defFn('PAIRK', pairkBody(D));
+  F.PAIRK = defFn('PAIRK', pairkBody(D, !!opts.soz));
   { const cb = new PB(D); rotColumns(D, names('b', D), SK).forEach((x, k) => cb.let(x, 'R' + k)); F.COLSK = defFn('COLSK', slpFn(names('b', D), cb.prog, names('R', D))); }
   F.ENC = defFn('ENC', asm(Array.from({length: D}, (_, k) => [k === 0 ? D - 1 : D - k, 'ROLL', 9, 'NUM2BIN', 8, 'SPLIT', 'DROP', ...(k ? ['CAT'] : [])]).flat()));
   // RDV: a byte string of n F_p^D values (24 bytes each) -> 3n numbers (first deepest)
@@ -166,9 +198,16 @@ export function makeGenN(vk, stmt, opts = {}) {
 
   // ---------------- phase 1: transcript ----------------
   g.transcript = (S) => {
+    const pushSO = (buf, name) => {
+      if (!opts.soz) { S.push(buf, name); return; }
+      const code = compileSOZ(buf);
+      const ck = evaluate('looseStd', asm({raw: code}, Uint8Array.from(buf), 'EQUAL'), new Uint8Array(0));
+      if (!ck.accepted) throw new Error('opt.soz: SOZ VM check failed: ' + ck.error);
+      S.raw([{raw: code}], 0, name ? [name] : []);
+    };
     const obs = (parts) => {
       S.drop('r'); S.roll('d');
-      for (const p of parts) { if (typeof p === 'string') S.roll(p); else S.push(p); S.raw(['CAT'], 2, ['d']); }
+      for (const p of parts) { if (typeof p === 'string') S.roll(p); else pushSO(p, 'so'); S.raw(['CAT'], 2, ['d']); }
       S.raw(['SHA256', 'DUP'], 1, ['d', 'r']);
     };
     const sampleExt = (base) => { for (let k = 0; k < D; k++) S.raw([F.POPB, 'INVOKE'], 2, [base + k, 'd', 'r']); return names(base, D); };
@@ -178,7 +217,7 @@ export function makeGenN(vk, stmt, opts = {}) {
       S.pick('ROOTS'); S.raw([...(off ? [off, 'SPLIT', 'NIP'] : []), ...(to === 'end' ? [] : [vk.capB[name], 'SPLIT', 'DROP'])], 1, [out]);
     };
     // batch seed ‖ degree_bits ‖ main cap ‖ public values ‖ [preprocessed cap]
-    S.push(vk.SO.batch, 'd'); capSlice('trace', 'x'); S.raw(['CAT'], 2, ['d']);
+    pushSO(vk.SO.batch, 'd'); capSlice('trace', 'x'); S.raw(['CAT'], 2, ['d']);
     if (pool) {
       S.push(Buffer.concat(stmt.root.map(le8)), 'x'); S.raw(['CAT'], 2, ['d']);
       S.roll('NF'); S.raw(['CAT'], 2, ['d']); S.roll('CTXB'); S.raw(['CAT'], 2, ['d']);
@@ -482,8 +521,8 @@ export function makeGenN(vk, stmt, opts = {}) {
     mark(S, 'tables');
   };
   g.unpack = (S) => {
-    const Z = new Uint8Array(SB - 8);
-    const expand = [8, 'SPLIT', 8, 'SPLIT', Z, 'CAT', 'SWAP', Z, 'CAT', 'SWAP', 'CAT', 'SWAP', Z, 'CAT', 'SWAP', 'CAT'];
+    const Z = opts.soz ? [0, SB - 8, 'NUM2BIN'] : [new Uint8Array(SB - 8)];
+    const expand = [8, 'SPLIT', 8, 'SPLIT', ...Z, 'CAT', 'SWAP', ...Z, 'CAT', 'SWAP', 'CAT', 'SWAP', ...Z, 'CAT', 'SWAP', 'CAT'];
     const Pn = names('PF', GG);
     S.raw([GG, 'BEGIN', 0, 'SWAP', '1SUB', 'DUP', 'NOT', 'UNTIL', 'DROP'], 0, Pn);
     S.roll('FIN');
