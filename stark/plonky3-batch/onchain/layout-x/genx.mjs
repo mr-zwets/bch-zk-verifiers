@@ -170,38 +170,64 @@ export function buildA(vk, pis, plan, opts = {}) {
     if (PUB && lms.length !== 1) throw new Error('opt.pub: one period only');
     // opt.pub, reader: PERB (CODE 1's PER push, 8-byte lanes; CODE 1 checked that they are the canonical values)
     if (read) { s.roll('PERB'); s.raw([F.RDV, 'INVOKE'], 1, perItems()); } else
-    if (X.per) for (const lm of lms) {
+    if (X.per || X.perb) for (const lm of lms) {
       // opt.per: the periodic columns of period m = 2^lm in the Lagrange basis of the order-m subgroup (NOTES.md).
       //   g_c(y) = sum_r w_{c,r} N_r(y),  N_r(y) = prod_{j != r} (y - om^j),  w_{c,r} = g_c(om^r) om^r / m
-      // Pass 1 (SUF) pushes suf_r = prod_{j > r} (y - om^j) on the alternate stack, r = m-1 .. 0. Pass 2 (LAG) walks
-      // r = 0 .. m-1 with pre_r = prod_{j < r} (y - om^j): N_r = pre_r suf_r, and adds N_r times the packed row r.
+      // opt.perb: boolean periodic columns (values in {0,1} on the subgroup, mutually exclusive) are stripped from
+      // the stored rows and synthesized from wj = om^r in LAG using a 2-bit/row mask; p0 starts at 1/m so all columns
+      // (stored and synthesized) get the 1/m factor once with no extra multiplication.
       const m = 1 << lm, y = zp[I.logN - lm];
       const om = pw(I.gN, BigInt(1 << (I.logN - lm))), omInv = inv(om), mInv = inv(BigInt(m));
       if (pw(om, BigInt(m)) !== 1n || pw(om, BigInt(m / 2)) !== P - 1n) throw new Error('opt.per: om is not a primitive m-th root of unity');
       const horner = (coef, x) => { let a = 0n; for (let k = coef.length - 1; k >= 0; k--) a = md(a * x + BigInt(coef[k])); return a; };
       const all = I.periodic.map((c, k) => [c, k]).filter(([c]) => c.lm === lm);
-      const wOf = new Map(all.map(([c, k]) => [k, Array.from({length: m}, (_, r) => md(horner(c.coef, pw(om, BigInt(r))) * pw(om, BigInt(r)) % P * mInv))]));
+      const valOf = new Map(all.map(([c, k]) => [k, Array.from({length: m}, (_, r) => horner(c.coef, pw(om, BigInt(r))))]));
+      const boolAll = X.perb ? all.filter(([, k]) => valOf.get(k).every((v) => v === 0n || v === 1n) && valOf.get(k).some((v) => v === 1n))
+        .sort(([, a], [, b]) => valOf.get(b).filter((x) => x).length - valOf.get(a).filter((x) => x).length || a - b) : [];
+      const mutex = boolAll.length > 0 && boolAll.length <= 3 && Array.from({length: m}, (_, r) => boolAll.filter(([, k]) => valOf.get(k)[r] === 1n).length <= 1).every(Boolean);
+      const usePerb = !!X.perb && mutex;
+      const boolSet = new Set(usePerb ? boolAll.map(([, k]) => k) : []);
+      const valAll = all.filter(([, k]) => !boolSet.has(k));
+      const wScale = usePerb ? 1n : mInv;
+      const wOf = new Map(all.map(([c, k]) => [k, Array.from({length: m}, (_, r) => md(valOf.get(k)[r] * pw(om, BigInt(r)) % P * wScale))]));
+      let bm = 0n;
+      const slotOf = Array.from({length: m}, (_, r) => {
+        if (!usePerb) return 0;
+        const bi = boolAll.findIndex(([, k]) => valOf.get(k)[r] === 1n);
+        if (bi >= 0) bm += BigInt(bi + 1) << BigInt(2 * r);
+        return bi + 1;
+      });
       // the identity, checked at 2m points (two polynomials of degree < m that agree on more than m points are equal)
       for (let t = 0; t < 2 * m; t++) {
         const x = md(1234567n + 7919n * BigInt(t) * BigInt(t) + BigInt(t));
-        const N = Array.from({length: m}, (_, r) => { let a = 1n; for (let j = 0; j < m; j++) if (j !== r) a = md(a * md(x - pw(om, BigInt(j)) + P)); return a; });
-        for (const [c, k] of all) { let a = 0n; for (let r = 0; r < m; r++) a = md(a + wOf.get(k)[r] * N[r]); if (a !== horner(c.coef, x)) throw new Error('opt.per: Lagrange form differs from the coefficient form'); }
-      }
-      // column order in the packed rows: trailing zero columns of a row are not stored; a deterministic local search
-      const rowLen = (order, r) => { let n = order.length; while (n > 0 && wOf.get(order[n - 1])[r] === 0n) n--; return Math.max(n, 1); };
-      const costOf = (order) => { let t = 0; for (let r = 0; r < m; r++) { const n = 8 * rowLen(order, r); t += n + (n <= 75 ? 1 : 2); } return t; };
-      let order = all.map(([, k]) => k).sort((a, b) => wOf.get(b).filter((x) => x).length - wOf.get(a).filter((x) => x).length || a - b);
-      for (let better = true; better;) {
-        better = false;
-        for (let i = 0; i < order.length && !better; i++) for (let j = 0; j < order.length && !better; j++) {
-          if (i === j) continue;
-          const o2 = [...order]; const [x] = o2.splice(i, 1); o2.splice(j, 0, x);
-          if (costOf(o2) < costOf(order)) { order = o2; better = true; }
+        const N = Array.from({length: m}, (_, r) => { let a = usePerb ? mInv : 1n; for (let j = 0; j < m; j++) if (j !== r) a = md(a * md(x - pw(om, BigInt(j)) + P)); return a; });
+        for (const [c, k] of all) {
+          let a = 0n;
+          const bi = usePerb ? boolAll.findIndex(([, bk]) => bk === k) : -1;
+          for (let r = 0; r < m; r++) {
+            const w = bi >= 0 ? (slotOf[r] === bi + 1 ? pw(om, BigInt(r)) : 0n) : wOf.get(k)[r];
+            a = md(a + w * N[r]);
+          }
+          if (a !== horner(c.coef, x)) throw new Error('opt.per: Lagrange form differs from the coefficient form');
         }
       }
+      // column order in the packed rows: trailing zero columns of a row are not stored; a deterministic local search
+      const rowLen = (order, r) => { let n = order.length; while (n > 0 && wOf.get(order[n - 1])[r] === 0n) n--; return usePerb ? n : Math.max(n, 1); };
+      const costOf = (order) => { let t = 0; for (let r = 0; r < m; r++) { const n = 8 * rowLen(order, r); t += n + (n === 0 ? 1 : n <= 75 ? 1 : 2); } return t; };
+      let valOrder = valAll.map(([, k]) => k).sort((a, b) => wOf.get(b).filter((x) => x).length - wOf.get(a).filter((x) => x).length || a - b);
+      for (let better = true; better;) {
+        better = false;
+        for (let i = 0; i < valOrder.length && !better; i++) for (let j = 0; j < valOrder.length && !better; j++) {
+          if (i === j) continue;
+          const o2 = [...valOrder]; const [x] = o2.splice(i, 1); o2.splice(j, 0, x);
+          if (costOf(o2) < costOf(valOrder)) { valOrder = o2; better = true; }
+        }
+      }
+      const nBool = usePerb ? boolAll.length : 0;
+      const order = [...(usePerb ? boolAll.map(([, k]) => k) : []), ...valOrder];
       const cols = order.map((k) => [I.periodic[k], k]), nC = cols.length;
       perOrder = order;
-      for (let r = m - 1; r >= 0; r--) s.push(Buffer.concat(order.slice(0, rowLen(order, r)).map((k) => le8b(wOf.get(k)[r]))), `ck${lm}_${r}`);
+      for (let r = m - 1; r >= 0; r--) s.push(Buffer.concat(valOrder.slice(0, rowLen(valOrder, r)).map((k) => le8b(wOf.get(k)[r]))), `ck${lm}_${r}`);
       // pass 1: suffix products to the alternate stack
       s.push(1, 's0'); s.push(0, 's1'); s.push(0, 's2'); s.push(pw(om, BigInt(m - 1)), 'wj');
       y.forEach((x, c) => s.pick(x, 'py' + c));
@@ -223,26 +249,34 @@ export function buildA(vk, pis, plan, opts = {}) {
       s.drop('wj');
       // pass 2: N_r = pre_r suf_r, pk_c += N_r[c] * (row r packed in SB-byte slots)
       for (let c = 0; c < D; c++) s.push(0, 'pk' + c);
-      s.push(1, 'p0'); s.push(0, 'p1'); s.push(0, 'p2'); s.push(1, 'wj');
-      const st2 = [...names('py', D), ...names('pk', D), ...names('p', D), 'wj'];
+      s.push(usePerb ? mInv : 1, 'p0'); s.push(0, 'p1'); s.push(0, 'p2'); s.push(1, 'wj');
+      if (usePerb) s.push(bm, 'bm');
+      const st2 = [...names('py', D), ...names('pk', D), ...names('p', D), 'wj', ...(usePerb ? ['bm'] : [])];
       const k2 = `LAG${lm}`;
       if (!F[k2]) F[k2] = defFn(k2, localFn(['ck', ...st2, 'n'], (t) => {
         t.raw(['FROMALTSTACK', 'FROMALTSTACK', 'FROMALTSTACK'], 0, ['u2', 'u1', 'u0']);
-        { const bb = new PB(D, F); bb.mul(names('p', D), names('u', D), names('N', D)); compileSlp(t, bb.prog, {keep: [...names('p', D), ...names('py', D), 'wj']}); }
+        { const bb = new PB(D, F); bb.mul(names('p', D), names('u', D), names('N', D)); compileSlp(t, bb.prog, {keep: [...names('p', D), ...names('py', D), 'wj', ...(usePerb ? ['bm'] : [])]}); }
         t.roll('ck');
-        t.raw([new Uint8Array(0), 'SWAP', 'BEGIN', 8, 'SPLIT', 'SWAP', new Uint8Array(SB - 8), 'CAT', 'ROT', 'SWAP', 'CAT', 'SWAP', 'SIZE', 'NOT', 'UNTIL', 'DROP', 'BIN2NUM'], 1, ['K']);
+        if (usePerb) {
+          t.raw(['SIZE', 'IF', 0, nBool * SB, 'NUM2BIN', 'SWAP', 'BEGIN', 8, 'SPLIT', 'SWAP', new Uint8Array(SB - 8), 'CAT', 'ROT', 'SWAP', 'CAT', 'SWAP', 'SIZE', 'NOT', 'UNTIL', 'DROP', 'BIN2NUM', 'ELSE', 'DROP', 0, 'ENDIF'], 1, ['K']);
+          t.roll('bm'); t.raw(['DUP', 4, 'MOD', 'SWAP', 2, 'RSHIFTNUM', 'SWAP'], 1, ['bm', 'bs']);
+          t.roll('K'); t.pick('wj'); t.roll('bs');
+          t.raw(['DUP', 'IF', '1SUB', 8 * SB, 'MUL', 'LSHIFTNUM', 'ADD', 'ELSE', '2DROP', 'ENDIF'], 3, ['K']);
+        } else {
+          t.raw([new Uint8Array(0), 'SWAP', 'BEGIN', 8, 'SPLIT', 'SWAP', new Uint8Array(SB - 8), 'CAT', 'ROT', 'SWAP', 'CAT', 'SWAP', 'SIZE', 'NOT', 'UNTIL', 'DROP', 'BIN2NUM'], 1, ['K']);
+        }
         for (let c = 0; c < D; c++) { t.roll('N' + c); t.pick('K'); t.raw(['MUL'], 2, ['t']); t.roll('pk' + c); t.raw(['ADD'], 2, ['pk' + c]); }
         t.drop('K');
         const bb = new PB(D, F);
         bb.mul(names('p', D), dOf(bb), names('pn', D)); bb.mm('wj', K(om), 'wn');
-        compileSlp(t, bb.prog, {keep: names('py', D)});
+        compileSlp(t, bb.prog, {keep: [...names('py', D), ...(usePerb ? ['bm'] : [])]});
         names('pn', D).forEach((x, c) => t.rename(x, 'p' + c)); t.rename('wn', 'wj');
         t.roll('n'); t.raw(['1SUB'], 1, ['n']);
         t.arrange([...st2, 'n']);
         return [...st2, 'n'];
       }));
       s.raw([m, 'BEGIN', F[k2], 'INVOKE', 'DUP', 'NOT', 'UNTIL', 'DROP'], m + st2.length, st2);
-      for (const x of [...names('p', D), 'wj', ...names('py', D)]) s.drop(x);
+      for (const x of [...names('p', D), 'wj', ...(usePerb ? ['bm'] : []), ...names('py', D)]) s.drop(x);
       for (let c = 0; c < D; c++) {
         s.roll('pk' + c);
         s.raw([SB * nC, 'NUM2BIN', ...Array(nC - 1).fill([SB, 'SPLIT']).flat()], 1, cols.map((_, j) => `ps${j}`));
