@@ -87,7 +87,8 @@ export function buildA(vk, pis, plan, opts = {}) {
     if (next !== vk.C) throw new Error(`plan: constraint ranges cover [0, ${next}) of ${vk.C}`); }
   const stmt = {mode: 'pool', root: pis.slice(0, 4), ctx: 'witness'};
   // opt.dagChunk: bytes per pushed chunk of the constraint program (genn default 40; a generator option)
-  const g = makeGenN(vk, stmt, {...opts, keepG: true, ...(X.dagChunk ? {dagChunk: X.dagChunk} : {})});
+  // opt.dag1b: 1-byte triple stack indices (0..127 -> 3*q) and 1-byte LDB/CK1/MK1 operands
+  const g = makeGenN(vk, stmt, {...opts, keepG: true, ...(X.dagChunk ? {dagChunk: X.dagChunk} : {}), ...(X.dag1b ? {dag1b: true} : {})});
   const {D, h, Q, F, fns, defFn, mark, tblFn} = g;
   const I = vk.inst[0], e8 = 8 * D, NR = vk.logArities.length;
   const zeta = names('ze', D), alpha = names('al', D);
@@ -316,6 +317,7 @@ export function buildA(vk, pis, plan, opts = {}) {
     if (kind === 0 && hpart) {
       // opt.hpart: HEAD's own range, on copies of OOD, alpha, zeta, NF (AIRPRE consumes its region); leaves ac0_*
       const before = S.st.length;
+      if (X.dag1b) { const pad = (2 - (before % 3) + 3) % 3; for (let k = 0; k < pad; k++) S.push(0, `dp${k}`); }
       for (const x of ['OOD', ...alpha, ...zeta, ...names('nf', 4)]) S.pick(x, x);
       if (PUB) parsePer(S);
       airPre(S, PUB);

@@ -52,7 +52,8 @@ if (import.meta.url === `file://${process.argv[1]}`) {
   const all = parseOpt(argOf('--opt', ''));
   const OPT = Object.fromEntries(Object.entries(all).filter(([k]) => !/^(compact|l[hcfq]|maxN)$/.test(k)));
   const v = readVector(file); const vk = vkxA(v); const pis = v.public_values.flat().map(BigInt);
-  const outputs = v.s4_outputs.map((o) => ({lockingBytecode: Uint8Array.from(Buffer.from(o.lockingBytecode, 'hex')), valueSatoshis: BigInt(o.valueSatoshis)}));
+  const tok = (t) => ({amount: BigInt(t.amount ?? '0'), category: Uint8Array.from(Buffer.from(t.category, 'hex')), ...(t.capability !== undefined ? {nft: {capability: t.capability, commitment: Uint8Array.from(Buffer.from(t.commitment ?? '', 'hex'))}} : {})});
+  const outputs = v.s4_outputs.map((o) => ({lockingBytecode: Uint8Array.from(Buffer.from(o.lockingBytecode, 'hex')), valueSatoshis: BigInt(o.valueSatoshis), ...(o.token ? {token: tok(o.token)} : {})}));
   const plan = makePlanA(vk, [Array.from({length: Math.ceil(vk.Q / 3)}, (_, i) => Math.min(3, vk.Q - 3 * i))], {opt: OPT});
   const sp = spendA(vk, plan, Buffer.from(v.proof_hex, 'hex'), pis, outputs);
   const prof = execProfile(sp, plan);

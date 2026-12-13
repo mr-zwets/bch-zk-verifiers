@@ -527,32 +527,38 @@ export function makeGenN(vk, stmt, opts = {}) {
   // dopts.part = [lo, hi): only constraints lo .. hi-1 (S7 layout a': one range per CODE input); acc = sum over the
   // range of up(c_i) alpha^(hi - 1 - i). Without it (layouts b, b2) the whole DAG, unchanged.
   function dagProgram(S, I, leafOf, {alpha: al, Dd}, dopts = {}) {
+    const dag1b = !!opts.dag1b;
     const ID = {LD: 100, LDB: 101, CK1: 102, CK8: 103, ADD: 104, SUB: 105, NEG: 106, MUL: 107, MK1: 108, MK8: 109, ADDL: 110, SUBL: 111, RSUBL: 112, MULL: 113};
     if (!fns.has('D_LD')) {
       const wrap = (body) => asm('TOALTSTACK', {raw: body}, 'FROMALTSTACK');
       const opnd = (n) => [n, 'SPLIT', 'SWAP', B0, 'CAT', 'BIN2NUM', 'SWAP', 'TOALTSTACK'];
-      defFn('D_LD', asm(opnd(2), 'DEPTH', '1SUB', 'SWAP', 'SUB', 'DUP', 'PICK', 'OVER', 'PICK', 2, 'PICK', 'PICK', 3, 'ROLL', 'DROP', 'FROMALTSTACK'), ID.LD);
-      defFn('D_LDB', asm(opnd(2), 'DEPTH', 2, 'SUB', 'SWAP', 'SUB', 'PICK', 0, 0, 'FROMALTSTACK'), ID.LDB);
-      defFn('D_CK1', asm(opnd(1), 0, 0, 'FROMALTSTACK'), ID.CK1);
+      const opnd1s = [1, 'SPLIT', 'SWAP', 'BIN2NUM', 'SWAP', 'TOALTSTACK'];
+      const ldHead = dag1b ? [...opnd1s, 3, 'MUL'] : opnd(2);
+      const ldbHead = dag1b ? opnd1s : opnd(2);
+      const ck1Head = dag1b ? opnd1s : opnd(1);
+      defFn('D_LD', asm(ldHead, 'DEPTH', '1SUB', 'SWAP', 'SUB', 'DUP', 'PICK', 'OVER', 'PICK', 2, 'PICK', 'PICK', 3, 'ROLL', 'DROP', 'FROMALTSTACK'), ID.LD);
+      defFn('D_LDB', asm(ldbHead, 'DEPTH', 2, 'SUB', 'SWAP', 'SUB', 'PICK', 0, 0, 'FROMALTSTACK'), ID.LDB);
+      defFn('D_CK1', asm(ck1Head, 0, 0, 'FROMALTSTACK'), ID.CK1);
       defFn('D_CK8', asm(opnd(8), 0, 0, 'FROMALTSTACK'), ID.CK8);
       const bin = (f) => { const b = new PB(D); names('a', D).forEach((x, i) => b.red(f(V(x), V('b' + i)), 'c' + i)); return slpFn([...names('a', D), ...names('b', D)], b.prog, names('c', D)); };
       defFn('D_ADD', wrap(bin((x, y) => add(x, y))), ID.ADD);
       defFn('D_SUB', wrap(bin((x, y) => add(sub(x, y), K(2n * P)))), ID.SUB); // 2p offset: raw lanes < 2^64 < 2p (SOUNDNESS-T8 sec. 9.1)
       { const b = new PB(D); names('a', D).forEach((x, i) => b.red(sub(K(2n * P), V(x)), 'c' + i)); defFn('D_NEG', wrap(slpFn(names('a', D), b.prog, names('c', D))), ID.NEG); }
       defFn('D_MUL', wrap(asm(F.MULE, 'INVOKE')), ID.MUL);
-      const ldc = asm(opnd(2), 'DEPTH', '1SUB', 'SWAP', 'SUB', 'DUP', 'PICK', 'OVER', 'PICK', 2, 'PICK', 'PICK', 3, 'ROLL', 'DROP');
+      const ldc = asm(ldHead, 'DEPTH', '1SUB', 'SWAP', 'SUB', 'DUP', 'PICK', 'OVER', 'PICK', 2, 'PICK', 'PICK', 3, 'ROLL', 'DROP');
       defFn('D_ADDL', asm({raw: ldc}, {raw: bin((x, y) => add(x, y))}, 'FROMALTSTACK'), ID.ADDL);
       defFn('D_SUBL', asm({raw: ldc}, {raw: bin((x, y) => add(sub(x, y), K(2n * P)))}, 'FROMALTSTACK'), ID.SUBL);
       defFn('D_RSUBL', asm({raw: ldc}, {raw: bin((x, y) => add(sub(y, x), K(2n * P)))}, 'FROMALTSTACK'), ID.RSUBL);
       defFn('D_MULL', asm({raw: ldc}, F.MULE, 'INVOKE', 'FROMALTSTACK'), ID.MULL);
       { const b = new PB(D); names('a', D).forEach((x, i) => b.red(mul(V(x), V('k')), 'c' + i)); const body = slpFn([...names('a', D), 'k'], b.prog, names('c', D));
-        defFn('D_MK1', asm(opnd(1), {raw: body}, 'FROMALTSTACK'), ID.MK1); defFn('D_MK8', asm(opnd(8), {raw: body}, 'FROMALTSTACK'), ID.MK8); }
+        defFn('D_MK1', asm(ck1Head, {raw: body}, 'FROMALTSTACK'), ID.MK1); defFn('D_MK8', asm(opnd(8), {raw: body}, 'FROMALTSTACK'), ID.MK8); }
     }
     const absOf = new Map(); const copies = [];
+    if (dag1b) { const pad = (3 - (S.st.length % 3)) % 3; for (let k = 0; k < pad; k++) { const nm = `dpad_${I.i}_${k}`; S.push(0, nm); copies.push(nm); } }
     const tripleAt = (t) => {
       const key = t.join('|'); if (absOf.has(key)) return absOf.get(key);
       let i = S.st.indexOf(t[0]);
-      if (!(i >= 0 && S.st[i + 1] === t[1] && S.st[i + 2] === t[2])) { const cn = t.map((x) => x + '~' + I.i); t.forEach((x, k) => { S.pick(x, cn[k]); copies.push(cn[k]); }); i = S.st.length - 3; }
+      if (!(i >= 0 && S.st[i + 1] === t[1] && S.st[i + 2] === t[2] && (!dag1b || i % 3 === 0))) { const cn = t.map((x) => x + '~' + I.i); t.forEach((x, k) => { S.pick(x, cn[k]); copies.push(cn[k]); }); i = S.st.length - 3; }
       absOf.set(key, i); return i;
     };
     const dag = I.dag, sc = I.scale;
@@ -566,30 +572,32 @@ export function makeGenN(vk, stmt, opts = {}) {
     const iAlpha = tripleAt(al), iDd = tripleAt(Dd);
     const base0 = S.st.length;
     const u16 = (x) => { if (x >= 0x7fff) throw new Error('stack index'); return [x & 0xff, x >> 8]; };
+    const idx3 = (x) => { if (!dag1b) return u16(x); if (x % 3 !== 0) throw new Error('dag1b: unaligned triple index ' + x); const q = x / 3; if (q < 0 || q >= 128) throw new Error('dag1b: triple index ' + q); return [q]; };
+    const idx1 = (x) => { if (!dag1b) return u16(x); if (x < 0 || x >= 128) throw new Error('dag1b: base index ' + x); return [x]; };
     const u64 = (v) => Array.from(le8(v));
     const instrs = [];
     const prog = {push: (...x) => { instrs.push(x); }, get length() { return instrs.reduce((a, i) => a + i.length, 0); }};
     const reg = new Map();
     let steps = 0;
     const emitK = (v) => { v = ((v % P) + P) % P; if (v < 0x80n) prog.push(ID.CK1, Number(v)); else prog.push(ID.CK8, ...u64(v)); };
-    const up = (k) => { for (let i = 0; i < k; i++) prog.push(ID.MULL, ...u16(iDd)); };
+    const up = (k) => { for (let i = 0; i < k; i++) prog.push(ID.MULL, ...idx3(iDd)); };
     const ldIdx = (k) => (reg.has(k) ? reg.get(k) : leaves[k]?.ext ? absOf.get(leaves[k].ext.join('|')) : null);
     const constOf = (k) => (leaves[k] && leaves[k].k !== undefined ? leaves[k].k : null);
     const emit = (k, top = false) => {
-      if (!top && reg.has(k)) { prog.push(ID.LD, ...u16(reg.get(k))); return; }
+      if (!top && reg.has(k)) { prog.push(ID.LD, ...idx3(reg.get(k))); return; }
       const nd = dag.nodes[k], l = leaves[k];
       steps++;
       if (l) {
-        if (l.ext) prog.push(ID.LD, ...u16(absOf.get(l.ext.join('|'))));
-        else if (l.base) prog.push(ID.LDB, ...u16(S.st.indexOf(l.base)));
+        if (l.ext) prog.push(ID.LD, ...idx3(absOf.get(l.ext.join('|'))));
+        else if (l.base) prog.push(ID.LDB, ...idx1(S.st.indexOf(l.base)));
         else emitK(l.k);
         return;
       }
       switch (nd.op) {
         case 'add': case 'sub': {
           const ia = sc[k] === sc[nd.a] ? ldIdx(nd.a) : null, ib = sc[k] === sc[nd.b] ? ldIdx(nd.b) : null;
-          if (ib !== null) { emit(nd.a); up(sc[k] - sc[nd.a]); prog.push(nd.op === 'add' ? ID.ADDL : ID.SUBL, ...u16(ib)); return; }
-          if (ia !== null) { emit(nd.b); up(sc[k] - sc[nd.b]); prog.push(nd.op === 'add' ? ID.ADDL : ID.RSUBL, ...u16(ia)); return; }
+          if (ib !== null) { emit(nd.a); up(sc[k] - sc[nd.a]); prog.push(nd.op === 'add' ? ID.ADDL : ID.SUBL, ...idx3(ib)); return; }
+          if (ia !== null) { emit(nd.b); up(sc[k] - sc[nd.b]); prog.push(nd.op === 'add' ? ID.ADDL : ID.RSUBL, ...idx3(ia)); return; }
           emit(nd.a); up(sc[k] - sc[nd.a]); emit(nd.b); up(sc[k] - sc[nd.b]); prog.push(nd.op === 'add' ? ID.ADD : ID.SUB); return;
         }
         case 'neg': emit(nd.a); prog.push(ID.NEG); return;
@@ -598,8 +606,8 @@ export function makeGenN(vk, stmt, opts = {}) {
           const mk = (v, other) => { v = ((v % P) + P) % P; emit(other); if (v < 0x80n) prog.push(ID.MK1, Number(v)); else prog.push(ID.MK8, ...u64(v)); };
           const ia = ldIdx(nd.a), ib = ldIdx(nd.b);
           if (kb !== null) mk(kb, nd.a); else if (ka !== null) mk(ka, nd.b);
-          else if (ib !== null) { emit(nd.a); prog.push(ID.MULL, ...u16(ib)); }
-          else if (ia !== null) { emit(nd.b); prog.push(ID.MULL, ...u16(ia)); }
+          else if (ib !== null) { emit(nd.a); prog.push(ID.MULL, ...idx3(ib)); }
+          else if (ia !== null) { emit(nd.b); prog.push(ID.MULL, ...idx3(ia)); }
           else { emit(nd.a); emit(nd.b); prog.push(ID.MUL); }
           return;
         }
@@ -609,9 +617,9 @@ export function makeGenN(vk, stmt, opts = {}) {
     let nReg = 0;
     dag.nodes.forEach((nd, k) => { if (uses[k] > 1 && !leaves[k]) { emit(k, true); reg.set(k, base0 + 3 * nReg); nReg++; } });
     consList.forEach((c, i) => {
-      if (i) prog.push(ID.MULL, ...u16(iAlpha));
+      if (i) prog.push(ID.MULL, ...idx3(iAlpha));
       const ic = I.maxScale === sc[c.node] ? ldIdx(c.node) : null;
-      if (i && ic !== null) { prog.push(ID.ADDL, ...u16(ic)); return; }
+      if (i && ic !== null) { prog.push(ID.ADDL, ...idx3(ic)); return; }
       emit(c.node); up(I.maxScale - sc[c.node]);
       if (i) prog.push(ID.ADD);
     });
