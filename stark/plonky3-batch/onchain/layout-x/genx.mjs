@@ -89,7 +89,8 @@ export function buildA(vk, pis, plan, opts = {}) {
   // opt.dagChunk: bytes per pushed chunk of the constraint program (genn default 40; a generator option)
   // opt.dag1b: 1-byte triple stack indices (0..127 -> 3*q) and 1-byte LDB/CK1/MK1 operands
   // opt.soz: zero-run/LZ77 compression of vk.SO transcript separators and 0 <n> NUM2BIN for zero buffers / BIAS
-  const g = makeGenN(vk, stmt, {...opts, keepG: true, ...(X.dagChunk ? {dagChunk: X.dagChunk} : {}), ...(X.dag1b ? {dag1b: true} : {}), ...(X.soz ? {soz: true} : {})});
+  // opt.qloop: looped row-unpack (F.RDV), looped DEEP dot product, and looped QROLE row-key assembly
+  const g = makeGenN(vk, stmt, {...opts, keepG: true, ...(X.dagChunk ? {dagChunk: X.dagChunk} : {}), ...(X.dag1b ? {dag1b: true} : {}), ...(X.soz ? {soz: true} : {}), ...(X.qloop ? {qloop: true} : {})});
   const {D, h, Q, F, fns, defFn, mark, tblFn} = g;
   const I = vk.inst[0], e8 = 8 * D, NR = vk.logArities.length;
   const zeta = names('ze', D), alpha = names('al', D);
@@ -580,16 +581,63 @@ export function buildA(vk, pis, plan, opts = {}) {
       for (const c of cl) for (let j = 0; j < c.width; j++) Kname.set(`${c.ri}:${c.mi}:${c.p}:${j}`, 'K' + kseq++);
     }
     const Kn = Array.from({length: kseq}, (_, k) => 'K' + k);
-    S.raw(Array(kseq).fill('FROMALTSTACK'), 0, [...Kn].reverse());
     g.rowList = {};
     for (const hh of vk.heights) {
       const rl = []; vk.rounds.forEach((r, bi) => r.matrices.forEach((m, mi) => { if (m.logH === hh) for (let j = 0; j < m.width; j++) rl.push([bi, mi, j, m.points]); }));
       g.rowList[hh] = rl;
-      rl.forEach(([bi, mi, j, npt], ri) => {
-        const ks = Array.from({length: npt}, (_, p) => Kname.get(`${bi}:${mi}:${p}:${j}`));
-        S.roll(ks[0]); for (const x of ks.slice(1)) { S.roll(x); S.raw(['ADD'], 2, [ks[0]]); }
-        S.rename(ks[0], `kr${hh}_${ri}`);
-      });
+    }
+    // opt.qloop: pop K keys from altstack in compact loops and sum multi-point matrices in place (reverse rowList order)
+    let didLoopKeys = false;
+    if (X.qloop && vk.heights.length === 1) {
+      const hh = vk.heights[0], rl = g.rowList[hh];
+      // Build matrix segments in reverse order and check they partition K0..K_{kseq-1} from top of altstack down
+      const mats = [];
+      let riEnd = rl.length;
+      for (let bi = vk.rounds.length - 1; bi >= 0; bi--) {
+        const ms = vk.rounds[bi].matrices;
+        for (let mi = ms.length - 1; mi >= 0; mi--) {
+          if (ms[mi].logH !== hh) continue;
+          const w = ms[mi].width, npt = ms[mi].points;
+          mats.push({bi, mi, w, npt, ri0: riEnd - w});
+          riEnd -= w;
+        }
+      }
+      let cur = kseq, okSeq = riEnd === 0;
+      for (const m of mats) {
+        if (m.npt !== 1 && m.npt !== 2) { okSeq = false; break; }
+        for (let p = m.npt - 1; p >= 0; p--) {
+          for (let j = m.w - 1; j >= 0; j--) {
+            if (Kname.get(`${m.bi}:${m.mi}:${p}:${j}`) !== `K${--cur}`) okSeq = false;
+          }
+        }
+      }
+      if (okSeq && cur === 0) {
+        // Merge adjacent npt === 1 matrices into one pop loop
+        const ops = [];
+        for (const m of mats) {
+          const last = ops[ops.length - 1];
+          const namesRev = Array.from({length: m.w}, (_, k) => `kr${hh}_${m.ri0 + m.w - 1 - k}`);
+          if (m.npt === 1 && last?.npt === 1) { last.w += m.w; last.names.push(...namesRev); }
+          else ops.push({npt: m.npt, w: m.w, names: namesRev});
+        }
+        for (const op of ops) {
+          S.raw([op.w, 'BEGIN', 'FROMALTSTACK', 'SWAP', '1SUB', 'DUP', 'NOT', 'UNTIL', 'DROP'], 0, op.names);
+          if (op.npt === 2) {
+            S.raw([op.w, 'BEGIN', 'FROMALTSTACK', op.w + 1, 'ROLL', 'ADD', 'SWAP', '1SUB', 'DUP', 'NOT', 'UNTIL', 'DROP'], op.w, op.names);
+          }
+        }
+        didLoopKeys = true;
+      }
+    }
+    if (!didLoopKeys) {
+      S.raw(Array(kseq).fill('FROMALTSTACK'), 0, [...Kn].reverse());
+      for (const hh of vk.heights) {
+        g.rowList[hh].forEach(([bi, mi, j, npt], ri) => {
+          const ks = Array.from({length: npt}, (_, p) => Kname.get(`${bi}:${mi}:${p}:${j}`));
+          S.roll(ks[0]); for (const x of ks.slice(1)) { S.roll(x); S.raw(['ADD'], 2, [ks[0]]); }
+          S.rename(ks[0], `kr${hh}_${ri}`);
+        });
+      }
     }
     for (const x of names('ap', D)) S.drop(x);
     mark(S, 'row-keys');

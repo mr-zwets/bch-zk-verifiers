@@ -723,11 +723,26 @@ export function makeGenN(vk, stmt, opts = {}) {
       tr.groups.forEach((gg, gi) => {
         Qs.roll(`gp${ti}_${gi}`);
         const outs = [], code = [];
-        for (const mi of gg.mats) {
-          for (let j = 0; j < tr.matW[mi]; j++) { outs.push(`rw${tr.b}_${mi}_${j}`); code.push(8, 'SPLIT', 'SWAP', B0, 'CAT', 'BIN2NUM', 'SWAP'); }
-          if (vk.salt) code.push(8 * vk.salt, 'SPLIT', 'NIP');
+        for (const mi of gg.mats) for (let j = 0; j < tr.matW[mi]; j++) outs.push(`rw${tr.b}_${mi}_${j}`);
+        if (opts.qloop) {
+          const sameW = gg.mats.every((mi) => tr.matW[mi] === tr.matW[gg.mats[0]]);
+          if (gg.mats.length === 1) {
+            const w = tr.matW[gg.mats[0]];
+            code.push(...(vk.salt ? [8 * w, 'SPLIT', 'DROP'] : []), F.RDV, 'INVOKE');
+          } else if (sameW) {
+            const w = tr.matW[gg.mats[0]];
+            code.push('BEGIN', 8 * w, 'SPLIT', 'TOALTSTACK', F.RDV, 'INVOKE', 'FROMALTSTACK', ...(vk.salt ? [8 * vk.salt, 'SPLIT', 'NIP'] : []), 'SIZE', 'NOT', 'UNTIL', 'DROP');
+          } else {
+            for (const mi of gg.mats) code.push(8 * tr.matW[mi], 'SPLIT', 'TOALTSTACK', F.RDV, 'INVOKE', 'FROMALTSTACK', ...(vk.salt ? [8 * vk.salt, 'SPLIT', 'NIP'] : []));
+            code.push('DROP');
+          }
+        } else {
+          for (const mi of gg.mats) {
+            for (let j = 0; j < tr.matW[mi]; j++) code.push(8, 'SPLIT', 'SWAP', B0, 'CAT', 'BIN2NUM', 'SWAP');
+            if (vk.salt) code.push(8 * vk.salt, 'SPLIT', 'NIP');
+          }
+          code.push('DROP');
         }
-        code.push('DROP');
         Qs.raw(code, 1, outs);
       });
     });
@@ -739,6 +754,28 @@ export function makeGenN(vk, stmt, opts = {}) {
     let xoPrev = 'xo', hPrev = vk.logH;
     vk.heights.forEach((hh, hi) => {
       const pts = vk.hp[hh], m = pts.length;
+      // opt.qloop: compute dot = sum_ri rw_ri * kr_ri in a compact loop when rw and kr blocks are contiguous
+      let loopDot = false;
+      if (opts.qloop) {
+        const rws = g.rowList[hh].map(([bi, mi, j]) => `rw${bi}_${mi}_${j}`);
+        const krs = g.rowList[hh].map((_, ri) => `kr${hh}_${ri}`);
+        const M = rws.length;
+        const iRw = Qs.st.indexOf(rws[0]);
+        const rwOk = iRw >= 0 && rws.every((nm, k) => Qs.st[iRw + k] === nm);
+        const iKrF = Qs.st.indexOf(krs[0]);
+        const krFwd = iKrF >= 0 && iKrF + M <= iRw && krs.every((nm, k) => Qs.st[iKrF + k] === nm);
+        const iKrR = Qs.st.indexOf(krs[M - 1]);
+        const krRev = iKrR >= 0 && iKrR + M <= iRw && krs.every((nm, k) => Qs.st[iKrR + (M - 1 - k)] === nm);
+        if (rwOk && (krFwd || krRev)) {
+          const A = Qs.st.length - (iRw + M);
+          const G = iRw - ((krFwd ? iKrF : iKrR) + M);
+          const pickKr = krFwd ? [M + G + A + 2, 'PICK'] : ['OVER', 'DUP', 'ADD', G + A + 1, 'ADD', 'PICK'];
+          Qs.code.push(...asm(0, M, 'BEGIN', A + 2, 'ROLL', ...pickKr, 'MUL', 'ROT', 'ADD', 'SWAP', '1SUB', 'DUP', 'NOT', 'UNTIL', 'DROP'));
+          Qs.st.splice(iRw, M);
+          Qs.st.push('dot');
+          loopDot = true;
+        }
+      }
       const b = new PB(D, F);
       let x = 'x0';
       if (hi > 0) { let y = xoPrev; for (let i = 0; i < hPrev - hh; i++) y = b.mm(y, y); xoPrev = y; hPrev = hh; x = b.red(mul(V(y), K(7))); }
@@ -751,9 +788,9 @@ export function makeGenN(vk, stmt, opts = {}) {
       let prod = N[0]; for (let k = 1; k < m; k++) prod = b.mm(prod, N[k]);
       if (hi === 0) { const tn = b.mm('tq0', prod); b.chk(chk('NUMEQUALVERIFY', R(mul(V(tn), V('s0'))), K(1))); b.let(V(tn), 'si0'); }
       else b.chk(chk('NUMEQUALVERIFY', R(mul(V('tq' + hi), V(prod))), K(1)));
-      b.let(sum(...g.rowList[hh].map(([bi, mi, j], ri) => mul(V(`rw${bi}_${mi}_${j}`), V(`kr${hh}_${ri}`)))), 'dot');
+      if (!loopDot) b.let(sum(...g.rowList[hh].map(([bi, mi, j], ri) => mul(V(`rw${bi}_${mi}_${j}`), V(`kr${hh}_${ri}`)))), 'dot');
       const roPrev = vk.heights.slice(0, hi).flatMap((_, k) => names(`ro${k}_`, D));
-      compileSlp(Qs, b.prog, {keep: [...keepC(), 's0', 'xo', 'si0', xoPrev, x, x2, 'tq' + hi, ...N, ...roPrev, ...vk.heights.slice(hi + 1).map((_, k) => 'tq' + (hi + 1 + k))]});
+      compileSlp(Qs, b.prog, {keep: [...keepC(), 's0', 'xo', 'si0', xoPrev, x, x2, 'tq' + hi, ...N, ...roPrev, ...(loopDot ? ['dot'] : []), ...vk.heights.slice(hi + 1).map((_, k) => 'tq' + (hi + 1 + k))]});
       Qs.roll('dot'); Qs.raw(unpackCode(m * D, SB, true), 1, names('dp', m * D));
       const b2 = new PB(D, F);
       const num = pts.map((_, k) => names(`nA${hh}_${k}_`, D).map((a, c) => b2.red(add(sub(V(a), V(`dp${k * D + c}`)), K(P)))));
