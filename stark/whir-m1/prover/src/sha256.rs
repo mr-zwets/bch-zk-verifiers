@@ -1,0 +1,320 @@
+//! Pure-Rust FIPS 180-4 SHA-256, CashVM-aligned Fiat-Shamir Transcript, and parallel PoW grinder.
+
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use crate::field::{EF, F, P};
+
+const K: [u32; 64] = [
+    0x428a2f98, 0x71374491, 0xb5c0fbcf, 0xe9b5dba5, 0x3956c25b, 0x59f111f1, 0x923f82a4, 0xab1c5ed5,
+    0xd807aa98, 0x12835b01, 0x243185be, 0x550c7dc3, 0x72be5d74, 0x80deb1fe, 0x9bdc06a7, 0xc19bf174,
+    0xe49b69c1, 0xefbe4786, 0x0fc19dc6, 0x240ca1cc, 0x2de92c6f, 0x4a7484aa, 0x5cb0a9dc, 0x76f988da,
+    0x983e5152, 0xa831c66d, 0xb00327c8, 0xbf597fc7, 0xc6e00bf3, 0xd5a79147, 0x06ca6351, 0x14292967,
+    0x27b70a85, 0x2e1b2138, 0x4d2c6dfc, 0x53380d13, 0x650a7354, 0x766a0abb, 0x81c2c92e, 0x92722c85,
+    0xa2bfe8a1, 0xa81a664b, 0xc24b8b70, 0xc76c51a3, 0xd192e819, 0xd6990624, 0xf40e3585, 0x106aa070,
+    0x19a4c116, 0x1e376c08, 0x2748774c, 0x34b0bcb5, 0x391c0cb3, 0x4ed8aa4a, 0x5b9cca4f, 0x682e6ff3,
+    0x748f82ee, 0x78a5636f, 0x84c87814, 0x8cc70208, 0x90befffa, 0xa4506ceb, 0xbef9a3f7, 0xc67178f2,
+];
+
+const H0: [u32; 8] = [
+    0x6a09e667, 0xbb67ae85, 0x3c6ef372, 0xa54ff53a,
+    0x510e527f, 0x9b05688c, 0x1f83d9ab, 0x5be0cd19,
+];
+
+#[inline(always)]
+fn compress(state: &mut [u32; 8], block: &[u8; 64]) {
+    let mut w = [0u32; 64];
+    for i in 0..16 {
+        w[i] = u32::from_be_bytes([block[4*i], block[4*i+1], block[4*i+2], block[4*i+3]]);
+    }
+    for i in 16..64 {
+        let s0 = w[i-15].rotate_right(7) ^ w[i-15].rotate_right(18) ^ (w[i-15] >> 3);
+        let s1 = w[i-2].rotate_right(17) ^ w[i-2].rotate_right(19) ^ (w[i-2] >> 10);
+        w[i] = w[i-16].wrapping_add(s0).wrapping_add(w[i-7]).wrapping_add(s1);
+    }
+
+    let [mut a, mut b, mut c, mut d, mut e, mut f, mut g, mut h] = *state;
+    for i in 0..64 {
+        let s1 = e.rotate_right(6) ^ e.rotate_right(11) ^ e.rotate_right(25);
+        let ch = (e & f) ^ ((!e) & g);
+        let temp1 = h.wrapping_add(s1).wrapping_add(ch).wrapping_add(K[i]).wrapping_add(w[i]);
+        let s0 = a.rotate_right(2) ^ a.rotate_right(13) ^ a.rotate_right(22);
+        let maj = (a & b) ^ (a & c) ^ (b & c);
+        let temp2 = s0.wrapping_add(maj);
+
+        h = g;
+        g = f;
+        f = e;
+        e = d.wrapping_add(temp1);
+        d = c;
+        c = b;
+        b = a;
+        a = temp1.wrapping_add(temp2);
+    }
+
+    state[0] = state[0].wrapping_add(a);
+    state[1] = state[1].wrapping_add(b);
+    state[2] = state[2].wrapping_add(c);
+    state[3] = state[3].wrapping_add(d);
+    state[4] = state[4].wrapping_add(e);
+    state[5] = state[5].wrapping_add(f);
+    state[6] = state[6].wrapping_add(g);
+    state[7] = state[7].wrapping_add(h);
+}
+
+pub fn sha256(data: &[u8]) -> [u8; 32] {
+    let mut state = H0;
+    let mut i = 0;
+    while i + 64 <= data.len() {
+        let block: &[u8; 64] = data[i..i+64].try_into().unwrap();
+        compress(&mut state, block);
+        i += 64;
+    }
+    let rem = data.len() - i;
+    let mut buf = [0u8; 128];
+    buf[..rem].copy_from_slice(&data[i..]);
+    buf[rem] = 0x80;
+    let bit_len = (data.len() as u64) * 8;
+    if rem < 56 {
+        buf[56..64].copy_from_slice(&bit_len.to_be_bytes());
+        let b0: &[u8; 64] = buf[0..64].try_into().unwrap();
+        compress(&mut state, b0);
+    } else {
+        buf[120..128].copy_from_slice(&bit_len.to_be_bytes());
+        let b0: &[u8; 64] = buf[0..64].try_into().unwrap();
+        let b1: &[u8; 64] = buf[64..128].try_into().unwrap();
+        compress(&mut state, b0);
+        compress(&mut state, b1);
+    }
+    let mut out = [0u8; 32];
+    for j in 0..8 {
+        out[4*j..4*j+4].copy_from_slice(&state[j].to_be_bytes());
+    }
+    out
+}
+
+/// Fast single-block SHA-256 of exactly 40 bytes (32-byte state || 8-byte u64le nonce) for PoW.
+#[inline(always)]
+pub fn sha256_40(state_in: &[u8; 32], nonce: u64) -> [u8; 32] {
+    let mut block = [0u8; 64];
+    block[0..32].copy_from_slice(state_in);
+    block[32..40].copy_from_slice(&nonce.to_le_bytes());
+    block[40] = 0x80;
+    // 40 * 8 = 320 = 0x140 bits
+    block[62] = 0x01;
+    block[63] = 0x40;
+    let mut st = H0;
+    compress(&mut st, &block);
+    let mut out = [0u8; 32];
+    for j in 0..8 {
+        out[4*j..4*j+4].copy_from_slice(&st[j].to_be_bytes());
+    }
+    out
+}
+
+/// Fast SHA-256 of two 32-byte digests (64 bytes total = 2 blocks).
+#[inline(always)]
+pub fn sha256_pair(left: &[u8; 32], right: &[u8; 32]) -> [u8; 32] {
+    let mut st = H0;
+    let mut b0 = [0u8; 64];
+    b0[0..32].copy_from_slice(left);
+    b0[32..64].copy_from_slice(right);
+    compress(&mut st, &b0);
+    let mut b1 = [0u8; 64];
+    b1[0] = 0x80;
+    // 64 * 8 = 512 = 0x200 bits
+    b1[62] = 0x02;
+    compress(&mut st, &b1);
+    let mut out = [0u8; 32];
+    for j in 0..8 {
+        out[4*j..4*j+4].copy_from_slice(&st[j].to_be_bytes());
+    }
+    out
+}
+
+/// CashVM-aligned SHA-256 Fiat-Shamir Transcript.
+/// Every operation is 1 minimal CashVM opcode sequence:
+///   - observe(msg): st = SHA256(st || msg)
+///   - squeeze_ef(): st = SHA256(st || 0x01); return [u64le(st[0..8])%p, u64le(st[8..16])%p, u64le(st[16..24])%p]
+///   - squeeze_queries(n, mask): for b=0..ceil(n/8): h = SHA256(st || [0x02, b]); extract u32le & mask; st = last h
+///   - pow(bits): h = SHA256(st || nonce_u64le); require u32le(h[0..4]) < (1 << (32 - bits)); st = h
+#[derive(Clone, Debug)]
+pub struct Transcript {
+    pub st: [u8; 32],
+}
+
+impl Transcript {
+    pub fn new() -> Self {
+        Self { st: sha256(b"whir-m1-v1") }
+    }
+
+    pub fn observe_bytes(&mut self, msg: &[u8]) {
+        let mut buf = Vec::with_capacity(32 + msg.len());
+        buf.extend_from_slice(&self.st);
+        buf.extend_from_slice(msg);
+        self.st = sha256(&buf);
+    }
+
+    pub fn observe_ef(&mut self, v: EF) {
+        self.observe_bytes(&v.to_le_bytes());
+    }
+
+    pub fn observe_efs(&mut self, vals: &[EF]) {
+        let mut buf = Vec::with_capacity(32 + vals.len() * 24);
+        buf.extend_from_slice(&self.st);
+        for &v in vals {
+            buf.extend_from_slice(&v.to_le_bytes());
+        }
+        self.st = sha256(&buf);
+    }
+
+    pub fn observe_base_slice(&mut self, vals: &[F]) {
+        let mut buf = Vec::with_capacity(32 + vals.len() * 8);
+        buf.extend_from_slice(&self.st);
+        for &v in vals {
+            buf.extend_from_slice(&v.to_le_bytes());
+        }
+        self.st = sha256(&buf);
+    }
+
+    pub fn squeeze_ef(&mut self) -> EF {
+        let mut buf = [0u8; 33];
+        buf[0..32].copy_from_slice(&self.st);
+        buf[32] = 0x01;
+        let h = sha256(&buf);
+        self.st = h;
+        let c0 = F::new(u64::from_le_bytes(h[0..8].try_into().unwrap()) % P);
+        let c1 = F::new(u64::from_le_bytes(h[8..16].try_into().unwrap()) % P);
+        let c2 = F::new(u64::from_le_bytes(h[16..24].try_into().unwrap()) % P);
+        EF([c0, c1, c2])
+    }
+
+    pub fn squeeze_queries(&mut self, count: usize, mask: u32) -> Vec<usize> {
+        let mut out = Vec::with_capacity(count);
+        let base_st = self.st;
+        let mut last_h = base_st;
+        let mut block_idx: u8 = 0;
+        while out.len() < count {
+            let mut buf = [0u8; 34];
+            buf[0..32].copy_from_slice(&base_st);
+            buf[32] = 0x02;
+            buf[33] = block_idx;
+            let h = sha256(&buf);
+            last_h = h;
+            for j in 0..8 {
+                if out.len() < count {
+                    let v = u32::from_le_bytes(h[4*j..4*j+4].try_into().unwrap());
+                    out.push((v & mask) as usize);
+                }
+            }
+            block_idx = block_idx.wrapping_add(1);
+        }
+        self.st = last_h;
+        out
+    }
+
+    pub fn verify_pow(&mut self, bits: u32, nonce: u64) -> bool {
+        if bits == 0 {
+            return true;
+        }
+        assert!(bits <= 28);
+        let h = sha256_40(&self.st, nonce);
+        let v = u32::from_le_bytes(h[0..4].try_into().unwrap());
+        let thresh = 1u32 << (32 - bits);
+        if v < thresh {
+            self.st = h;
+            true
+        } else {
+            false
+        }
+    }
+
+    pub fn grind_pow(&mut self, bits: u32) -> u64 {
+        if bits == 0 {
+            return 0;
+        }
+        assert!(bits <= 28);
+        let thresh = 1u32 << (32 - bits);
+        let st = self.st;
+
+        // Fast single-thread path for small bits
+        if bits <= 18 {
+            let mut nonce = 0u64;
+            loop {
+                let h = sha256_40(&st, nonce);
+                let v = u32::from_le_bytes(h[0..4].try_into().unwrap());
+                if v < thresh {
+                    self.st = h;
+                    return nonce;
+                }
+                nonce += 1;
+            }
+        }
+
+        // Parallel deterministic-lowest-nonce (or fast first-found) grind across all threads
+        let n_threads = std::thread::available_parallelism().map(|n| n.get()).unwrap_or(4);
+        let found = AtomicBool::new(false);
+        let best_nonce = AtomicU64::new(u64::MAX);
+        let chunk_size: u64 = 1 << 16;
+        let next_chunk = AtomicU64::new(0);
+
+        std::thread::scope(|s| {
+            for _ in 0..n_threads {
+                s.spawn(|| {
+                    while !found.load(Ordering::Relaxed) {
+                        let start = next_chunk.fetch_add(chunk_size, Ordering::Relaxed);
+                        let end = start + chunk_size;
+                        for nonce in start..end {
+                            let h = sha256_40(&st, nonce);
+                            let v = u32::from_le_bytes(h[0..4].try_into().unwrap());
+                            if v < thresh {
+                                best_nonce.fetch_min(nonce, Ordering::Relaxed);
+                                found.store(true, Ordering::Relaxed);
+                                return;
+                            }
+                        }
+                    }
+                });
+            }
+        });
+
+        let nonce = best_nonce.load(Ordering::Relaxed);
+        assert!(self.verify_pow(bits, nonce));
+        nonce
+    }
+}
+
+pub fn hex_encode(b: &[u8]) -> String {
+    let mut s = String::with_capacity(b.len() * 2);
+    for &byte in b {
+        s.push_str(&format!("{:02x}", byte));
+    }
+    s
+}
+
+pub fn hex_decode(s: &str) -> Vec<u8> {
+    assert!(s.len() % 2 == 0);
+    (0..s.len())
+        .step_by(2)
+        .map(|i| u8::from_str_radix(&s[i..i+2], 16).unwrap())
+        .collect()
+}
+
+pub fn self_test() {
+    assert_eq!(
+        hex_encode(&sha256(b"")),
+        "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    );
+    assert_eq!(
+        hex_encode(&sha256(b"abc")),
+        "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
+    );
+    let a = sha256(b"left");
+    let b = sha256(b"right");
+    let mut both = Vec::new();
+    both.extend_from_slice(&a);
+    both.extend_from_slice(&b);
+    assert_eq!(sha256_pair(&a, &b), sha256(&both));
+    let mut m40 = Vec::new();
+    m40.extend_from_slice(&a);
+    m40.extend_from_slice(&123456789u64.to_le_bytes());
+    assert_eq!(sha256_40(&a, 123456789), sha256(&m40));
+}
