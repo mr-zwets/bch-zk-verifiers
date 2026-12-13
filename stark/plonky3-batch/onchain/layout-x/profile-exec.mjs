@@ -34,7 +34,7 @@ export function execProfile(sp, plan) {
   const tx = sp.txs[0], nc = plan.nc;
   const byHex = new Map(sp.pg.table.map((f) => [Buffer.from(f.body).toString('hex'), f.name]));
   const bodies = Object.fromEntries(sp.pg.table.map((f) => [f.name, {}]));
-  const inputs = {HEAD: [0], CODE1: [1], CODE2: [2], FIN: [nc + 1], QRY: tx.unl.map((_, i) => i).filter((i) => i >= nc + 2)};
+  const inputs = {HEAD: [0], CODE1: [1], ...(nc >= 2 ? {CODE2: [2]} : {}), FIN: [nc + 1], QRY: tx.unl.map((_, i) => i).filter((i) => i >= nc + 2)};
   for (const role of ROLES) for (const i of inputs[role] ?? []) {
     cur = new Map();
     const st = vm.evaluate({inputIndex: i, sourceOutputs: tx.sourceOutputs, transaction: tx.transaction});
@@ -55,7 +55,7 @@ if (import.meta.url === `file://${process.argv[1]}`) {
   const tok = (t) => ({amount: BigInt(t.amount ?? '0'), category: Uint8Array.from(Buffer.from(t.category, 'hex')), ...(t.capability !== undefined ? {nft: {capability: t.capability, commitment: Uint8Array.from(Buffer.from(t.commitment ?? '', 'hex'))}} : {})});
   const outputs = v.s4_outputs.map((o) => ({lockingBytecode: Uint8Array.from(Buffer.from(o.lockingBytecode, 'hex')), valueSatoshis: BigInt(o.valueSatoshis), ...(o.token ? {token: tok(o.token)} : {})}));
   const plan = makePlanA(vk, [Array.from({length: Math.ceil(vk.Q / 3)}, (_, i) => Math.min(3, vk.Q - 3 * i))], {opt: OPT});
-  const sp = spendA(vk, plan, Buffer.from(v.proof_hex, 'hex'), pis, outputs);
+  const sp = spendA(vk, plan, Buffer.from(v.proof_hex, 'hex'), pis, outputs, {gen: {looseBlob: true}});
   const prof = execProfile(sp, plan);
   const store = existsSync(PROFILE_FILE) ? JSON.parse(readFileSync(PROFILE_FILE, 'utf8')) : {};
   store[profileKey(OPT)] = {vector: file.split('/').pop(), bodies: prof};

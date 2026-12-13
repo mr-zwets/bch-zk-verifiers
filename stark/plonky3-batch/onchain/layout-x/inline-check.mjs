@@ -38,7 +38,7 @@ const v = readVector(file), vk = vkxA(v), pis = v.public_values.flat().map(BigIn
 const tok = (t) => ({amount: BigInt(t.amount ?? '0'), category: Uint8Array.from(Buffer.from(t.category, 'hex')), ...(t.capability !== undefined ? {nft: {capability: t.capability, commitment: Uint8Array.from(Buffer.from(t.commitment ?? '', 'hex'))}} : {})});
 const outputs = v.s4_outputs.map((o) => ({lockingBytecode: Uint8Array.from(Buffer.from(o.lockingBytecode, 'hex')), valueSatoshis: BigInt(o.valueSatoshis), ...(o.token ? {token: tok(o.token)} : {})}));
 const counts = [Array.from({length: Math.ceil(vk.Q / 3)}, (_, i) => Math.min(3, vk.Q - 3 * i))];
-const build = (opt) => spendA(vk, makePlanA(vk, counts, {opt}), Buffer.from(v.proof_hex, 'hex'), pis, outputs).txs[0];
+const build = (opt, loose = false) => spendA(vk, makePlanA(vk, counts, {opt}), Buffer.from(v.proof_hex, 'hex'), pis, outputs, loose ? {gen: {looseBlob: true}} : {}).txs[0];
 
 let fails = 0, n = 0;
 const ok = (cond, what) => { n++; if (!cond) fails++; console.log(`${cond ? 'ok  ' : 'FAIL'} ${what}`); };
@@ -67,10 +67,11 @@ const pushData = (d) => (d.length === 0 ? [0x00] : d.length === 1 && d[0] >= 1 &
 const pushNum = (x) => pushData(numBytes(x));
 const idHex = (x) => hx(numBytes(x));
 
+const nc = withC.nc ?? 2;
 function read(tx) {
   const lock = new Set(tx.sourceOutputs.map((s) => hx(s.lockingBytecode)));
   const R = tx.sourceOutputs[0].lockingBytecode;
-  const blobs = [1, 2].map((i) => dec(tx.transaction.inputs[i].unlockingBytecode)[0].data);
+  const blobs = Array.from({length: nc}, (_, i) => dec(tx.transaction.inputs[i + 1].unlockingBytecode)[0].data);
   const table = new Map(); let dispatch = new Uint8Array(0), dup = 0, stray = 0;
   blobs.forEach((b, bi) => {
     const ins = dec(b); let i = 0, off = 0;
@@ -83,7 +84,7 @@ function read(tx) {
   });
   return {tx, lockings: lock.size, R, blobs, table, dispatch, dup, stray, inputs: tx.transaction.inputs.length};
 }
-const C = read(build(withC)), U = read(build(without));
+const C = read(build(withC)), U = read(build(without, true));
 console.log(`deployed: R ${C.R.length} B, blobs ${C.blobs.map((b) => b.length).join(' + ')} B, ${C.table.size} definitions; without compact: blobs ${U.blobs.map((b) => b.length).join(' + ')} B, ${U.table.size} definitions`);
 
 // 1. R
@@ -91,7 +92,7 @@ for (const [nm, T] of [['deployed', C], ['uncompacted', U]]) {
   const exp = Uint8Array.from([
     ...T.blobs.flatMap((b, i) => { const hd = pushData(b).slice(0, 3); return [...pushNum(i + 1), OP.INPUTBYTECODE, ...pushNum(3), OP.SPLIT, OP.SWAP, ...pushData(hd), OP.EQUALVERIFY, ...pushNum(b.length), OP.SPLIT, OP.DROP, OP.DUP, OP.SHA256, ...pushData(createHash('sha256').update(b).digest()), OP.EQUALVERIFY, ...pushNum(991 + i), OP.DEFINE]; }),
     ...T.blobs.flatMap((_, i) => [...pushNum(991 + i), OP.INVOKE])]);
-  ok(T.lockings === 1 && hx(exp) === hx(T.R), `1 ${nm}: every coin is locked by one R; R = for inputs 1, 2: first push header and length checked, SHA-256 = the blob's, define 991 / 992; then invoke both (${T.R.length} B)`);
+  ok(T.lockings === 1 && hx(exp) === hx(T.R), `1 ${nm}: every coin is locked by one R; R = for input(s) 1..${nc}: first push header and length checked, SHA-256 = the blob's, define 991..${990 + nc}; then invoke all (${T.R.length} B)`);
 }
 // 2. definitions and dispatch
 ok(C.dup === 0 && C.stray === 0 && U.dup === 0 && U.stray === 0, `2 the blobs are definition lists (each identifier once, no other OP_DEFINE); the dispatch follows the definitions of the last blob`);

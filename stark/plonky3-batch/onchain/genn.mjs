@@ -868,14 +868,31 @@ export function makeGenN(vk, stmt, opts = {}) {
       compileSlp(Qs, b.prog, {keep: []});
       Qs.roll(y);
       const Yn = names('Y', GG + 1).slice(1);
-      if (GG > 1) { F.PW ??= defFn('PW', asm('2DUP', 'MUL', P, 'MOD', 'SWAP')); Qs.raw(['DUP', ...Array(GG - 1).fill([F.PW, 'INVOKE']), 'DROP'], 1, Yn); } else Qs.rename(y, 'Y1');
+      if (GG > 1) {
+        F.PW ??= defFn('PW', asm('2DUP', 'MUL', P, 'MOD', 'SWAP'));
+        if (opts.qloop && GG > 8) Qs.raw(['DUP', GG - 1, 'TOALTSTACK', 'BEGIN', F.PW, 'INVOKE', 'FROMALTSTACK', '1SUB', 'DUP', 'TOALTSTACK', 'NOT', 'UNTIL', 'FROMALTSTACK', '2DROP'], 1, Yn);
+        else Qs.raw(['DUP', ...Array(GG - 1).fill([F.PW, 'INVOKE']), 'DROP'], 1, Yn);
+      } else Qs.rename(y, 'Y1');
       Qs.raw(['TOALTSTACK'], 1);
       Qs.pick('PF0', 'acc');
-      for (let k = GG - 1; k >= 1; k--) { Qs.roll('Y' + k); Qs.pick('PF' + k); Qs.raw(['MUL', 'ADD'], 3, ['acc']); }
+      let didPfLoop = false;
+      if (opts.qloop && GG > 2) {
+        const iPF = Qs.st.indexOf('PF0'), iY = Qs.st.indexOf('Y1');
+        const pfOk = iPF >= 0 && Array.from({length: GG}, (_, k) => Qs.st[iPF + k] === 'PF' + k).every(Boolean);
+        const yOk = iY >= iPF + GG && iY + GG - 1 === Qs.st.length - 1 && Array.from({length: GG - 1}, (_, k) => Qs.st[iY + k] === 'Y' + (k + 1)).every(Boolean);
+        if (pfOk && yOk) {
+          const G = iY - (iPF + GG);
+          Qs.code.push(...asm(GG - 1, 'BEGIN', 2, 'ROLL', GG + G + 1, 'PICK', 'MUL', 'ROT', 'ADD', 'SWAP', '1SUB', 'DUP', 'NOT', 'UNTIL', 'DROP'));
+          Qs.st.splice(iY, GG - 1);
+          didPfLoop = true;
+        }
+      }
+      if (!didPfLoop) for (let k = GG - 1; k >= 1; k--) { Qs.roll('Y' + k); Qs.pick('PF' + k); Qs.raw(['MUL', 'ADD'], 3, ['acc']); }
       const nsl = D * GH;
       const sl = names('sl', nsl);
       Qs.roll('acc');
-      Qs.raw([SB * nsl, 'NUM2BIN', ...Array(nsl - 1).fill([SB, 'SPLIT']).flat()], 1, sl);
+      if (opts.qloop && nsl > 6) Qs.raw([SB * nsl, 'NUM2BIN', 'BEGIN', SB, 'SPLIT', 'SIZE', SB, 'NUMEQUAL', 'UNTIL'], 1, sl);
+      else Qs.raw([SB * nsl, 'NUM2BIN', ...Array(nsl - 1).fill([SB, 'SPLIT']).flat()], 1, sl);
       Qs.raw(Array.from({length: D}, () => [D - 1, 'ROLL', 'BIN2NUM']).flat(), D, names('ra', D));
       Qs.raw(['FROMALTSTACK'], 0, ['YG']);
       if (GH > 1) {

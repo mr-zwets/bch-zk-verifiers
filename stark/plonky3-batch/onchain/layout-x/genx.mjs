@@ -73,7 +73,7 @@ export function buildA(vk, pis, plan, opts = {}) {
   const X = plan.opt ?? {};   // layout experiment options (NOTES.md); none = the baseline generator
   // opt.pub: CODE 1 publishes PER, the periodic columns at zeta (push between its blob and ACC), and checks it; the
   // other inputs that evaluate constraints (CODE j > 1, HEAD with opt.hpart) read PER instead of recomputing it
-  const PUB = !!X.pub;
+  const PUB = !!X.pub, PERT = !!X.pert;
   if (PUB && T > 1) throw new Error('opt.pub: one-transaction plans only');
   let perOrder = null;   // periodic column indices in the order of the packed rows (set when AIRPRE is built)
   if (T > 1 && !thread) throw new Error('plan: several transactions need the NFT thread');
@@ -149,14 +149,29 @@ export function buildA(vk, pis, plan, opts = {}) {
   const perNames = I.periodic.map((_, k) => names(`pa${k}_`, D));
   const used = new Set(I.dag.nodes.map((nd) => `${nd.op}:${nd.row ?? ''}`));
   const perB = I.periodic.length * e8;
-  const perItems = () => { if (!perOrder) throw new Error('opt.pub: AIRPRE must be built first'); return Array.from({length: D}, (_, c) => perOrder.map((k) => perNames[k][c])).flat(); };
+  const perItems = () => { if (!perOrder) throw new Error('opt.pub: AIRPRE must be built first'); return PERT ? perOrder.flatMap((k) => perNames[k]) : Array.from({length: D}, (_, c) => perOrder.map((k) => perNames[k][c])).flat(); };
   const airPre = (S, read = false) => shared(S, read ? 'AIRPRE2' : 'AIRPRE', ['OOD', ...alpha, ...zeta, ...names('nf', 4), ...(read ? ['PERB'] : [])], (s) => {
-    const b = new PB(D, F);
     const needZ = new Set([I.logN, ...(read ? [] : I.periodic.map((pc) => I.logN - pc.lm))]);
-    const zp = {0: zeta}; let cur = zeta;
-    for (let i = 1; i <= I.logN; i++) { cur = b.sq(cur); zp[i] = cur; }
-    const D1 = subBase(b, zeta, 1n);
-    compileSlp(s, b.prog, {keep: [...s.st, ...[...needZ].flatMap((k) => zp[k]), ...D1]});
+    const zp = {0: zeta};
+    let D1;
+    if (X.floop) {
+      let cur = zeta, curP = 0;
+      for (const target of [...needZ].sort((a, b) => a - b)) {
+        for (const x of cur) s.pick(x);
+        const out = names(`zp${target}_`, D);
+        s.raw([target - curP, pow2Fn(), 'INVOKE'], D, out);
+        zp[target] = out; cur = out; curP = target;
+      }
+      const b = new PB(D, F);
+      D1 = subBase(b, zeta, 1n);
+      compileSlp(s, b.prog, {keep: [...s.st, ...D1]});
+    } else {
+      const b = new PB(D, F);
+      let cur = zeta;
+      for (let i = 1; i <= I.logN; i++) { cur = b.sq(cur); zp[i] = cur; }
+      D1 = subBase(b, zeta, 1n);
+      compileSlp(s, b.prog, {keep: [...s.st, ...[...needZ].flatMap((k) => zp[k]), ...D1]});
+    }
     const bi = new PB(D, F);
     const zN = zp[I.logN];
     const zh = subBase(bi, zN, 1n);
@@ -281,7 +296,16 @@ export function buildA(vk, pis, plan, opts = {}) {
       }));
       s.raw([m, 'BEGIN', F[k2], 'INVOKE', 'DUP', 'NOT', 'UNTIL', 'DROP'], m + st2.length, st2);
       for (const x of [...names('p', D), 'wj', ...(usePerb ? ['bm'] : []), ...names('py', D)]) s.drop(x);
-      if (X.floop) {
+      if (PERT) {
+        const uk = `UPK3_${lm}_${nC}`;
+        if (!F[uk]) {
+          const step = ['ROT', SB, 'SPLIT', 'TOALTSTACK', 'BIN2NUM', P, 'MOD'];
+          F[uk] = defFn(uk, asm(SB * nC, 'NUM2BIN', 'ROT', SB * nC, 'NUM2BIN', 'ROT', SB * nC, 'NUM2BIN', 'ROT',
+            'BEGIN', ...step, ...step, ...step, 'FROMALTSTACK', 'FROMALTSTACK', 'FROMALTSTACK', 'SWAP', 'ROT', 'SIZE', 'NOT', 'UNTIL', '2DROP', 'DROP'));
+        }
+        for (let c = 0; c < D; c++) s.roll('pk' + c);
+        s.raw([F[uk], 'INVOKE'], D, cols.flatMap(([, k]) => perNames[k]));
+      } else if (X.floop) {
         const uk = `UPK${lm}_${nC}`;
         if (!F[uk]) F[uk] = defFn(uk, asm(SB * nC, 'NUM2BIN', 'BEGIN', SB, 'SPLIT', 'SWAP', 'BIN2NUM', P, 'MOD', 'SWAP', 'SIZE', 'NOT', 'UNTIL', 'DROP'));
         for (let c = 0; c < D; c++) { s.roll('pk' + c); s.raw([F[uk], 'INVOKE'], 1, cols.map(([, k]) => perNames[k][c])); }
@@ -842,7 +866,8 @@ export function buildA(vk, pis, plan, opts = {}) {
   {
     const freshLevel = ['FROMALTSTACK', 'DUP', 2, 'MOD', 'SWAP', 1, 'RSHIFTNUM', 'FROMALTSTACK', h, 'SPLIT', 'TOALTSTACK', 'SWAP', 'TOALTSTACK', 'SWAP', 'ROLL', 'CAT', 'SHA256'];
     const freshRun = (n) => asm('TOALTSTACK', 'SWAP', 'TOALTSTACK', Array.from({length: n}, () => freshLevel), 'FROMALTSTACK', 'FROMALTSTACK', 'ROT', 'SWAP', 0);
-    defFn('F1', freshRun(1), OPS.F1); defFn('F2', freshRun(2), OPS.F2); defFn('F4', freshRun(4), OPS.F4);
+    defFn('F1', freshRun(1), OPS.F1); defFn('F2', freshRun(2), OPS.F2);
+    defFn('F4', X.floop ? asm(OPS.F2, 'INVOKE', 'DROP', OPS.F2, 'INVOKE') : freshRun(4), OPS.F4);
     defFn('F8', asm(OPS.F4, 'INVOKE', 'DROP', OPS.F4, 'INVOKE'), OPS.F8);
     defFn('F16', asm(OPS.F8, 'INVOKE', 'DROP', OPS.F8, 'INVOKE'), OPS.F16);
   }
@@ -892,7 +917,7 @@ export function buildA(vk, pis, plan, opts = {}) {
       reserved: [[100, 113], [ID_CODE, ID_CODE + nc]], hot: hotRe ? table.filter((f) => hotRe.test(f.name)).map((f) => f.name) : [], ...co});
   }
   const defs = table.map((f) => ({name: f.name, bytes: asm(f.body, f.id, 'DEFINE')}));
-  const LIM = 10_000 - 3 - 25 - (PUB ? pushLen(perB) : 0);   // a CODE input's unlocking: the blob push, (kind 0) its 25-byte ACC push, (opt.pub) PER
+  const LIM = opts.looseBlob ? 65_000 : 10_000 - 3 - 25 - (PUB ? pushLen(perB) : 0);   // a CODE input's unlocking: the blob push, (kind 0) its 25-byte ACC push, (opt.pub) PER
   const total = defs.reduce((a, d) => a + d.bytes.length, 0) + dispatch.length;
   const target = Math.min(LIM, Math.ceil(total / nc) + (opts.blobSlack ?? 200));
   const blobs = Array.from({length: nc}, () => []);
@@ -913,7 +938,7 @@ export function buildA(vk, pis, plan, opts = {}) {
     code.map((_, i) => [ID_CODE + i + 1, 'INVOKE']));
   if (redeem.length > 201) throw new Error(`R is ${redeem.length} B > 201 (P2S)`);
   const defineBytes = code.reduce((a, c) => a + c.length, 0) + table.reduce((a, f) => a + f.body.length, 0);
-  return {code, redeem, fns, table, dispatch, g, nc, parts, pub: PUB, perOrder, hItems, fItems, inCount, FIN_IN, QRY0, codeTotal: total, defineBytes,
+  return {code, redeem, fns, table, dispatch, g, nc, parts, pub: PUB, pert: PERT, perOrder, hItems, fItems, inCount, FIN_IN, QRY0, codeTotal: total, defineBytes,
     fnSizes: table.map((f) => [f.name, f.body.length]).sort((a, b) => b[1] - a[1])};
 }
 const le8b = (x) => { const b = Buffer.alloc(8); b.writeBigUInt64LE(BigInt(x)); return b; };

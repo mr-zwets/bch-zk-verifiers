@@ -12,13 +12,14 @@ const M64 = (1n << 64n) - 1n;
 const u64s = (xs) => Buffer.concat(xs.map((x) => { const b = Buffer.alloc(8); b.writeBigUInt64LE(((x % (1n << 64n)) + (1n << 64n)) & M64); return b; }));
 
 // counts: per transaction, the number of queries of each QRY input, e.g. [[3, 3, 3, 3, 3, 3, 3], [3]]
-export function makePlanA(vk, counts, {nc = 2, ctx, opt} = {}) {
+export function makePlanA(vk, counts, {nc, ctx, opt} = {}) {
+  nc ??= opt?.nc ?? 2;
   let q = 0;
   const txs = counts.map((cs) => ({qry: cs.map((n) => { const r = [q, q + n]; q += n; return r; })}));
   if (q !== vk.Q) throw new Error(`plan covers ${q} of ${vk.Q} queries`);
   // opt.hpart = f (percent): HEAD evaluates the last constraint range, about f % of the DAG work
-  // opt.hpart = 'a:b' (nc = 2): explicit cuts, CODE 1 [0, a), CODE 2 [a, b), HEAD [b, C)
-  const cuts = typeof opt?.hpart === 'string' ? opt.hpart.split(':').map(Number) : null;
+  // opt.hpart = 'a:b' (nc = 2) or 'a:' (nc = 1): explicit cuts
+  const cuts = typeof opt?.hpart === 'string' ? opt.hpart.split(':').filter(Boolean).map(Number) : null;
   if (cuts && cuts.length !== nc) throw new Error('opt.hpart: one cut per CODE input');
   const ranges = cuts ? [...cuts, vk.C].map((hi, i, a) => [i ? a[i - 1] : 0, hi]) : opt?.hpart ? partsW(vk, [...Array(nc).fill((100 - opt.hpart) / nc), opt.hpart]) : partsOf(vk, nc);
   return {txs, nc, parts: ranges.slice(0, nc), ...(opt?.hpart ? {hpart: ranges[nc]} : {}), ...(txs.length > 1 ? {thread: {category: CATEGORY}} : {}), ...(ctx ? {ctx} : {}), ...(opt && Object.keys(opt).length ? {opt} : {})};
@@ -51,21 +52,22 @@ export function programA(vk, pis, plan, opts = {}) {
 
 // opt.pub: PER, the periodic columns at zeta (modela airPartsN's evaluation), lane by lane in the order of the packed
 // rows: for c in 0..2, for k in perOrder: 8 bytes LE. Computed from the proof's zeta whatever the model's verdict.
-export function perBytes(vk, enc, perOrder) {
+export function perBytes(vk, enc, perOrder, pert = false) {
   const F = vk.F, I = vk.inst[0];
   const per = I.periodic.map(({lm, coef}) => {
     const y = F.pow(enc.c.zeta, 1n << BigInt(I.logN - lm));
     let acc = F.zero(); for (let k = coef.length - 1; k >= 0; k--) acc = F.add(F.mul(acc, y), F.lift(coef[k]));
     return acc;
   });
-  return Buffer.concat([0, 1, 2].flatMap((c) => perOrder.map((k) => { const b = Buffer.alloc(8); b.writeBigUInt64LE(per[k][c]); return b; })));
+  const le = (v) => { const b = Buffer.alloc(8); b.writeBigUInt64LE(v); return b; };
+  return Buffer.concat(pert ? perOrder.flatMap((k) => [0, 1, 2].map((c) => le(per[k][c]))) : [0, 1, 2].flatMap((c) => perOrder.map((k) => le(per[k][c]))));
 }
 // witnesses: per transaction, per input, the pushed items (bottom first)
 export function witnessesA(vk, plan, pg, enc, pis) {
   const nf = u64s(pis.slice(4, 8)), ctx = u64s(pis.slice(8, 12));
   return plan.txs.map((tx, t) => [
     pg.hItems.map(([k]) => (k === 'NF' ? nf : k === 'CTXW' ? ctx : enc.PT[k])),
-    ...pg.code.map((c, j) => (t === 0 ? [c, ...(pg.pub && j === 0 ? [perBytes(vk, enc, pg.perOrder)] : []), enc.ACC[j]] : [c])),
+    ...pg.code.map((c, j) => (t === 0 ? [c, ...(pg.pub && j === 0 ? [perBytes(vk, enc, pg.perOrder, pg.pert)] : []), enc.ACC[j]] : [c])),
     [enc.PT.FIN, enc.TBL],
     ...tx.qry.map(([lo, hi]) => { const it = []; for (let q = lo; q < hi; q++) it.push(enc.L[q], enc.PTH[q]); return it; }),
   ]);
