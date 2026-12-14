@@ -8,24 +8,28 @@ End-to-end executable prototype of **Stacked-MLE WHIR + Multilinear Zerocheck** 
 
 ## 1. Headline Measured Results (`public/00`, T0 note 318, `pow = ([27, 28], [28, 28])`)
 
-| Metric | Measured Prototype (`whir-m1`) | Model Target (`OPEN-SYSTEM-FEASIBILITY.md`) | Fixed-Proof Plonky3 Z128 Baseline |
-|---|---:|---:|---:|
-| **Statement** | Exact M1 (`Poseidon2-Gl-8`, T0/T1) | Exact M1 | Exact M1 |
-| **Soundness ($\lambda_{\text{IOP}}$)** | **130.64 bits** (Johnson, `whir_bits.py`) | 130.64 bits | 128.06 bits |
-| **Digest security** | **128.00 bits** (32 B SHA-256, strict 127.21) | 128.00 bits | 128.00 bits |
-| **Zero Knowledge** | Degree-doubled $m_0=15$ + 128-bit salts + embedded Libra masks for both outer sumchecks | Same | Hiding LDE + salts |
-| **Raw pruned proof (`public/00`)** | **33,460 B** (`32.68 KiB`) | 33,331 B (expected) | 73,434 B (cap 0) |
-| **Prover time (`--pow prod`, 24-core)** | **46.43 s** (`0.45 s` at `--pow 8`) | < 600 s | ~5 s |
-| **Prover peak RSS** | **105.0 MB** (streaming coset FFT) | ~1,300 MB | ~1,500 MB |
-| **Rust independent verify time** | **0.43 ms** | — | ~3 ms |
-| **BCH-2026 P2S locking bytecode `R`** | **140 B** (`<= 201 B` standard P2S) | ~120–150 B | ~120 B |
-| **BCH-2026 verdict transaction** | **68,531 B** (**1 TX**, 9 inputs, `<= 100,000 B`) | ~43,090 B (5–6 inputs after SLP micro-opt) | ~100,340 B (12 in, 1–2 TX) |
-| **`libauth` `verifyTx('bchStd')`** | **PASS (`true`)** | PASS | PASS |
-| **`libauth` `verifyTx('bchCons')`** | **PASS (`true`)** | PASS | PASS |
-| **Total CashVM op-cost (all 9 inputs)** | **53,904,355** | ~21.8M (with SLP) | ~32–50M |
-| **Total CashVM SHA-256 iterations** | **2,976** | ~1,544 | ~4,000+ |
-| **On-chain CashVM tamper rejections** | **11 / 11 REJECTED** | — | — |
-| **Rust single-cell M1 mutation check** | **16,384 / 16,384 CAUGHT** | — | 17,408 / 17,408 (w/ col `z`) |
+| Metric | Baseline (`5fea24e`, 9 in) | **Current (`whir-m1`, 6 in)** | Model Target (`OPEN-SYSTEM-FEASIBILITY.md`) | Fixed-Proof Plonky3 Z128 |
+|---|---:|---:|---:|---:|
+| **Statement** | Exact M1 (`Poseidon2-Gl-8`, T0/T1) | **Exact M1 (`Poseidon2-Gl-8`, T0/T1)** | Exact M1 | Exact M1 |
+| **Soundness ($\lambda_{\text{IOP}}$)** | 130.64 bits (Johnson) | **130.64 bits** (Johnson, `whir_bits.py`) | 130.64 bits | 128.06 bits |
+| **Digest security** | 128.00 bits (32 B SHA-256) | **128.00 bits** (32 B SHA-256, strict 127.21) | 128.00 bits | 128.00 bits |
+| **Zero Knowledge** | Degree-doubled $m_0=15$ + salts + Libra | **Degree-doubled $m_0=15$ + 128-bit salts + embedded Libra masks** | Same | Hiding LDE + salts |
+| **Raw pruned proof (`public/00`)** | 33,460 B (`32.68 KiB`) | **33,460 B** (`32.68 KiB`, prover unchanged) | 33,331 B (expected) | 73,434 B (cap 0) |
+| **Prover time (`--pow prod`)** | 46.43 s (`0.45 s` at `--pow 8`) | **46–73 s** (`0.41 s` at `--pow 8`) | < 600 s | ~5 s |
+| **Prover peak RSS** | 105.0 MB | **104.5 MB** (streaming coset FFT) | ~1,300 MB | ~1,500 MB |
+| **Rust independent verify time** | 0.43 ms | **0.43–0.81 ms** | — | ~3 ms |
+| **BCH-2026 P2S locking bytecode `R`** | 140 B (`<= 201 B`) | **70 B** (`<= 201 B` standard P2S) | ~120–150 B | ~120 B |
+| **Code blob(s)** | 13,304 B (2 blobs: `CODE0` + `CODE1`) | **9,829 B** (**1 single compacted blob**, static equiv verified) | ~7–9 KB | ~16 KB |
+| **Inputs / Op-cost padding** | 9 inputs / 19,208 B pad | **6 inputs / 1,648 B pad** (`-91.4%` pad) | 5–6 inputs / 0 B pad | 12 inputs |
+| **BCH-2026 verdict transaction** | 68,531 B (1 TX, 9 in) | **47,400 B** (**1 TX, 6 inputs**, **`-21,131 B` / `-30.8%`**) | ~43,090 B | ~100,340 B (12 in) |
+| **Funding output bytes** | 1,341 B (`9 × 149 B`) | **480 B** (`6 × 80 B`) | ~600 B | ~1,500 B |
+| **TOTAL SCORE (TX + funding)** | 69,872 B | **47,880 B** (**`-21,992 B` / `-31.5%`**) | ~43,700 B | ~101,800 B |
+| **`libauth` `verifyTx('bchStd' / 'bchCons')`** | PASS / PASS | **PASS (`true`) / PASS (`true`)** | PASS | PASS |
+| **Stock BCHN 29.1.0 (`bchStdPatched` / `bchConsPatched`)** | FAIL (5 inputs exceeded `OP_DEFINE` body-byte cost) | **PASS (`true`) / PASS (`true`)** | PASS | PASS |
+| **Total CashVM op-cost (patched BCHN)** | 53,904,355 (unpatched) | **37,433,524** (patched BCHN 29.1.0) | ~21.8M | ~32–50M |
+| **Total CashVM SHA-256 iterations** | 2,976 | **2,534** (max 14.68% of limit) | ~1,544 | ~4,000+ |
+| **On-chain CashVM tamper rejections** | 11 / 11 REJECTED | **17 / 17 REJECTED** (`bchStd`, `bchCons`, patched) | — | — |
+| **Rust single-cell M1 mutation check** | 16,384 / 16,384 CAUGHT | **16,384 / 16,384 CAUGHT** | — | 17,408 / 17,408 |
 
 ---
 
@@ -76,37 +80,47 @@ End-to-end executable prototype of **Stacked-MLE WHIR + Multilinear Zerocheck** 
 
 ## 3. Full End-to-End BCH-2026 CashVM Verifier (`onchain/`)
 
-All 9 inputs of the single verdict transaction are locked by the **exact same 140-byte P2S locking bytecode `R`** (`<= 201 B` BCH-2026 standard limit). `R` pins `TXINPUTCOUNT == 9`, pins every input's `UTXOBYTECODE == ACTIVEBYTECODE`, hash-verifies and `OP_DEFINE`/`OP_INVOKE`s `CODE0` (Inputs 0–8) and conditionally `CODE1` (Inputs 0–3 only — Inputs 4–8 never load `CODE1`), and dispatches by `OP_INPUTINDEX`.
+All **6 inputs** of the single verdict transaction are locked by the **exact same 70-byte P2S locking bytecode `R`** (`<= 201 B` BCH-2026 standard limit). `R` pins `TXINPUTCOUNT == 6`, pins every input's `UTXOBYTECODE == ACTIVEBYTECODE`, hash-verifies and `OP_DEFINE`/`OP_INVOKE`s the **single compacted `9,829 B` `CODE` blob** (from Input 1), and dispatches by `OP_INPUTINDEX` (`0 → HEAD`, `1 → CODE`, `2–3 → TREE-0`, `4–5 → TREE-1`).
 
-### 3.1 Measured Per-Input BCH-2026 `bchStd` Execution (`public/00`, `33,460 B` prod proof)
+### 3.1 Measured Per-Input Stock BCHN 29.1.0 (`bchStdPatched`) Execution (`public/00`, `33,460 B` prod proof)
 
-| Input | Role | Unlock (B) | Op-Pad (B) | Op-Cost / Budget (%) | SHA-256 Iters / Limit | Verified Checks |
+All inputs are verified against **both** unpatched `@bitauth/libauth` (`bchStd`, `bchCons`) **and** patched `@bitauth/libauth` (`bchStdPatched`, `bchConsPatched`, which charges `OP_DEFINE` body length to `stackPushedBytes` identically to stock BCHN 29.1.0):
+
+| Input | Role | Unlock (B) | Op-Pad (B) | Patched BCHN Op-Cost / Budget (%) | SHA-256 Iters / Limit | Verified Checks |
 |---:|---|---:|---:|---:|---:|---|
-| 0 | `HEAD` | 7,648 | **0** | 5,769,438 / 6,151,200 (93.8%) | 429 / 3,844 (11.2%) | `NF`, `CTX` introspection, Transcript, 10 PoWs, ZC, Shift SC, `EVAL_NEXT`, WHIR R0/R1/Fin SC, `OOD_W`, `SHARED`, terminal eq |
-| 1 | `CODE0` | 6,790 | **0** | 5,069,067 / 5,464,800 (92.8%) | 214 / 3,415 (6.3%) | `CORE_DEFS` + Tree roles + `SQZ_Q_SORTED(Q0, Q1)` + `EVAL_FINAL_MLE` |
-| 2 | `CODE1` | 8,345 | 1,775 | 6,702,964 / 6,708,800 (99.9%) | 209 / 4,193 (5.0%) | `HEAD_DEFS` + Head roles + exact 51-constraint `EVAL_AIR` |
-| 3 | `AUX_W0` | 7,283 | 7,258 | 5,831,656 / 5,859,200 (99.5%) | 209 / 3,662 (5.7%) | `EVAL_W0` (analytic weight + embedded Libra masks) |
-| 4 | `AUX_EQ` | 6,729 | 6,704 | 5,384,969 / 5,416,000 (99.4%) | 106 / 3,385 (3.1%) | All 23 Tree-0 `EQ_POW10` shift weights (`PW_ALL`) |
-| 5 | `TREE-0p0` | 8,773 | 358 | 7,045,492 / 7,051,200 (99.9%) | 508 / 4,407 (11.5%) | Left 12 Tree-0 queries: pruned SHA-256 Merkle (160 sibs) + $k_0=5$ `PAIRK` fold (`PV0`) |
-| 6 | `TREE-0p1` | 8,297 | 154 | 6,666,438 / 6,670,400 (99.9%) | 501 / 4,169 (12.0%) | Right 11 Tree-0 queries: pruned SHA-256 Merkle (160 sibs) + $k_0=5$ `PAIRK` fold (`PV1`) |
-| 7 | `TREE-1p0` | 7,102 | 1,496 | 5,704,727 / 5,714,400 (99.8%) | 398 / 3,571 (11.2%) | Left 8 Tree-1 queries: pruned SHA-256 Merkle (123 sibs) + $k_1=3$ `PAIRK` == Kronecker-16 `FINAL_EVAL` |
-| 8 | `TREE-1p1` | 7,133 | 1,463 | 5,729,604 / 5,739,200 (99.8%) | 402 / 3,587 (11.2%) | Right 8 Tree-1 queries: pruned SHA-256 Merkle (125 sibs) + $k_1=3$ `PAIRK` == Kronecker-16 `FINAL_EVAL` |
-| **Total** | **1 TX (9 in)** | **68,100** | **19,208** | **53,904,355** | **2,976** | **Verdict TX = `68,531 B`, `bchStd = true`, `bchCons = true`** |
+| 0 | `HEAD` | 7,663 | **0** | 6,005,300 / 6,163,200 (97.44%) | 379 / 3,852 (9.84%) | `NF`, `CTX` introspection, Transcript, 10 PoWs, ZC, Shift SC, `EVAL_NEXT`, WHIR R0/R1/Fin SC, `OOD_W`, `SHARED`, `O(1)` `SQZ_Q_VERIFY(Q0, Q1)`, terminal eq |
+| 1 | `CODE` | 9,905 | **0** | 7,694,612 / 7,956,800 (96.70%) | 154 / 4,973 (3.10%) | Single compacted `9,829 B` `CODE` blob + `AUX72`: `EVAL_FINAL_MLE`, all 51 Poseidon2 M1 AIR constraints (`EVAL_AIR`), `EVAL_W0` + Libra masks |
+| 2 | `TREE-0p0` | 8,924 | 485 | 7,166,191 / 7,172,000 (99.92%) | 556 / 4,482 (12.41%) | Left 12 Tree-0 queries: pruned SHA-256 Merkle (160 sibs) + base-field Level-1 shortcut `FOLD_T0_BASE` + inline `EQ_POW10` (`PV0 \|\| PW0`) |
+| 3 | `TREE-0p1` | 8,446 | 279 | 6,784,841 / 6,789,600 (99.93%) | 549 / 4,243 (12.94%) | Right 11 Tree-0 queries: pruned SHA-256 Merkle (160 sibs) + `FOLD_T0_BASE` + inline `EQ_POW10` (`PV1 \|\| PW1`) |
+| 4 | `TREE-1p0` | 6,070 | 464 | 4,883,399 / 4,888,800 (99.89%) | 446 / 3,055 (14.60%) | Left 8 Tree-1 queries: pruned SHA-256 Merkle (123 sibs) + `FOLD_T1_HOISTED` * $u^{127}$ == straight-line `FINAL_EVAL` ($u = y_{\text{bi}}^8$, zero `W20` pow!) |
+| 5 | `TREE-1p1` | 6,090 | 420 | 4,899,181 / 4,904,800 (99.89%) | 450 / 3,065 (14.68%) | Right 8 Tree-1 queries: pruned SHA-256 Merkle (125 sibs) + `FOLD_T1_HOISTED` * $u^{127}$ == straight-line `FINAL_EVAL` |
+| **Total** | **1 TX (6 in)** | **47,098** | **1,648** | **37,433,524** | **2,534** | **Verdict TX = `47,400 B`, Score = `47,880 B`, ALL 4 VMs `true`** |
 
-### 3.2 Multi-Statement & Tamper Verification
-- **Multi-profile BCH-2026 verification (`--pow 8`):**
-  - `public/00` (profile 0, 1 P2PKH, note 318): proof `34,292 B`, verdict TX `68,809 B`, `bchStd=true`, `bchCons=true`.
-  - `public/01` (profile 1, 2 P2PKH, note 959): proof `33,492 B`, verdict TX `68,530 B`, `bchStd=true`, `bchCons=true`.
-  - `public/02` (profile 2, P2PKH + P2SH32, note 570): proof `33,556 B`, verdict TX `68,532 B`, `bchStd=true`, `bchCons=true`.
-- **On-chain CashVM tamper rejections (11 / 11):** Wrong output satoshis (CTX mismatch), tampered `NF`, tampered Zerocheck coeff, tampered PoW nonce, tampered `AIR_V`, tampered `W0_V`, tampered `PW_ALL`, tampered Tree-0 leaf/sibling, tampered Tree-1 leaf/sibling — all rejected by `verifyTx('bchStd', ...)`.
+### 3.2 Key CashVM Optimizations Implemented (`68,531 B → 47,400 B`)
+1. **Unified 17-byte Kronecker slots (`SL = 17, SHL = 136`)** across `MULE`, `COLSK`, keep-R `PAIRK` (35 ops, 1 `MOD`/lane), `MUL_COL17_PK/CANON`, `EXPAND_EQ/POW`, `EVAL_AIR`, `EVAL_W0`, `EVAL_FINAL_MLE`, `FOLD_T0_BASE`, `FOLD_T1_HOISTED`, `EQ_POW10`, and `FINAL_EVAL` (proven max lane `< 64 P^2 < 2^{134} < 2^{135}`).
+2. **Eliminated `AUX_W0`, `AUX_EQ`, and `CODE1` (9 → 6 inputs):**
+   - `EVAL_W0` (`5.83M → 2.87M`): stack-resident 17B `eq6`, closed-form `sum_eq_zc`, `COLSK` Horner `dot_zc`/`dot_sh`, 1-`MULE` `lane` factor.
+   - `EVAL_AIR` (`6.70M → 2.97M`): 17B `eq5`, packed `RC_INT`/`RC_FULL`, 17B `M4_PK`/`ME_PK` Poseidon2 butterfly, Horner selector factoring, collapsed `D_0..7`, single-unpack `mi`.
+   - `EVAL_FINAL_MLE` (`3.15M → 1.41M`): 17B `COLSK` 7-round fold with canonical `< P` check on all 384 lanes.
+   - `EQ_POW10` (`5.38M → 1.44M` per shard): `3+3+2+2` polynomial precomp + inline evaluation inside `TREE-0p0`/`TREE-0p1` with `CANON17`-proven positive bounds (`c <= 3P+1`) and direct 17B Horner accumulation.
+   - `FOLD_T0_BASE`: base-field Level-1 shortcut (`s + d * CANON17(A0 * ybi0)` with `MAX < P` check, zero `PAIRK` on 16 pairs) + shared 3-level keep-R `T0_FOLD3` + hoisted `INV_32`.
+   - **Shared `W24_INV` / `W19` radix-16 tables (`MK_POW(W24_INV, 6)` + `POW5`):** exploits $W_{19}^{\text{idx}} = W_{24}^{-32(2^{19}-\text{idx})} = W_{24,\text{inv}}^{16 \cdot 2((2^{19}-\text{idx}) \bmod 2^{19})}$ so one 6-table build computes both `ybi` (`T0..T4`) and `z` (`T1..T5`) with zero squarings and deletes all static power tables.
+   - **Zero-`POW(W20)` `FINAL_EVAL`:** uses $u = y_{\text{bi}}^8 = z_p^{-1}$ so $u^{127} v_p = \sum_{k=0}^{127} a_{127-k} u^k$, with straight-line 6-op/term `GH=32, GG=4` evaluation.
+   - **`MERKLE_PRUNED`:** branch-free `(idx0 >> 1) == (idx1 >> 1)` pair detection (sentinel `-2`), zero `cur_sib` altstack thrashing, dynamic `max_lvl_sib` refill chunks, and 8-op parent copy loop.
+   - **`O(1)` `SQZ_Q_VERIFY`:** replaces `1.06M` insertion sort with prover-provided `pos_blob` + strict-increasing check + 4-byte bitmask (`225k` for 23q).
+   - **Bytecode compactor (`lib/compact.mjs`):** exact CashVM tokenizer, frequency-optimal 1-byte ID assignment (`OP_0..OP_16`), balanced-control-flow greedy `OP_DEFINE` outliner with hot-function thresholds (`18 B / 7 tokens`) and automatic static round-trip equivalence verification — collapsing `13,304 B` across 2 blobs into **1 single `9,829 B` blob** and halving `R` from `140 B → 70 B`.
+
+### 3.3 Multi-Profile & Tamper Verification
+- **All 4 output profiles verified on ALL 4 VMs (`bchStd`, `bchCons`, `bchStdPatched`, `bchConsPatched`, `--pow 8`):**
+  - `profile-0` (1 P2PKH, T0 note 318): proof `34,292 B`, verdict TX **`47,583 B`** (score `48,063 B`), all 4 VMs `true`.
+  - `profile-1` (2 P2PKH, T0 note 959): proof `33,300 B`, verdict TX **`47,284 B`** (score `47,764 B`), all 4 VMs `true`.
+  - `profile-2` (P2PKH + P2SH32, T1 note 570): proof `33,748 B`, verdict TX **`47,495 B`** (score `47,975 B`), all 4 VMs `true`.
+  - `profile-3` (CashToken mutable NFT + FT + P2PKH, T0 note 42): proof `33,940 B`, verdict TX **`47,540 B`** (score `48,020 B`), all 4 VMs `true`.
+- **On-chain CashVM tamper rejections (17 / 17):** Wrong output satoshis (CTX mismatch), tampered `NF`, Zerocheck coeff, Shift SC coeff, PoW nonce, final poly coeff, `F_FIN_V`, `AIR_V`, `W0_V`, `PV0`, `PW0`, Tree-0 leaf/sibling, Tree-1 leaf/sibling, `CODE` blob byte, and foreign locking bytecode — all rejected across `bchStd`, `bchCons`, `bchStdPatched`, and `bchConsPatched`.
 - **Rust verifier tamper rejections (11 / 11):** Wrong `ROOT`, `NF`, `CTX`, bad ZC coeff, bad OOD, bad PoW, bad Merkle sibling, bad leaf, bad final poly, tampered witness cell, and valid `T1` proof against `T0` root.
 
-### 3.3 Path from Working `68.5 KB` Prototype to `< 45 KB` (0 B Pad)
-The working 9-input `68,531 B` transaction already beats fixed-proof Z128 (~100.3 KB, 1–2 TX) by **~32 KB**, and its `19,208 B` of op-cost padding comes strictly from 4 loop-based CashVM kernels that can be micro-optimized with straight-line SLP / Kronecker packing (same techniques as `stark/plonky3-batch/onchain/genn.mjs`):
-1. `EVAL_W0` (`7,258 B` pad): replace `PK_EF`/`GET_EF` inside `eq6` with stack-resident Kronecker slots (~3× reduction → merges into `HEAD`/`CODE`).
-2. `EQ_POW10` (`6,704 B` pad): inline Kronecker-packed `eq(pow_10(z), r1)` directly inside `TREE-0p0`/`TREE-0p1` (~2.5× reduction → eliminates `AUX_EQ` completely).
-3. `EVAL_AIR` (`1,775 B` pad): compile Poseidon2 `M_E`/`M_I` linear layers via straight-line SLP instead of loop `GET_EF` splits (~2× reduction → 0 B pad in `CODE1`).
-4. `MERKLE_PRUNED` + `PACK_FP` (`~3.4 KB` pad across Tree 0/1): stack-item K8 merging + compact `FINAL_EVAL` (~1.5× reduction → 0 B pad across all 4 Tree inputs, reaching the modeled **5–6 input ~43 KB** target).
+### 3.4 Remaining Headroom Toward ~44–45 KB (`0 B` Pad)
+Only **`1,648 B`** of op-cost padding remains across the 4 Tree inputs (`485 + 279 + 464 + 420 B`), with `In 0 (HEAD)` and `In 1 (CODE)` already at `0 B` pad (`97.4%` and `96.7%`). Further trimming ~250–350k op on `PACK_FP` / `FOLD_T0_BASE` / `MERKLE_PRUNED` and shrinking `EVAL_AIR`/`CODE` to ~8.8–9.2 KB will drive the score cleanly into the **~45 KB** range.
 
 ---
 
@@ -127,9 +141,6 @@ rustc --edition 2021 -O stark/whir-m1/prover/src/main.rs -o /tmp/whir-m1
 /tmp/whir-m1 verify --proof /tmp/whir-m1-prod-00.bin --tree 0 --note 318 \
   --ctx 4af56fe4d9af7cc7475e4e32b4d38d482240e6565b0509f090728c5f7c63616a --pow prod
 
-# 4. Run core CashVM kernel unit tests & benchmarks on libauth
-node stark/whir-m1/onchain/test-kernels.mjs /tmp/whir-m1-prod-00.json
-
-# 5. Run full 9-input 1-TX BCH-2026 CashVM verification (bchStd + bchCons + 11 on-chain tamper tests)
+# 4. Run full 6-input single-blob BCH-2026 CashVM verification (bchStd + bchCons + patched BCHN + 17 tampers)
 node stark/whir-m1/onchain/test-tx.mjs /tmp/whir-m1-prod-00.json
 ```

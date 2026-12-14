@@ -1,8 +1,18 @@
 // libauth BCH 2026 VM harness (bchStd, bchCons, looseCons) + whole-transaction verification.
+// Also loads patched @bitauth/libauth (charging OP_DEFINE body bytes as in stock BCHN 29.1.0)
+// when available at zk-verifier-bench/node_modules so op-cost checks match BCHN 100%.
+import fs from 'node:fs';
 import {
   ConsensusBch2025, createInstructionSetBch2026, createVirtualMachine,
   createTestAuthenticationProgramBch, ripemd160, secp256k1, sha1, sha256,
 } from '@bitauth/libauth';
+
+const PATCHED_PATH = '/home/mrzwets/BCH-projects/verifier.cash/zk-verifier-bench/node_modules/@bitauth/libauth/build/index.js';
+let patchedLibauth = null;
+if (fs.existsSync(PATCHED_PATH)) {
+  patchedLibauth = await import(PATCHED_PATH);
+}
+export const hasPatchedLibauth = patchedLibauth !== null;
 
 const HUGE = Number.MAX_SAFE_INTEGER;
 const crypto = {ripemd160, secp256k1, sha1, sha256};
@@ -38,6 +48,11 @@ export const VMS = {
   looseCons: createVirtualMachine(createInstructionSetBch2026(false, {consensus: loose, ...crypto})),
   bchStd: createVirtualMachine(createInstructionSetBch2026(true)),
   bchCons: createVirtualMachine(createInstructionSetBch2026(false)),
+  ...(patchedLibauth ? {
+    looseStdPatched: patchedLibauth.createVirtualMachine(patchedLibauth.createInstructionSetBch2026(true, {consensus: loose, ...crypto})),
+    bchStdPatched: patchedLibauth.createVirtualMachine(patchedLibauth.createInstructionSetBch2026(true)),
+    bchConsPatched: patchedLibauth.createVirtualMachine(patchedLibauth.createInstructionSetBch2026(false)),
+  } : {}),
 };
 
 export function evaluate(vmName, locking, unlocking, program) {
