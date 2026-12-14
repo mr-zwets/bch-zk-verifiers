@@ -1,4 +1,21 @@
-//! Stacked-MLE WHIR + Multilinear Zerocheck Prover and Independent Verifier for M1 (Goldilocks^3, SHA-256).
+//! Full-ZK Stacked-MLE WHIR + Multilinear Zerocheck Prover & Independent Verifier for M1 (whir-m1-v2).
+//!
+//! Security & Zero-Knowledge properties (closing pre-audit B1, B2, B3, M1, M3, M4, m2, m3):
+//! - B1: Witness/randomizer selector `X_0` is placed at bit 0 (LSB) and folded in WHIR R0 step 0.
+//!   Libra masks are placed only at `X_1..X_4 = 0`, leaving 15 fresh independent base randomizers per
+//!   16-element R0 fold block (mapping surjectively onto F_{p^3} for every coordinate of f1, and 240
+//!   disjoint base randomizers per coefficient of a_final[0..128]).
+//! - B2: Row-blinding variable `x_10` (`X_11` in f0) extends trace rows from 1,024 to 2,048 (Half 0:
+//!   real M1 witness rows; Half 1: 1,024 uniform random Goldilocks rows per column). Zerocheck gates
+//!   AIR by `(1 - x_10) * eq_10(tau, x_0..9) * AIR(x)` (deg <= 5); Shift Sumcheck uses
+//!   `next_10(r_0..9, y_0..9) * eq_1(r_10, y_10)` (deg 2). All outer evaluations are uniformly blinded.
+//! - B3: Folding `X_0` in R0 step 0 masks WHIR R0/R1/Final sumchecks with 32,531 fresh uniform base
+//!   randomizers in R (zero reliance on exhausted Libra DOF).
+//! - M1: Exact bias-free rejection sampling in Transcript::squeeze_ef() and fill_randomizer().
+//! - M3: Full geometry, ZK flags, and PoW WhirConfig bound into Transcript::new(&cfg.domain_header()),
+//!   with explicit 1-byte domain tags (0x00 observe, 0x01 squeeze_ef, 0x02 squeeze_queries, 0x03 pow).
+//! - M4: All parallel thread scopes gated behind `#[cfg(not(target_arch = "wasm32"))]`.
+//! - m3: Enforces `CTX_k < 2^56` in verify_m1 per AIR-SPEC.md §3.1.
 
 use crate::fft::{bitrev, eval_coset_base, eval_coset_ef, evals_to_monomials_base, evals_to_monomials_ef, precompute_twiddles};
 use crate::field::{EF, F, INV_2, P};
@@ -6,27 +23,33 @@ use crate::m1::{eval_m1_air_folded, eval_next_mle, periodic_table, PublicInputs,
 use crate::merkle::{hash_leaf, verify_pruned, MerkleTree};
 use crate::sha256::{sha256, Transcript};
 
-pub const M0: usize = 15;
-pub const LB0: usize = 9;
-pub const LOG_N0: usize = M0 + LB0; // 24
+pub const LOG_ROWS_BLIND: usize = 11;
+pub const N_ROWS_BLIND: usize = 1 << LOG_ROWS_BLIND; // 2048 (1024 witness + 1024 random blinding)
+pub const N_LIBRA_ZC: usize = 1 + LOG_ROWS_BLIND * 5; // 56 EFs
+pub const N_LIBRA_SH: usize = 1 + LOG_ROWS_BLIND * 2; // 23 EFs
+
+pub const M0: usize = 16;
+pub const LB0: usize = 10;
+pub const LOG_N0: usize = M0 + LB0; // 26
 pub const K0: usize = 5;
-pub const TREE0_H: usize = LOG_N0 - K0; // 19
+pub const TREE0_H: usize = LOG_N0 - K0; // 21
 pub const LEAF0_ELEMS: usize = 1 << K0; // 32
 
-pub const M1: usize = 10;
-pub const LB1: usize = 13;
-pub const LOG_N1: usize = M1 + LB1; // 23
-pub const K1: usize = 3;
-pub const TREE1_H: usize = LOG_N1 - K1; // 20
-pub const LEAF1_ELEMS: usize = 1 << K1; // 8
+pub const M1: usize = 11;
+pub const LB1: usize = 14;
+pub const LOG_N1: usize = M1 + LB1; // 25
+pub const K1: usize = 4;
+pub const TREE1_H: usize = LOG_N1 - K1; // 21
+pub const LEAF1_ELEMS: usize = 1 << K1; // 16
 
 pub const M_FINAL: usize = 7;
 pub const FINAL_LEN: usize = 1 << M_FINAL; // 128
 
-pub const Q0: usize = 23;
-pub const Q1: usize = 16;
+pub const Q0: usize = 21;
+pub const Q1: usize = 15;
 pub const SALT_BYTES: usize = 16;
 pub const G1_SHIFT: u64 = 7;
+pub const ZK_FLAGS: u8 = 0x03; // bit0=row_blind_x10, bit1=r0_folded_selector_and_spread_libra
 
 #[derive(Copy, Clone, Debug)]
 pub struct WhirConfig {
@@ -35,13 +58,13 @@ pub struct WhirConfig {
 }
 
 impl WhirConfig {
-    /// Production 130.64-bit Johnson-regime soundness configuration (whir_bits.py).
+    /// Production 131.51-bit Johnson-regime soundness configuration (whir_bits.py; 130.57 bits conservative).
     pub const PROD_128: Self = Self {
         fold_pow: [27, 28],
         query_pow: [28, 28],
     };
 
-    /// Fast test configuration (same geometry/queries, low PoW for <1s tests).
+    /// Fast test configuration (same geometry/queries, low PoW for fast tests).
     pub const FAST_TEST: Self = Self {
         fold_pow: [8, 8],
         query_pow: [8, 8],
@@ -53,36 +76,69 @@ impl WhirConfig {
             query_pow: [bits, bits],
         }
     }
+
+    /// Canonical 26-byte domain header binding protocol version, full geometry, ZK flags, and PoW parameters (M3).
+    pub fn domain_header(&self) -> [u8; 26] {
+        let mut h = [0u8; 26];
+        h[0..10].copy_from_slice(b"whir-m1-v2");
+        h[10] = M0 as u8;
+        h[11] = LB0 as u8;
+        h[12] = K0 as u8;
+        h[13] = Q0 as u8;
+        h[14] = M1 as u8;
+        h[15] = LB1 as u8;
+        h[16] = K1 as u8;
+        h[17] = Q1 as u8;
+        h[18] = M_FINAL as u8;
+        h[19] = G1_SHIFT as u8;
+        h[20] = SALT_BYTES as u8;
+        h[21] = ZK_FLAGS;
+        h[22] = self.fold_pow[0] as u8;
+        h[23] = self.fold_pow[1] as u8;
+        h[24] = self.query_pow[0] as u8;
+        h[25] = self.query_pow[1] as u8;
+        h
+    }
 }
 
-/// Deterministic 16-byte leaf salt from (zk_seed, tree_id, leaf_idx).
-fn leaf_salt(zk_seed: u64, tree_id: u8, leaf_idx: usize) -> [u8; SALT_BYTES] {
-    let mut buf = [0u8; 21];
-    buf[0..8].copy_from_slice(&zk_seed.to_le_bytes());
-    buf[8] = tree_id;
-    buf[9..17].copy_from_slice(&(leaf_idx as u64).to_le_bytes());
-    buf[17..21].copy_from_slice(b"SALT");
+/// Derive 256-bit internal ZK seed from u64 benchmark seed.
+pub fn expand_zk_seed_u64(zk_seed: u64) -> [u8; 32] {
+    let mut buf = [0u8; 23];
+    buf[0..15].copy_from_slice(b"whir-m1-v2-seed");
+    buf[15..23].copy_from_slice(&zk_seed.to_le_bytes());
+    sha256(&buf)
+}
+
+/// Deterministic 16-byte leaf salt from (seed32, tree_id, leaf_idx).
+fn leaf_salt(seed32: &[u8; 32], tree_id: u8, leaf_idx: usize) -> [u8; SALT_BYTES] {
+    let mut buf = [0u8; 45];
+    buf[0..32].copy_from_slice(seed32);
+    buf[32] = tree_id;
+    buf[33..41].copy_from_slice(&(leaf_idx as u64).to_le_bytes());
+    buf[41..45].copy_from_slice(b"SALT");
     let h = sha256(&buf);
     let mut salt = [0u8; SALT_BYTES];
     salt.copy_from_slice(&h[0..SALT_BYTES]);
     salt
 }
 
-/// Deterministic randomizer field elements for half=1 of f0 (16,384 base elements).
-fn fill_randomizer(zk_seed: u64, out: &mut [F]) {
+/// Bias-free rejection-sampled PRG for randomizer field elements (m2).
+fn fill_randomizer(seed32: &[u8; 32], tag: &[u8; 4], out: &mut [F]) {
     let mut ctr = 0u64;
     let mut i = 0usize;
+    let mut buf = [0u8; 44];
+    buf[0..32].copy_from_slice(seed32);
+    buf[40..44].copy_from_slice(tag);
     while i < out.len() {
-        let mut buf = [0u8; 20];
-        buf[0..8].copy_from_slice(&zk_seed.to_le_bytes());
-        buf[8..16].copy_from_slice(&ctr.to_le_bytes());
-        buf[16..20].copy_from_slice(b"MASK");
+        buf[32..40].copy_from_slice(&ctr.to_le_bytes());
         let h = sha256(&buf);
         for lane in 0..4 {
             if i < out.len() {
-                let v = u64::from_le_bytes(h[8*lane..8*lane+8].try_into().unwrap());
-                out[i] = F(v % P);
-                i += 1;
+                let v = u64::from_le_bytes(h[8 * lane..8 * lane + 8].try_into().unwrap());
+                if v < P {
+                    out[i] = F(v);
+                    i += 1;
+                }
             }
         }
         ctr += 1;
@@ -143,7 +199,6 @@ pub fn eval_eq_pow_base(z: F, alpha: &[EF]) -> EF {
     let mut cur = z;
     for &a in alpha {
         let c = EF::from_base(cur);
-        // c * a + (1 - c) * (1 - a) = 1 - a + c * (2a - 1)
         let term = EF::ONE.sub(a).add(c.mul(a.add(a).sub(EF::ONE)));
         acc = acc.mul(term);
         cur = cur.square();
@@ -196,8 +251,6 @@ pub fn eval_mono_mle(a: &[EF], pt: &[EF]) -> EF {
 
 /// Interpolate degree-5 polynomial from evaluations y[0..6] at T = 0,1,2,3,4,5 into monomial coeffs c[0..6].
 fn interp_deg5(y: &[EF; 6]) -> [EF; 6] {
-    // Compute forward differences (Newton form) then expand to monomial basis.
-    // Exact denominators: 1!, 2!, 3!, 4!, 5! = 1, 2, 6, 24, 120
     let mut diff = *y;
     let mut newton = [EF::ZERO; 6];
     newton[0] = diff[0];
@@ -215,7 +268,6 @@ fn interp_deg5(y: &[EF; 6]) -> [EF; 6] {
         }
         newton[k] = diff[k].scale(inv_fact[k]);
     }
-    // Expand sum_{k=0}^5 newton[k] * prod_{j=0}^{k-1} (T - j)
     let mut c = [EF::ZERO; 6];
     let mut basis = [F::ZERO; 6];
     basis[0] = F::ONE;
@@ -224,7 +276,6 @@ fn interp_deg5(y: &[EF; 6]) -> [EF; 6] {
             c[d] = c[d].add(newton[k].scale(basis[d]));
         }
         if k < 5 {
-            // basis *= (T - k)
             let fk = F(k as u64);
             let mut next = [F::ZERO; 6];
             for d in 0..=k {
@@ -246,10 +297,9 @@ fn interp_deg2(y0: EF, y1: EF, y2: EF) -> [EF; 3] {
     [c0, c1, c2]
 }
 
-/// Precompute 2^k-th roots of unity inverses for folding.
 fn fold_leaf_base(leaf: &[F; LEAF0_ELEMS], leaf_idx: usize, alphas: &[EF; K0]) -> EF {
-    let w24_inv = F::two_adic_generator(LOG_N0).inv();
-    let mut y_base_inv = w24_inv.pow(leaf_idx as u64);
+    let w_n0_inv = F::two_adic_generator(LOG_N0).inv();
+    let mut y_base_inv = w_n0_inv.pow(leaf_idx as u64);
 
     // Step 0: base -> EF (16 pairs)
     let w5_inv = F::two_adic_generator(5).inv();
@@ -284,9 +334,9 @@ fn fold_leaf_base(leaf: &[F; LEAF0_ELEMS], leaf_idx: usize, alphas: &[EF; K0]) -
 }
 
 fn fold_leaf_ef(leaf: &[EF; LEAF1_ELEMS], leaf_idx: usize, alphas: &[EF; K1]) -> EF {
-    let w23_inv = F::two_adic_generator(LOG_N1).inv();
+    let w_n1_inv = F::two_adic_generator(LOG_N1).inv();
     let g1_inv = F(G1_SHIFT).inv();
-    let mut y_base_inv = g1_inv.mul(w23_inv.pow(leaf_idx as u64));
+    let mut y_base_inv = g1_inv.mul(w_n1_inv.pow(leaf_idx as u64));
 
     let mut cur = *leaf;
     for s in 0..K1 {
@@ -306,32 +356,36 @@ fn fold_leaf_ef(leaf: &[EF; LEAF1_ELEMS], leaf_idx: usize, alphas: &[EF; K1]) ->
     cur[0]
 }
 
-/// Evaluate analytic w0(z) at z in F_{p^3}^{15}.
+/// Evaluate analytic w0(z) at z in F_{p^3}^{16} for whir-m1-v2 layout:
+///   X_0      : b_sel (0 = row-blinded witness W, 1 = randomizer+Libra R)
+///   X_1..11  : row (11 bits: row_lo(5), slot(5), row_blind(1)) on X_0=0;
+///              on X_0=1, Libra lives at X_1..4 = 0, X_5..10 = k in 0..63, X_11 = 0(zc)/1(sh)
+///   X_12..15 : col (4 bits) on X_0=0; lane (0..2, X_14=X_15=0) on X_0=1.
 pub fn eval_w0(
     z: &[EF; M0],
-    r: &[EF; 10],
-    r_prime: &[EF; 10],
+    r: &[EF; LOG_ROWS_BLIND],
+    r_prime: &[EF; LOG_ROWS_BLIND],
     gamma_col: EF,
     beta_sh: EF,
     eta: EF,
 ) -> EF {
-    let z_row: [EF; 10] = z[0..10].try_into().unwrap();
-    let one_m_z14 = EF::ONE.sub(z[14]);
+    let z_row: [EF; LOG_ROWS_BLIND] = z[1..12].try_into().unwrap();
+    let one_m_z0 = EF::ONE.sub(z[0]);
 
-    // colW_gamma(z[10..14]) = prod_{b=0}^3 ((1 - z[10+b]) + gamma^(2^b) * z[10+b])
+    // colW_gamma(z[12..16])
     let mut col_w_gamma = EF::ONE;
     let mut gp = gamma_col;
     for b in 0..4 {
-        let zb = z[10 + b];
+        let zb = z[12 + b];
         col_w_gamma = col_w_gamma.mul(EF::ONE.sub(zb).add(gp.mul(zb)));
         gp = gp.square();
     }
 
-    // colW_beta(z[10..14]) = (1 - z[13]) * prod_{b=0}^2 ((1 - z[10+b]) + beta^(2^b) * z[10+b])
-    let mut col_w_beta = EF::ONE.sub(z[13]);
+    // colW_beta(z[12..16]) = (1 - z[15]) * prod_{b=0}^2 ((1 - z[12+b]) + beta^(2^b) * z[12+b])
+    let mut col_w_beta = EF::ONE.sub(z[15]);
     let mut bp = beta_sh;
     for b in 0..3 {
-        let zb = z[10 + b];
+        let zb = z[12 + b];
         col_w_beta = col_w_beta.mul(EF::ONE.sub(zb).add(bp.mul(zb)));
         bp = bp.square();
     }
@@ -339,63 +393,64 @@ pub fn eval_w0(
     let eq_r_z = eval_eq(r, &z_row);
     let eq_rp_z = eval_eq(r_prime, &z_row);
 
-    let wit_part = one_m_z14.mul(
+    let wit_part = one_m_z0.mul(
         eq_r_z.mul(col_w_gamma).add(eta.mul(eq_rp_z.mul(col_w_beta))),
     );
 
-    // Mask part on half=1 (z[14] = 1, col = 0,1,2 -> lanes 1, u, u^2)
-    let w_lane = z[14]
-        .mul(EF::ONE.sub(z[12]))
-        .mul(EF::ONE.sub(z[13]))
-        .mul(
-            EF::ONE.sub(z[10]).mul(EF::ONE.sub(z[11]))
-                .add(EF::U.mul(z[10]).mul(EF::ONE.sub(z[11])))
-                .add(EF::U2.mul(EF::ONE.sub(z[10])).mul(z[11])),
-        );
+    // Mask part on X_0 = 1, X_1..4 = 0, X_14 = X_15 = 0, X_12..13 -> lanes 1, u, u^2
+    let lo_zero = EF::ONE.sub(z[1])
+        .mul(EF::ONE.sub(z[2]))
+        .mul(EF::ONE.sub(z[3]))
+        .mul(EF::ONE.sub(z[4]));
+    let hi_col_zero = EF::ONE.sub(z[14]).mul(EF::ONE.sub(z[15]));
+    let lane_w = EF::ONE.sub(z[12]).mul(EF::ONE.sub(z[13]))
+        .add(EF::U.mul(z[12]).mul(EF::ONE.sub(z[13])))
+        .add(EF::U2.mul(EF::ONE.sub(z[12])).mul(z[13]));
 
-    let hi_zero = EF::ONE.sub(z[7]).mul(EF::ONE.sub(z[8])).mul(EF::ONE.sub(z[9]));
-    let eq6 = build_eq_table(&z[0..6]);
+    let eq6 = build_eq_table(&z[5..11]);
 
     let eta2 = eta.square();
     let eta3 = eta2.mul(eta);
     let eta4 = eta3.mul(eta);
     let eta5 = eta4.mul(eta);
 
-    // ZC mask: row k in 0..51 (z[6] = 0)
-    let mut zc_acc = eq6[0].mul(eta2.scale(F(1024)).add(eta3));
+    // ZC mask: k in 0..56 (X_11 = 0); sum over {0,1}^11 has 2048*a_0 + 1024*sum a_k
+    let mut zc_acc = eq6[0].mul(eta2.scale(F(2048)).add(eta3));
     let mut k = 1usize;
-    for i in 0..10 {
+    for i in 0..LOG_ROWS_BLIND {
         let mut rp = r[i];
         for _d in 1..=5 {
-            let coeff = eta2.scale(F(512)).add(eta3.mul(rp));
+            let coeff = eta2.scale(F(1024)).add(eta3.mul(rp));
             zc_acc = zc_acc.add(eq6[k].mul(coeff));
             rp = rp.mul(r[i]);
             k += 1;
         }
     }
 
-    // SH mask: row 64 + k, k in 0..21 (z[6] = 1)
-    let mut sh_acc = eq6[0].mul(eta4.scale(F(1024)).add(eta5));
+    // SH mask: k in 0..23 (X_11 = 1)
+    let mut sh_acc = eq6[0].mul(eta4.scale(F(2048)).add(eta5));
     let mut ks = 1usize;
-    for i in 0..10 {
+    for i in 0..LOG_ROWS_BLIND {
         let r1 = r_prime[i];
         let r2 = r1.square();
-        sh_acc = sh_acc.add(eq6[ks].mul(eta4.scale(F(512)).add(eta5.mul(r1))));
-        sh_acc = sh_acc.add(eq6[ks + 1].mul(eta4.scale(F(512)).add(eta5.mul(r2))));
+        sh_acc = sh_acc.add(eq6[ks].mul(eta4.scale(F(1024)).add(eta5.mul(r1))));
+        sh_acc = sh_acc.add(eq6[ks + 1].mul(eta4.scale(F(1024)).add(eta5.mul(r2))));
         ks += 2;
     }
 
-    let mask_part = w_lane.mul(hi_zero).mul(
-        EF::ONE.sub(z[6]).mul(zc_acc).add(z[6].mul(sh_acc)),
-    );
+    let mask_part = z[0]
+        .mul(lo_zero)
+        .mul(hi_col_zero)
+        .mul(lane_w)
+        .mul(EF::ONE.sub(z[11]).mul(zc_acc).add(z[11].mul(sh_acc)));
 
     wit_part.add(mask_part)
 }
 
-fn eval_libra_zc(a: &[EF; 51], r: &[EF; 10]) -> EF {
+fn eval_libra_zc(a: &[EF; N_LIBRA_ZC], r: &[EF; LOG_ROWS_BLIND]) -> EF {
     let mut acc = a[0];
     let mut k = 1;
-    for i in 0..10 {
+    for i in 0..LOG_ROWS_BLIND {
         let mut pw = r[i];
         for _d in 1..=5 {
             acc = acc.add(a[k].mul(pw));
@@ -406,66 +461,74 @@ fn eval_libra_zc(a: &[EF; 51], r: &[EF; 10]) -> EF {
     acc
 }
 
-fn eval_libra_sh(b: &[EF; 21], rp: &[EF; 10]) -> EF {
+fn eval_libra_sh(b: &[EF; N_LIBRA_SH], rp: &[EF; LOG_ROWS_BLIND]) -> EF {
     let mut acc = b[0];
     let mut k = 1;
-    for i in 0..10 {
+    for i in 0..LOG_ROWS_BLIND {
         acc = acc.add(b[k].mul(rp[i])).add(b[k + 1].mul(rp[i].square()));
         k += 2;
     }
     acc
 }
 
-/// Evaluate a single base-field coset FFT for Tree 0 and extract leaf bytes for all q in 0..1024.
-fn build_tree0(f0_mono: &[F], zk_seed: u64) -> MerkleTree {
-    let n_cosets = 1usize << LB0; // 512
-    let coset_len = 1usize << M0; // 32768
+/// Evaluate base-field coset FFTs for Tree 0 (N0 = 2^26, 1024 cosets of 65,536 -> 2^21 leaves of 32 base elems).
+fn build_tree0(f0_mono: &[F], seed32: &[u8; 32]) -> MerkleTree {
+    let n_cosets = 1usize << LB0; // 1024
+    let coset_len = 1usize << M0; // 65536
+    let q_per_coset = 1usize << (M0 - K0); // 2048
     let tw = precompute_twiddles(M0);
-    let w24 = F::two_adic_generator(LOG_N0);
+    let w_n0 = F::two_adic_generator(LOG_N0);
 
     let mut leaf_hashes = vec![[0u8; 32]; 1 << TREE0_H];
-    let n_threads = std::thread::available_parallelism().map(|n| n.get()).unwrap_or(4);
-    let cosets_per_thread = (n_cosets + n_threads - 1) / n_threads;
 
-    // Collect (coset_idx, Vec<[u8; 32]>) per thread to avoid shared mutable aliasing
-    let results: Vec<Vec<(usize, Vec<[u8; 32]>)>> = std::thread::scope(|s| {
-        let mut handles = Vec::new();
-        for t in 0..n_threads {
-            let start = t * cosets_per_thread;
-            let end = (start + cosets_per_thread).min(n_cosets);
-            if start >= end { continue; }
-            let tw_ref = &tw;
-            handles.push(s.spawn(move || {
-                let mut buf = vec![F::ZERO; coset_len];
-                let mut local = Vec::with_capacity(end - start);
-                let mut leaf_bytes = [0u8; LEAF0_ELEMS * 8 + SALT_BYTES];
-                let mut shift = w24.pow(start as u64);
-                for k in start..end {
-                    eval_coset_base(f0_mono, M0, shift, tw_ref, &mut buf);
-                    let mut hashes_k = vec![[0u8; 32]; 1024];
-                    for q in 0..1024 {
-                        let leaf_idx = (q << LB0) | k;
-                        for pos in 0..LEAF0_ELEMS {
-                            let j = bitrev(pos, K0);
-                            let v = buf[q + (j << 10)];
-                            leaf_bytes[8 * pos..8 * pos + 8].copy_from_slice(&v.to_le_bytes());
-                        }
-                        let salt = leaf_salt(zk_seed, 0, leaf_idx);
-                        leaf_bytes[LEAF0_ELEMS * 8..].copy_from_slice(&salt);
-                        hashes_k[q] = hash_leaf(&leaf_bytes);
-                    }
-                    local.push((k, hashes_k));
-                    shift = shift.mul(w24);
+    let process_range = |start: usize, end: usize| -> Vec<(usize, Vec<[u8; 32]>)> {
+        let mut buf = vec![F::ZERO; coset_len];
+        let mut local = Vec::with_capacity(end - start);
+        let mut leaf_bytes = [0u8; LEAF0_ELEMS * 8 + SALT_BYTES];
+        let mut shift = w_n0.pow(start as u64);
+        for k in start..end {
+            eval_coset_base(f0_mono, M0, shift, &tw, &mut buf);
+            let mut hashes_k = vec![[0u8; 32]; q_per_coset];
+            for q in 0..q_per_coset {
+                let leaf_idx = (q << LB0) | k;
+                for pos in 0..LEAF0_ELEMS {
+                    let j = bitrev(pos, K0);
+                    let v = buf[q + (j << (M0 - K0))];
+                    leaf_bytes[8 * pos..8 * pos + 8].copy_from_slice(&v.to_le_bytes());
                 }
-                local
-            }));
+                let salt = leaf_salt(seed32, 0, leaf_idx);
+                leaf_bytes[LEAF0_ELEMS * 8..].copy_from_slice(&salt);
+                hashes_k[q] = hash_leaf(&leaf_bytes);
+            }
+            local.push((k, hashes_k));
+            shift = shift.mul(w_n0);
         }
-        handles.into_iter().map(|h| h.join().unwrap()).collect()
-    });
+        local
+    };
+
+    #[cfg(target_arch = "wasm32")]
+    let results = vec![process_range(0, n_cosets)];
+
+    #[cfg(not(target_arch = "wasm32"))]
+    let results: Vec<Vec<(usize, Vec<[u8; 32]>)>> = {
+        let n_threads = std::thread::available_parallelism().map(|n| n.get()).unwrap_or(4);
+        let cosets_per_thread = (n_cosets + n_threads - 1) / n_threads;
+        std::thread::scope(|s| {
+            let mut handles = Vec::new();
+            for t in 0..n_threads {
+                let start = t * cosets_per_thread;
+                let end = (start + cosets_per_thread).min(n_cosets);
+                if start >= end { continue; }
+                let pr = &process_range;
+                handles.push(s.spawn(move || pr(start, end)));
+            }
+            handles.into_iter().map(|h| h.join().unwrap()).collect()
+        })
+    };
 
     for batch in results {
         for (k, hashes_k) in batch {
-            for q in 0..1024 {
+            for q in 0..q_per_coset {
                 leaf_hashes[(q << LB0) | k] = hashes_k[q];
             }
         }
@@ -473,70 +536,80 @@ fn build_tree0(f0_mono: &[F], zk_seed: u64) -> MerkleTree {
     MerkleTree::from_leaf_hashes(leaf_hashes)
 }
 
-fn open_tree0_leaf(f0_mono: &[F], zk_seed: u64, leaf_idx: usize, tw15: &[F]) -> ([F; LEAF0_ELEMS], [u8; SALT_BYTES]) {
+fn open_tree0_leaf(f0_mono: &[F], seed32: &[u8; 32], leaf_idx: usize, tw: &[F]) -> ([F; LEAF0_ELEMS], [u8; SALT_BYTES]) {
     let k = leaf_idx & ((1 << LB0) - 1);
     let q = leaf_idx >> LB0;
-    let w24 = F::two_adic_generator(LOG_N0);
-    let shift = w24.pow(k as u64);
+    let w_n0 = F::two_adic_generator(LOG_N0);
+    let shift = w_n0.pow(k as u64);
     let mut buf = vec![F::ZERO; 1 << M0];
-    eval_coset_base(f0_mono, M0, shift, tw15, &mut buf);
+    eval_coset_base(f0_mono, M0, shift, tw, &mut buf);
     let mut vals = [F::ZERO; LEAF0_ELEMS];
     for pos in 0..LEAF0_ELEMS {
         let j = bitrev(pos, K0);
-        vals[pos] = buf[q + (j << 10)];
+        vals[pos] = buf[q + (j << (M0 - K0))];
     }
-    (vals, leaf_salt(zk_seed, 0, leaf_idx))
+    (vals, leaf_salt(seed32, 0, leaf_idx))
 }
 
-fn build_tree1(f1_mono: &[EF], zk_seed: u64) -> MerkleTree {
-    let n_cosets = 1usize << LB1; // 8192
-    let coset_len = 1usize << M1; // 1024
+/// Evaluate EF coset FFTs for Tree 1 (N1 = 2^25, 16,384 cosets of 2,048 -> 2^21 leaves of 16 EF elems).
+fn build_tree1(f1_mono: &[EF], seed32: &[u8; 32]) -> MerkleTree {
+    let n_cosets = 1usize << LB1; // 16384
+    let coset_len = 1usize << M1; // 2048
+    let q_per_coset = 1usize << (M1 - K1); // 128
     let tw = precompute_twiddles(M1);
-    let w23 = F::two_adic_generator(LOG_N1);
+    let w_n1 = F::two_adic_generator(LOG_N1);
     let g1 = F(G1_SHIFT);
 
     let mut leaf_hashes = vec![[0u8; 32]; 1 << TREE1_H];
-    let n_threads = std::thread::available_parallelism().map(|n| n.get()).unwrap_or(4);
-    let cosets_per_thread = (n_cosets + n_threads - 1) / n_threads;
 
-    let results: Vec<Vec<(usize, Vec<[u8; 32]>)>> = std::thread::scope(|s| {
-        let mut handles = Vec::new();
-        for t in 0..n_threads {
-            let start = t * cosets_per_thread;
-            let end = (start + cosets_per_thread).min(n_cosets);
-            if start >= end { continue; }
-            let tw_ref = &tw;
-            handles.push(s.spawn(move || {
-                let mut buf = vec![EF::ZERO; coset_len];
-                let mut local = Vec::with_capacity(end - start);
-                let mut leaf_bytes = [0u8; LEAF1_ELEMS * 24 + SALT_BYTES];
-                let mut shift = g1.mul(w23.pow(start as u64));
-                for k in start..end {
-                    eval_coset_ef(f1_mono, M1, shift, tw_ref, &mut buf);
-                    let mut hashes_k = vec![[0u8; 32]; 128];
-                    for q in 0..128 {
-                        let leaf_idx = (q << LB1) | k;
-                        for pos in 0..LEAF1_ELEMS {
-                            let j = bitrev(pos, K1);
-                            let v = buf[q + (j << 7)];
-                            leaf_bytes[24 * pos..24 * pos + 24].copy_from_slice(&v.to_le_bytes());
-                        }
-                        let salt = leaf_salt(zk_seed, 1, leaf_idx);
-                        leaf_bytes[LEAF1_ELEMS * 24..].copy_from_slice(&salt);
-                        hashes_k[q] = hash_leaf(&leaf_bytes);
-                    }
-                    local.push((k, hashes_k));
-                    shift = shift.mul(w23);
+    let process_range = |start: usize, end: usize| -> Vec<(usize, Vec<[u8; 32]>)> {
+        let mut buf = vec![EF::ZERO; coset_len];
+        let mut local = Vec::with_capacity(end - start);
+        let mut leaf_bytes = [0u8; LEAF1_ELEMS * 24 + SALT_BYTES];
+        let mut shift = g1.mul(w_n1.pow(start as u64));
+        for k in start..end {
+            eval_coset_ef(f1_mono, M1, shift, &tw, &mut buf);
+            let mut hashes_k = vec![[0u8; 32]; q_per_coset];
+            for q in 0..q_per_coset {
+                let leaf_idx = (q << LB1) | k;
+                for pos in 0..LEAF1_ELEMS {
+                    let j = bitrev(pos, K1);
+                    let v = buf[q + (j << (M1 - K1))];
+                    leaf_bytes[24 * pos..24 * pos + 24].copy_from_slice(&v.to_le_bytes());
                 }
-                local
-            }));
+                let salt = leaf_salt(seed32, 1, leaf_idx);
+                leaf_bytes[LEAF1_ELEMS * 24..].copy_from_slice(&salt);
+                hashes_k[q] = hash_leaf(&leaf_bytes);
+            }
+            local.push((k, hashes_k));
+            shift = shift.mul(w_n1);
         }
-        handles.into_iter().map(|h| h.join().unwrap()).collect()
-    });
+        local
+    };
+
+    #[cfg(target_arch = "wasm32")]
+    let results = vec![process_range(0, n_cosets)];
+
+    #[cfg(not(target_arch = "wasm32"))]
+    let results: Vec<Vec<(usize, Vec<[u8; 32]>)>> = {
+        let n_threads = std::thread::available_parallelism().map(|n| n.get()).unwrap_or(4);
+        let cosets_per_thread = (n_cosets + n_threads - 1) / n_threads;
+        std::thread::scope(|s| {
+            let mut handles = Vec::new();
+            for t in 0..n_threads {
+                let start = t * cosets_per_thread;
+                let end = (start + cosets_per_thread).min(n_cosets);
+                if start >= end { continue; }
+                let pr = &process_range;
+                handles.push(s.spawn(move || pr(start, end)));
+            }
+            handles.into_iter().map(|h| h.join().unwrap()).collect()
+        })
+    };
 
     for batch in results {
         for (k, hashes_k) in batch {
-            for q in 0..128 {
+            for q in 0..q_per_coset {
                 leaf_hashes[(q << LB1) | k] = hashes_k[q];
             }
         }
@@ -544,22 +617,22 @@ fn build_tree1(f1_mono: &[EF], zk_seed: u64) -> MerkleTree {
     MerkleTree::from_leaf_hashes(leaf_hashes)
 }
 
-fn open_tree1_leaf(f1_mono: &[EF], zk_seed: u64, leaf_idx: usize, tw10: &[F]) -> ([EF; LEAF1_ELEMS], [u8; SALT_BYTES]) {
+fn open_tree1_leaf(f1_mono: &[EF], seed32: &[u8; 32], leaf_idx: usize, tw: &[F]) -> ([EF; LEAF1_ELEMS], [u8; SALT_BYTES]) {
     let k = leaf_idx & ((1 << LB1) - 1);
     let q = leaf_idx >> LB1;
-    let w23 = F::two_adic_generator(LOG_N1);
-    let shift = F(G1_SHIFT).mul(w23.pow(k as u64));
+    let w_n1 = F::two_adic_generator(LOG_N1);
+    let shift = F(G1_SHIFT).mul(w_n1.pow(k as u64));
     let mut buf = vec![EF::ZERO; 1 << M1];
-    eval_coset_ef(f1_mono, M1, shift, tw10, &mut buf);
+    eval_coset_ef(f1_mono, M1, shift, tw, &mut buf);
     let mut vals = [EF::ZERO; LEAF1_ELEMS];
     for pos in 0..LEAF1_ELEMS {
         let j = bitrev(pos, K1);
-        vals[pos] = buf[q + (j << 7)];
+        vals[pos] = buf[q + (j << (M1 - K1))];
     }
-    (vals, leaf_salt(zk_seed, 1, leaf_idx))
+    (vals, leaf_salt(seed32, 1, leaf_idx))
 }
 
-/// Complete serialized `whir-m1-v1` proof + byte-section breakdown.
+/// Complete serialized `whir-m1-v2` proof + byte-section breakdown.
 #[derive(Clone, Debug)]
 pub struct ProofStats {
     pub total_bytes: usize,
@@ -580,49 +653,76 @@ pub fn prove_m1(
     zk_seed: u64,
     cfg: WhirConfig,
 ) -> (Vec<u8>, ProofStats) {
+    let seed32 = expand_zk_seed_u64(zk_seed);
+    prove_m1_with_seed32(trace, pub_in, &seed32, cfg)
+}
+
+pub fn prove_m1_with_seed32(
+    trace: &[F],
+    pub_in: &PublicInputs,
+    seed32: &[u8; 32],
+    cfg: WhirConfig,
+) -> (Vec<u8>, ProofStats) {
     assert_eq!(trace.len(), N_COLS * N_ROWS);
 
-    // 1. Build stacked 15-var base MLE f0_evals[0..32768]
-    let mut f0_evals = vec![F::ZERO; 1 << M0];
-    f0_evals[0..16384].copy_from_slice(trace);
-    fill_randomizer(zk_seed, &mut f0_evals[16384..32768]);
+    // 1. Generate uniform blinding rows (B2) and uniform Half-1 randomizer (B1/B3) via rejection sampling
+    let mut row_blind_rand = vec![F::ZERO; N_COLS * N_ROWS];
+    fill_randomizer(seed32, b"ROWB", &mut row_blind_rand);
+    let mut mask_rand = vec![F::ZERO; 1 << (M0 - 1)]; // 32,768 base elements
+    fill_randomizer(seed32, b"MASK", &mut mask_rand);
 
-    // Extract Libra mask polynomials directly from half=1 slots
-    let mut a_zc = [EF::ZERO; 51];
-    for k in 0..51 {
+    // Build stacked 16-var base MLE f0_evals[0..65536]:
+    //   X_0 = 0 (even indices): W[col || row_blind || row_10]
+    //   X_0 = 1 (odd indices) : R[idx_r]
+    let mut f0_evals = vec![F::ZERO; 1 << M0];
+    for col in 0..N_COLS {
+        for row in 0..N_ROWS {
+            let idx_wit = (col << 11) | row;
+            let idx_rnd = (col << 11) | (1 << 10) | row;
+            f0_evals[2 * idx_wit] = trace[col * N_ROWS + row];
+            f0_evals[2 * idx_rnd] = row_blind_rand[col * N_ROWS + row];
+        }
+    }
+    for idx_r in 0..(1 << (M0 - 1)) {
+        f0_evals[2 * idx_r + 1] = mask_rand[idx_r];
+    }
+
+    // Extract block-spread Libra mask polynomials from X_0 = 1, X_1..4 = 0, X_5..10 = k, X_11 = 0/1, X_12..13 = lane
+    let mut a_zc = [EF::ZERO; N_LIBRA_ZC];
+    for k in 0..N_LIBRA_ZC {
         a_zc[k] = EF([
-            f0_evals[16384 + (0 << 10) + k],
-            f0_evals[16384 + (1 << 10) + k],
-            f0_evals[16384 + (2 << 10) + k],
+            mask_rand[(0 << 11) | (k << 4)],
+            mask_rand[(1 << 11) | (k << 4)],
+            mask_rand[(2 << 11) | (k << 4)],
         ]);
     }
-    let mut b_sh = [EF::ZERO; 21];
-    for k in 0..21 {
+    let mut b_sh = [EF::ZERO; N_LIBRA_SH];
+    for k in 0..N_LIBRA_SH {
         b_sh[k] = EF([
-            f0_evals[16384 + (0 << 10) + 64 + k],
-            f0_evals[16384 + (1 << 10) + 64 + k],
-            f0_evals[16384 + (2 << 10) + 64 + k],
+            mask_rand[(0 << 11) | (1 << 10) | (k << 4)],
+            mask_rand[(1 << 11) | (1 << 10) | (k << 4)],
+            mask_rand[(2 << 11) | (1 << 10) | (k << 4)],
         ]);
     }
 
     // Mobius transform to monomials & commit Tree 0
     let mut f0_mono = f0_evals.clone();
     evals_to_monomials_base(&mut f0_mono, M0);
-    let tree0 = build_tree0(&f0_mono, zk_seed);
+    let tree0 = build_tree0(&f0_mono, seed32);
     let rt0 = tree0.root();
 
-    let mut proof = Vec::with_capacity(35_000);
-    let mut tr = Transcript::new();
+    let mut proof = Vec::with_capacity(38_500);
+    let mut tr = Transcript::new(&cfg.domain_header());
     tr.observe_base_slice(&pub_in.to_lanes());
 
     // Emit rt0
     proof.extend_from_slice(&rt0);
     tr.observe_bytes(&rt0);
 
-    // 2. Outer Zerocheck (10 rounds, deg 5) with Libra mask
-    let mut h_zc = a_zc[0].scale(F(1024));
-    for k in 1..51 {
-        h_zc = h_zc.add(a_zc[k].scale(F(512)));
+    // 2. Outer Zerocheck (11 rounds: x_0..x_9 + row-blinding x_10, deg 5) with Libra mask
+    let mut h_zc = a_zc[0].scale(F(2048));
+    for k in 1..N_LIBRA_ZC {
+        h_zc = h_zc.add(a_zc[k].scale(F(1024)));
     }
     proof.extend_from_slice(&h_zc.to_le_bytes());
     tr.observe_ef(h_zc);
@@ -634,19 +734,28 @@ pub fn prove_m1(
     }
     let rho_zc = tr.squeeze_ef();
 
-    // Prepare folded tables for Zerocheck
+    // Prepare folded tables for Zerocheck: witness half (x_10 = 0) and random blinding half (x_10 = 1)
     let mut eq_tau = build_eq_table(&tau);
-    let mut s_cur: Vec<Vec<EF>> = (0..8)
+    let mut s_wit: Vec<Vec<EF>> = (0..8)
         .map(|c| (0..N_ROWS).map(|row| EF::from_base(trace[c * N_ROWS + row])).collect())
         .collect();
-    let mut u_cur: Vec<Vec<EF>> = (0..8)
+    let mut u_wit: Vec<Vec<EF>> = (0..8)
         .map(|c| (0..N_ROWS).map(|row| EF::from_base(trace[(8 + c) * N_ROWS + row])).collect())
         .collect();
-    let mut sn_cur: Vec<Vec<EF>> = (0..8)
+    let mut sn_wit: Vec<Vec<EF>> = (0..8)
         .map(|c| (0..N_ROWS).map(|row| EF::from_base(trace[c * N_ROWS + ((row + 1) & 1023)])).collect())
         .collect();
 
-    // Precompute periodic & slot selector tables over 1024 rows
+    let mut s_rnd: Vec<Vec<EF>> = (0..8)
+        .map(|c| (0..N_ROWS).map(|row| EF::from_base(row_blind_rand[c * N_ROWS + row])).collect())
+        .collect();
+    let mut u_rnd: Vec<Vec<EF>> = (0..8)
+        .map(|c| (0..N_ROWS).map(|row| EF::from_base(row_blind_rand[(8 + c) * N_ROWS + row])).collect())
+        .collect();
+    let mut sn_rnd: Vec<Vec<EF>> = (0..8)
+        .map(|c| (0..N_ROWS).map(|row| EF::from_base(row_blind_rand[c * N_ROWS + ((row + 1) & 1023)])).collect())
+        .collect();
+
     let ptab = periodic_table();
     let mut p_cur: Vec<Vec<EF>> = (0..11)
         .map(|c| (0..N_ROWS).map(|row| EF::from_base(ptab[c][row & 31])).collect())
@@ -655,26 +764,25 @@ pub fn prove_m1(
     let mut z_cur: Vec<EF> = (0..N_ROWS).map(|row| if (row >> 5) == 0 { EF::ONE } else { EF::ZERO }).collect();
     let mut last_slot_cur: Vec<EF> = (0..N_ROWS).map(|row| if (row >> 5) == 31 { EF::ONE } else { EF::ZERO }).collect();
 
-    let mut r_zc = [EF::ZERO; 10];
+    let mut r_zc = [EF::ZERO; LOG_ROWS_BLIND];
     let mut zc_claim = rho_zc.mul(h_zc);
     let mut libra_past = a_zc[0];
+    let t_vals = [F(0), F(1), F(2), F(3), F(4), F(5)];
 
+    // Rounds 0..10 (variables x_0..x_9): gate (1 - x_10) zeros out x_10 = 1 half in the sum!
     for round in 0..10 {
         let half = 1usize << (9 - round);
         let mut evals6 = [EF::ZERO; 6];
-        let t_vals = [F(0), F(1), F(2), F(3), F(4), F(5)];
 
-        // Sum future libra terms
         let mut future_sum = EF::ZERO;
-        if round < 9 {
-            for j in (round + 1)..10 {
-                for d in 0..5 {
-                    future_sum = future_sum.add(a_zc[1 + 5 * j + d]);
-                }
+        for j in (round + 1)..LOG_ROWS_BLIND {
+            for d in 0..5 {
+                future_sum = future_sum.add(a_zc[1 + 5 * j + d]);
             }
-            future_sum = future_sum.scale(F(1u64 << (8 - round)));
         }
-        let past_scaled = libra_past.scale(F(1u64 << (9 - round)));
+        future_sum = future_sum.scale(F(1u64 << (9 - round)));
+        let scale_cur = F(1u64 << (10 - round));
+        let past_scaled = libra_past.scale(scale_cur);
 
         for (ti, &tv) in t_vals.iter().enumerate() {
             let mut sum = EF::ZERO;
@@ -702,9 +810,9 @@ pub fn prove_m1(
                 let mut x_v = [EF::ZERO; 8];
                 let mut u2x_v = [EF::ZERO; 8];
                 for i in 0..8 {
-                    s_v[i] = lerp(&s_cur[i]);
-                    u_v[i] = lerp(&u_cur[i]);
-                    sn_v[i] = lerp(&sn_cur[i]);
+                    s_v[i] = lerp(&s_wit[i]);
+                    u_v[i] = lerp(&u_wit[i]);
+                    sn_v[i] = lerp(&sn_wit[i]);
                     let rc_v = lerp(&p_cur[i]);
                     x_v[i] = s_v[i].add(rc_v);
                     u2x_v[i] = u_v[i].square().mul(x_v[i]);
@@ -776,14 +884,13 @@ pub fn prove_m1(
                 sum = sum.add(eq_v.mul(acc));
             }
 
-            // Add Libra mask contribution at T = tv
             let mut cur_t = EF::ZERO;
             let mut t_pow = tv;
             for d in 0..5 {
                 cur_t = cur_t.add(a_zc[1 + 5 * round + d].scale(t_pow));
                 t_pow = t_pow.mul(tv);
             }
-            let mask_val = past_scaled.add(future_sum).add(cur_t.scale(F(1u64 << (9 - round))));
+            let mask_val = past_scaled.add(future_sum).add(cur_t.scale(scale_cur));
             evals6[ti] = sum.add(rho_zc.mul(mask_val));
         }
 
@@ -799,14 +906,12 @@ pub fn prove_m1(
         r_zc[round] = ri;
         zc_claim = eval_poly_ef(&coeffs, ri);
 
-        // Update libra_past
         let mut r_pow = ri;
         for d in 0..5 {
             libra_past = libra_past.add(a_zc[1 + 5 * round + d].mul(r_pow));
             r_pow = r_pow.mul(ri);
         }
 
-        // Fold tables
         let fold_tbl = |tbl: &mut Vec<EF>| {
             for b in 0..half {
                 tbl[b] = tbl[2 * b].add(ri.mul(tbl[2 * b + 1].sub(tbl[2 * b])));
@@ -814,25 +919,83 @@ pub fn prove_m1(
             tbl.truncate(half);
         };
         fold_tbl(&mut eq_tau);
-        for c in 0..8 { fold_tbl(&mut s_cur[c]); fold_tbl(&mut u_cur[c]); fold_tbl(&mut sn_cur[c]); }
+        for c in 0..8 {
+            fold_tbl(&mut s_wit[c]);
+            fold_tbl(&mut u_wit[c]);
+            fold_tbl(&mut sn_wit[c]);
+            fold_tbl(&mut s_rnd[c]);
+            fold_tbl(&mut u_rnd[c]);
+            fold_tbl(&mut sn_rnd[c]);
+        }
         for c in 0..11 { fold_tbl(&mut p_cur[c]); }
         fold_tbl(&mut l_cur);
         fold_tbl(&mut z_cur);
         fold_tbl(&mut last_slot_cur);
     }
 
+    // Round 10 (variable x_10: row-blinding selector, deg 4 <= 5)
+    {
+        let r_zc_10: [EF; 10] = r_zc[0..10].try_into().unwrap();
+        let eq_tau_val = eq_tau[0];
+        let mut evals6 = [EF::ZERO; 6];
+        for (ti, &tv) in t_vals.iter().enumerate() {
+            let air_term = if tv == F::ONE {
+                EF::ZERO
+            } else {
+                let mut s_v = [EF::ZERO; 8];
+                let mut u_v = [EF::ZERO; 8];
+                let mut sn_v = [EF::ZERO; 8];
+                for i in 0..8 {
+                    s_v[i] = s_wit[i][0].add(s_rnd[i][0].sub(s_wit[i][0]).scale(tv));
+                    u_v[i] = u_wit[i][0].add(u_rnd[i][0].sub(u_wit[i][0]).scale(tv));
+                    sn_v[i] = sn_wit[i][0].add(sn_rnd[i][0].sub(sn_wit[i][0]).scale(tv));
+                }
+                let gate = F::ONE.sub(tv);
+                let air_v = eval_m1_air_folded(&r_zc_10, &s_v, &u_v, &sn_v, &pub_in.root, &pub_in.nf, alpha_air);
+                eq_tau_val.scale(gate).mul(air_v)
+            };
+            let mut cur_t = EF::ZERO;
+            let mut t_pow = tv;
+            for d in 0..5 {
+                cur_t = cur_t.add(a_zc[1 + 50 + d].scale(t_pow));
+                t_pow = t_pow.mul(tv);
+            }
+            let mask_val = libra_past.add(cur_t);
+            evals6[ti] = air_term.add(rho_zc.mul(mask_val));
+        }
+
+        debug_assert_eq!(evals6[0].add(evals6[1]), zc_claim, "ZC sumcheck round 10 sum mismatch");
+        let coeffs = interp_deg5(&evals6);
+        let send = [coeffs[0], coeffs[2], coeffs[3], coeffs[4], coeffs[5]];
+        for &c in &send {
+            proof.extend_from_slice(&c.to_le_bytes());
+        }
+        tr.observe_efs(&send);
+
+        let r10 = tr.squeeze_ef();
+        r_zc[10] = r10;
+        zc_claim = eval_poly_ef(&coeffs, r10);
+
+        let mut r_pow = r10;
+        for d in 0..5 {
+            libra_past = libra_past.add(a_zc[1 + 50 + d].mul(r_pow));
+            r_pow = r_pow.mul(r10);
+        }
+    }
+
+    let r10 = r_zc[10];
     let mut s_eval = [EF::ZERO; 8];
     let mut u_eval = [EF::ZERO; 8];
     let mut sn_eval = [EF::ZERO; 8];
     for i in 0..8 {
-        s_eval[i] = s_cur[i][0];
-        u_eval[i] = u_cur[i][0];
-        sn_eval[i] = sn_cur[i][0];
+        s_eval[i] = s_wit[i][0].add(r10.mul(s_rnd[i][0].sub(s_wit[i][0])));
+        u_eval[i] = u_wit[i][0].add(r10.mul(u_rnd[i][0].sub(u_wit[i][0])));
+        sn_eval[i] = sn_wit[i][0].add(r10.mul(sn_rnd[i][0].sub(sn_wit[i][0])));
     }
     let v_g_zc = eval_libra_zc(&a_zc, &r_zc);
     debug_assert_eq!(v_g_zc, libra_past);
 
-    // Emit 24 outer evals + v_g_zc
+    // Emit 24 blinded outer evals + v_g_zc
     let mut outer_obs = Vec::with_capacity(25);
     outer_obs.extend_from_slice(&s_eval);
     outer_obs.extend_from_slice(&u_eval);
@@ -843,14 +1006,17 @@ pub fn prove_m1(
     }
     tr.observe_efs(&outer_obs);
 
-    // Prover self-check of Zerocheck terminal equation
-    let air_v = eval_m1_air_folded(&r_zc, &s_eval, &u_eval, &sn_eval, &pub_in.root, &pub_in.nf, alpha_air);
-    debug_assert_eq!(zc_claim, eval_eq(&tau, &r_zc).mul(air_v).add(rho_zc.mul(v_g_zc)));
+    let r_zc_10: [EF; 10] = r_zc[0..10].try_into().unwrap();
+    let air_v = eval_m1_air_folded(&r_zc_10, &s_eval, &u_eval, &sn_eval, &pub_in.root, &pub_in.nf, alpha_air);
+    debug_assert_eq!(
+        zc_claim,
+        EF::ONE.sub(r10).mul(eval_eq(&tau, &r_zc_10)).mul(air_v).add(rho_zc.mul(v_g_zc))
+    );
 
-    // 3. Outer Shift Sumcheck (10 rounds, deg 2) with Libra mask
-    let mut h_sh = b_sh[0].scale(F(1024));
-    for k in 1..21 {
-        h_sh = h_sh.add(b_sh[k].scale(F(512)));
+    // 3. Outer Shift Sumcheck (11 rounds, deg 2) with Libra mask
+    let mut h_sh = b_sh[0].scale(F(2048));
+    for k in 1..N_LIBRA_SH {
+        h_sh = h_sh.add(b_sh[k].scale(F(1024)));
     }
     proof.extend_from_slice(&h_sh.to_le_bytes());
     tr.observe_ef(h_sh);
@@ -866,22 +1032,33 @@ pub fn prove_m1(
     }
     let mut sh_claim = sh_target.add(rho_sh.mul(h_sh));
 
-    let eq_r = build_eq_table(&r_zc);
-    let mut next_tbl: Vec<EF> = (0..N_ROWS).map(|y| eq_r[(y + N_ROWS - 1) & (N_ROWS - 1)]).collect();
-    let mut s_comb: Vec<EF> = (0..N_ROWS).map(|y| {
-        let mut acc = EF::ZERO;
-        let mut p = EF::ONE;
-        for j in 0..8 {
-            acc = acc.add(p.scale(trace[j * N_ROWS + y]));
-            p = p.mul(beta_sh);
-        }
-        acc
-    }).collect();
+    let eq_r = build_eq_table(&r_zc); // length 2048
+    let mut next_tbl: Vec<EF> = (0..N_ROWS_BLIND)
+        .map(|y| {
+            let half_bit = y & N_ROWS;
+            let lo = y & (N_ROWS - 1);
+            eq_r[half_bit | ((lo + N_ROWS - 1) & (N_ROWS - 1))]
+        })
+        .collect();
+    let mut s_comb: Vec<EF> = (0..N_ROWS_BLIND)
+        .map(|y| {
+            let is_rnd = (y >> 10) != 0;
+            let lo = y & (N_ROWS - 1);
+            let src = if is_rnd { &row_blind_rand } else { trace };
+            let mut acc = EF::ZERO;
+            let mut p = EF::ONE;
+            for j in 0..8 {
+                acc = acc.add(p.scale(src[j * N_ROWS + lo]));
+                p = p.mul(beta_sh);
+            }
+            acc
+        })
+        .collect();
 
-    let mut r_prime = [EF::ZERO; 10];
+    let mut r_prime = [EF::ZERO; LOG_ROWS_BLIND];
     let mut sh_libra_past = b_sh[0];
-    for round in 0..10 {
-        let half = 1usize << (9 - round);
+    for round in 0..LOG_ROWS_BLIND {
+        let half = 1usize << (10 - round);
         let mut y0 = EF::ZERO;
         let mut y1 = EF::ZERO;
         let mut y2 = EF::ZERO;
@@ -898,13 +1075,13 @@ pub fn prove_m1(
         }
 
         let mut future_sum = EF::ZERO;
-        if round < 9 {
-            for j in (round + 1)..10 {
+        if round < LOG_ROWS_BLIND - 1 {
+            for j in (round + 1)..LOG_ROWS_BLIND {
                 future_sum = future_sum.add(b_sh[1 + 2 * j]).add(b_sh[1 + 2 * j + 1]);
             }
-            future_sum = future_sum.scale(F(1u64 << (8 - round)));
+            future_sum = future_sum.scale(F(1u64 << (9 - round)));
         }
-        let scale_half = F(1u64 << (9 - round));
+        let scale_half = F(1u64 << (10 - round));
         let past_scaled = sh_libra_past.scale(scale_half);
         let b1 = b_sh[1 + 2 * round];
         let b2 = b_sh[1 + 2 * round + 1];
@@ -938,7 +1115,12 @@ pub fn prove_m1(
 
     let sigma_shift = s_comb[0];
     let v_g_sh = eval_libra_sh(&b_sh, &r_prime);
-    debug_assert_eq!(sh_claim, eval_next_mle(&r_zc, &r_prime).mul(sigma_shift).add(rho_sh.mul(v_g_sh)));
+    let r_prime_10: [EF; 10] = r_prime[0..10].try_into().unwrap();
+    let eq_r10_rp10 = eval_eq(&[r_zc[10]], &[r_prime[10]]);
+    debug_assert_eq!(
+        sh_claim,
+        eval_next_mle(&r_zc_10, &r_prime_10).mul(eq_r10_rp10).mul(sigma_shift).add(rho_sh.mul(v_g_sh))
+    );
 
     proof.extend_from_slice(&sigma_shift.to_le_bytes());
     proof.extend_from_slice(&v_g_sh.to_le_bytes());
@@ -971,51 +1153,56 @@ pub fn prove_m1(
         .add(eta4.mul(h_sh))
         .add(eta5.mul(v_g_sh));
 
-    // Build initial weight table w_cur[0..32768]
-    let eq_rp = build_eq_table(&r_prime);
+    // Build initial weight table w_cur[0..65536] matching whir-m1-v2 layout (X_0 = b_sel at LSB!)
+    let eq_rp = build_eq_table(&r_prime); // length 2048
     let mut w_cur = vec![EF::ZERO; 1 << M0];
     let mut gp = EF::ONE;
     let mut bp = EF::ONE;
     for col in 0..16 {
-        let base_idx = col << 10;
-        for row in 0..N_ROWS {
+        let base_idx = col << 11;
+        for row in 0..N_ROWS_BLIND {
             let mut v = gp.mul(eq_r[row]);
             if col < 8 {
                 v = v.add(eta.mul(bp.mul(eq_rp[row])));
             }
-            w_cur[base_idx + row] = v;
+            w_cur[2 * (base_idx + row)] = v;
         }
         gp = gp.mul(gamma_col);
         if col < 8 { bp = bp.mul(beta_sh); }
     }
     let lane_basis = [EF::ONE, EF::U, EF::U2];
-    // ZC mask weights
+    // ZC mask weights at X_0=1, X_1..4=0, X_5..10=k, X_11=0, X_12..13=lane
     for lane in 0..3 {
-        w_cur[16384 + (lane << 10)] = eta2.scale(F(1024)).add(eta3).mul(lane_basis[lane]);
+        let idx_r = lane << 11;
+        w_cur[2 * idx_r + 1] = eta2.scale(F(2048)).add(eta3).mul(lane_basis[lane]);
     }
     let mut k = 1usize;
-    for i in 0..10 {
+    for i in 0..LOG_ROWS_BLIND {
         let mut pw = r_zc[i];
         for _d in 1..=5 {
-            let coeff = eta2.scale(F(512)).add(eta3.mul(pw));
+            let coeff = eta2.scale(F(1024)).add(eta3.mul(pw));
             for lane in 0..3 {
-                w_cur[16384 + (lane << 10) + k] = coeff.mul(lane_basis[lane]);
+                let idx_r = (lane << 11) | (k << 4);
+                w_cur[2 * idx_r + 1] = coeff.mul(lane_basis[lane]);
             }
             pw = pw.mul(r_zc[i]);
             k += 1;
         }
     }
-    // SH mask weights
+    // SH mask weights at X_0=1, X_1..4=0, X_5..10=ks, X_11=1, X_12..13=lane
     for lane in 0..3 {
-        w_cur[16384 + (lane << 10) + 64] = eta4.scale(F(1024)).add(eta5).mul(lane_basis[lane]);
+        let idx_r = (lane << 11) | (1 << 10);
+        w_cur[2 * idx_r + 1] = eta4.scale(F(2048)).add(eta5).mul(lane_basis[lane]);
     }
     let mut ks = 1usize;
-    for i in 0..10 {
-        let c1 = eta4.scale(F(512)).add(eta5.mul(r_prime[i]));
-        let c2 = eta4.scale(F(512)).add(eta5.mul(r_prime[i].square()));
+    for i in 0..LOG_ROWS_BLIND {
+        let c1 = eta4.scale(F(1024)).add(eta5.mul(r_prime[i]));
+        let c2 = eta4.scale(F(1024)).add(eta5.mul(r_prime[i].square()));
         for lane in 0..3 {
-            w_cur[16384 + (lane << 10) + 64 + ks] = c1.mul(lane_basis[lane]);
-            w_cur[16384 + (lane << 10) + 64 + ks + 1] = c2.mul(lane_basis[lane]);
+            let idx1 = (lane << 11) | (1 << 10) | (ks << 4);
+            let idx2 = (lane << 11) | (1 << 10) | ((ks + 1) << 4);
+            w_cur[2 * idx1 + 1] = c1.mul(lane_basis[lane]);
+            w_cur[2 * idx2 + 1] = c2.mul(lane_basis[lane]);
         }
         ks += 2;
     }
@@ -1028,7 +1215,7 @@ pub fn prove_m1(
         assert_eq!(chk, whir_claim, "initial WHIR inner product mismatch");
     }
 
-    // 5. WHIR Round 0 Folding Sumcheck (k0 = 5 rounds)
+    // 5. WHIR Round 0 Folding Sumcheck (k0 = 5 rounds; step 0 folds X_0 = b_sel!)
     let mut alphas0 = [EF::ZERO; K0];
     for j in 0..K0 {
         let half = f_cur.len() / 2;
@@ -1068,10 +1255,10 @@ pub fn prove_m1(
         f_cur.truncate(half);
     }
 
-    // 6. Commit Tree 1 on folded 10-var polynomial f1
+    // 6. Commit Tree 1 on folded 11-var polynomial f1 (every entry blinded by 15 fresh base randomizers!)
     let mut f1_mono = f_cur.clone();
     evals_to_monomials_ef(&mut f1_mono, M1);
-    let tree1 = build_tree1(&f1_mono, zk_seed);
+    let tree1 = build_tree1(&f1_mono, seed32);
     let rt1 = tree1.root();
     proof.extend_from_slice(&rt1);
     tr.observe_bytes(&rt1);
@@ -1082,7 +1269,7 @@ pub fn prove_m1(
     proof.extend_from_slice(&y_ood.to_le_bytes());
     tr.observe_ef(y_ood);
 
-    // 8. Tree 0 Shift Queries (t0 = 23)
+    // 8. Tree 0 Shift Queries (t0 = Q0 = 21)
     if cfg.query_pow[0] > 0 {
         let nonce = tr.grind_pow(cfg.query_pow[0]);
         proof.extend_from_slice(&nonce.to_le_bytes());
@@ -1092,19 +1279,20 @@ pub fn prove_m1(
     q0_unique.sort_unstable();
     q0_unique.dedup();
 
-    let tw15 = precompute_twiddles(M0);
-    let w19 = F::two_adic_generator(TREE0_H);
+    let tw_m0 = precompute_twiddles(M0);
+    let w_t0 = F::two_adic_generator(TREE0_H);
     let mut tree0_leaves = Vec::with_capacity(q0_unique.len());
     let mut tree0_folded = Vec::with_capacity(q0_unique.len());
     for &idx in &q0_unique {
-        let (leaf_vals, salt) = open_tree0_leaf(&f0_mono, zk_seed, idx, &tw15);
+        let (leaf_vals, salt) = open_tree0_leaf(&f0_mono, seed32, idx, &tw_m0);
         let folded = fold_leaf_base(&leaf_vals, idx, &alphas0);
-        let z_r = w19.pow(idx as u64);
+        let z_r = w_t0.pow(idx as u64);
         debug_assert_eq!(folded, eval_poly_at_base(&f1_mono, z_r), "Tree0 fold != f1(z_r)");
         tree0_leaves.push((leaf_vals, salt));
         tree0_folded.push((z_r, folded));
     }
     let sib0 = tree0.open_pruned(&q0_unique);
+    drop(tree0);
 
     // 9. Combine claims on f1 with gamma_1
     let gamma1 = tr.squeeze_ef();
@@ -1123,7 +1311,7 @@ pub fn prove_m1(
         }
     }
 
-    // 10. WHIR Round 1 Folding Sumcheck (k1 = 3 rounds)
+    // 10. WHIR Round 1 Folding Sumcheck (k1 = 4 rounds)
     let mut alphas1 = [EF::ZERO; K1];
     for j in 0..K1 {
         let half = f_cur.len() / 2;
@@ -1165,7 +1353,7 @@ pub fn prove_m1(
 
     let whir_meta_end = proof.len();
 
-    // 11. Emit Final Polynomial (128 monomial EF coeffs = 3,072 B)
+    // 11. Emit Final Polynomial (128 monomial EF coeffs = 3,072 B, ALL 128 fully blinded!)
     let mut a_final = f_cur.clone();
     evals_to_monomials_ef(&mut a_final, M_FINAL);
     for &c in &a_final {
@@ -1208,7 +1396,7 @@ pub fn prove_m1(
         f_cur.truncate(half);
     }
 
-    // 13. Tree 1 Final Queries (t1 = 16)
+    // 13. Tree 1 Final Queries (t1 = Q1 = 15)
     if cfg.query_pow[1] > 0 {
         let nonce = tr.grind_pow(cfg.query_pow[1]);
         proof.extend_from_slice(&nonce.to_le_bytes());
@@ -1218,14 +1406,14 @@ pub fn prove_m1(
     q1_unique.sort_unstable();
     q1_unique.dedup();
 
-    let tw10 = precompute_twiddles(M1);
-    let w20 = F::two_adic_generator(TREE1_H);
-    let g1_8 = F(G1_SHIFT).pow(1 << K1);
+    let tw_m1 = precompute_twiddles(M1);
+    let w_t1 = F::two_adic_generator(TREE1_H);
+    let g1_16 = F(G1_SHIFT).pow(1 << K1);
     let mut tree1_leaves = Vec::with_capacity(q1_unique.len());
     for &idx in &q1_unique {
-        let (leaf_vals, salt) = open_tree1_leaf(&f1_mono, zk_seed, idx, &tw10);
+        let (leaf_vals, salt) = open_tree1_leaf(&f1_mono, seed32, idx, &tw_m1);
         let folded = fold_leaf_ef(&leaf_vals, idx, &alphas1);
-        let z_p = g1_8.mul(w20.pow(idx as u64));
+        let z_p = g1_16.mul(w_t1.pow(idx as u64));
         debug_assert_eq!(folded, eval_poly_at_base(&a_final, z_p), "Tree1 fold != a_final(z')");
         tree1_leaves.push((leaf_vals, salt));
     }
@@ -1301,20 +1489,26 @@ pub fn verify_m1(proof: &[u8], pub_in: &PublicInputs, cfg: WhirConfig) -> Result
         Ok(b.try_into().unwrap())
     };
 
-    // Check public values are canonical (< P)
-    for &lane in &pub_in.to_lanes() {
-        if lane.0 >= P {
-            return Err("non-canonical public input".into());
+    // Check public values are canonical (< P) and CTX lanes < 2^56 (m3, AIR-SPEC.md §3.1)
+    for &lane in &pub_in.root {
+        if lane.0 >= P { return Err("non-canonical ROOT lane".into()); }
+    }
+    for &lane in &pub_in.nf {
+        if lane.0 >= P { return Err("non-canonical NF lane".into()); }
+    }
+    for &lane in &pub_in.ctx {
+        if lane.0 >= (1u64 << 56) {
+            return Err("CTX lane >= 2^56".into());
         }
     }
 
-    let mut tr = Transcript::new();
+    let mut tr = Transcript::new(&cfg.domain_header());
     tr.observe_base_slice(&pub_in.to_lanes());
 
     let rt0 = read_hash(&mut pos)?;
     tr.observe_bytes(&rt0);
 
-    // 1. Outer Zerocheck
+    // 1. Outer Zerocheck (11 rounds, deg 5)
     let h_zc = read_ef(&mut pos)?;
     tr.observe_ef(h_zc);
     let alpha_air = tr.squeeze_ef();
@@ -1323,8 +1517,8 @@ pub fn verify_m1(proof: &[u8], pub_in: &PublicInputs, cfg: WhirConfig) -> Result
     let rho_zc = tr.squeeze_ef();
 
     let mut zc_claim = rho_zc.mul(h_zc);
-    let mut r_zc = [EF::ZERO; 10];
-    for round in 0..10 {
+    let mut r_zc = [EF::ZERO; LOG_ROWS_BLIND];
+    for round in 0..LOG_ROWS_BLIND {
         let c0 = read_ef(&mut pos)?;
         let c2 = read_ef(&mut pos)?;
         let c3 = read_ef(&mut pos)?;
@@ -1351,13 +1545,14 @@ pub fn verify_m1(proof: &[u8], pub_in: &PublicInputs, cfg: WhirConfig) -> Result
     outer_obs.push(v_g_zc);
     tr.observe_efs(&outer_obs);
 
-    let air_v = eval_m1_air_folded(&r_zc, &s_eval, &u_eval, &sn_eval, &pub_in.root, &pub_in.nf, alpha_air);
-    let expected_zc = eval_eq(&tau, &r_zc).mul(air_v).add(rho_zc.mul(v_g_zc));
+    let r_zc_10: [EF; 10] = r_zc[0..10].try_into().unwrap();
+    let air_v = eval_m1_air_folded(&r_zc_10, &s_eval, &u_eval, &sn_eval, &pub_in.root, &pub_in.nf, alpha_air);
+    let expected_zc = EF::ONE.sub(r_zc[10]).mul(eval_eq(&tau, &r_zc_10)).mul(air_v).add(rho_zc.mul(v_g_zc));
     if zc_claim != expected_zc {
         return Err("outer zerocheck terminal check failed".into());
     }
 
-    // 2. Outer Shift Sumcheck
+    // 2. Outer Shift Sumcheck (11 rounds, deg 2)
     let h_sh = read_ef(&mut pos)?;
     tr.observe_ef(h_sh);
     let beta_sh = tr.squeeze_ef();
@@ -1370,8 +1565,8 @@ pub fn verify_m1(proof: &[u8], pub_in: &PublicInputs, cfg: WhirConfig) -> Result
         bp = bp.mul(beta_sh);
     }
     let mut sh_claim = sh_target.add(rho_sh.mul(h_sh));
-    let mut r_prime = [EF::ZERO; 10];
-    for round in 0..10 {
+    let mut r_prime = [EF::ZERO; LOG_ROWS_BLIND];
+    for round in 0..LOG_ROWS_BLIND {
         let c0 = read_ef(&mut pos)?;
         let c2 = read_ef(&mut pos)?;
         tr.observe_efs(&[c0, c2]);
@@ -1384,7 +1579,9 @@ pub fn verify_m1(proof: &[u8], pub_in: &PublicInputs, cfg: WhirConfig) -> Result
     let v_g_sh = read_ef(&mut pos)?;
     tr.observe_efs(&[sigma_shift, v_g_sh]);
 
-    let expected_sh = eval_next_mle(&r_zc, &r_prime).mul(sigma_shift).add(rho_sh.mul(v_g_sh));
+    let r_prime_10: [EF; 10] = r_prime[0..10].try_into().unwrap();
+    let eq_r10_rp10 = eval_eq(&[r_zc[10]], &[r_prime[10]]);
+    let expected_sh = eval_next_mle(&r_zc_10, &r_prime_10).mul(eq_r10_rp10).mul(sigma_shift).add(rho_sh.mul(v_g_sh));
     if sh_claim != expected_sh {
         return Err("outer shift sumcheck terminal check failed".into());
     }
@@ -1433,15 +1630,7 @@ pub fn verify_m1(proof: &[u8], pub_in: &PublicInputs, cfg: WhirConfig) -> Result
     let y_ood = read_ef(&mut pos)?;
     tr.observe_ef(y_ood);
 
-    // 6. Tree 0 Query indices (defer leaf parsing until end of stream, or parse now?
-    //    Notice in our wire layout, leaves are at the end; we just need gamma1 & Tree0 folded values!
-    //    Wait: Tree0 folded values are needed right here to update `whir_claim`!
-    //    So let's record the stream position of R1, OR read Tree0 leaves right after query_pow[0] —
-    //    wait: `verify_m1` has the whole slice `proof`, OR even better: we parse R1 sc -> final_poly ->
-    //    final_sc -> query_pow[1] -> Tree0 -> Tree1, and wait: `whir_claim` for R1 DOES depend on `v_r`!
-    //    Let's check: in `prove_m1`, `v_r` was added to `whir_claim` BEFORE R1 sumcheck!
-    //    So in `verify_m1`, we just need to compute `v_r` before checking R1 sumcheck, which means
-    //    knowing the offset of `tree0_opening` (it's deterministic: R1 sc + R1 pows + final_poly + final_sc + q1_pow!).
+    // 6. Tree 0 Query indices & openings
     if cfg.query_pow[0] > 0 {
         let nonce = read_u64(&mut pos)?;
         if !tr.verify_pow(cfg.query_pow[0], nonce) {
@@ -1453,14 +1642,13 @@ pub fn verify_m1(proof: &[u8], pub_in: &PublicInputs, cfg: WhirConfig) -> Result
     q0_unique.dedup();
     let gamma1 = tr.squeeze_ef();
 
-    // Compute exact offset of Tree 0 opening in `proof`
     let r1_fixed_len = K1 * (48 + if cfg.fold_pow[1] > 0 { 8 } else { 0 })
         + FINAL_LEN * 24
         + M_FINAL * 48
         + if cfg.query_pow[1] > 0 { 8 } else { 0 };
     let mut t0_pos = pos + r1_fixed_len;
 
-    let w19 = F::two_adic_generator(TREE0_H);
+    let w_t0 = F::two_adic_generator(TREE0_H);
     let mut t0_leaf_hashes = Vec::with_capacity(q0_unique.len());
     let mut t0_z_vals = Vec::with_capacity(q0_unique.len());
     let mut gp1 = gamma1;
@@ -1470,12 +1658,12 @@ pub fn verify_m1(proof: &[u8], pub_in: &PublicInputs, cfg: WhirConfig) -> Result
         let leaf_raw = read_bytes(&mut t0_pos, LEAF0_ELEMS * 8 + SALT_BYTES)?;
         let mut leaf_vals = [F::ZERO; LEAF0_ELEMS];
         for i in 0..LEAF0_ELEMS {
-            leaf_vals[i] = F::from_le_bytes_checked(&leaf_raw[8*i..8*i+8])
+            leaf_vals[i] = F::from_le_bytes_checked(&leaf_raw[8 * i..8 * i + 8])
                 .ok_or_else(|| "non-canonical Tree 0 leaf element".to_string())?;
         }
         t0_leaf_hashes.push((idx, hash_leaf(leaf_raw)));
         let v_r = fold_leaf_base(&leaf_vals, idx, &alphas0);
-        let z_r = w19.pow(idx as u64);
+        let z_r = w_t0.pow(idx as u64);
         t0_z_vals.push(z_r);
         gp1 = gp1.mul(gamma1);
         whir_claim = whir_claim.add(gp1.mul(v_r));
@@ -1489,7 +1677,7 @@ pub fn verify_m1(proof: &[u8], pub_in: &PublicInputs, cfg: WhirConfig) -> Result
         return Err("Tree 0 pruned Merkle multiproof failed".into());
     }
 
-    // 7. WHIR Round 1 Folding Sumcheck (k1 = 3)
+    // 7. WHIR Round 1 Folding Sumcheck (k1 = 4)
     let mut alphas1 = [EF::ZERO; K1];
     for j in 0..K1 {
         let c0 = read_ef(&mut pos)?;
@@ -1528,10 +1716,10 @@ pub fn verify_m1(proof: &[u8], pub_in: &PublicInputs, cfg: WhirConfig) -> Result
 
     // Check final sumcheck equation: whir_claim == w1(alphas1, alpha_fin) * f_final(alpha_fin)
     let mut z_full = [EF::ZERO; M0];
-    z_full[0..5].copy_from_slice(&alphas0);
-    z_full[5..8].copy_from_slice(&alphas1);
-    z_full[8..15].copy_from_slice(&alpha_fin);
-    let r1_full: [EF; M1] = z_full[5..15].try_into().unwrap();
+    z_full[0..K0].copy_from_slice(&alphas0);
+    z_full[K0..K0 + K1].copy_from_slice(&alphas1);
+    z_full[K0 + K1..M0].copy_from_slice(&alpha_fin);
+    let r1_full: [EF; M1] = z_full[K0..M0].try_into().unwrap();
 
     let mut w1_eval = eval_w0(&z_full, &r_zc, &r_prime, gamma_col, beta_sh, eta);
     let mut gp1 = gamma1;
@@ -1545,7 +1733,7 @@ pub fn verify_m1(proof: &[u8], pub_in: &PublicInputs, cfg: WhirConfig) -> Result
         return Err("WHIR final sumcheck check failed".into());
     }
 
-    // 10. Tree 1 Final Queries (t1 = 16)
+    // 10. Tree 1 Final Queries (t1 = Q1 = 15)
     if cfg.query_pow[1] > 0 {
         let nonce = read_u64(&mut pos)?;
         if !tr.verify_pow(cfg.query_pow[1], nonce) {
@@ -1556,21 +1744,20 @@ pub fn verify_m1(proof: &[u8], pub_in: &PublicInputs, cfg: WhirConfig) -> Result
     q1_unique.sort_unstable();
     q1_unique.dedup();
 
-    // Parse Tree 1 opening starting right after Tree 0 opening (t0_pos)
     let mut t1_pos = t0_pos;
-    let w20 = F::two_adic_generator(TREE1_H);
-    let g1_8 = F(G1_SHIFT).pow(1 << K1);
+    let w_t1 = F::two_adic_generator(TREE1_H);
+    let g1_16 = F(G1_SHIFT).pow(1 << K1);
     let mut t1_leaf_hashes = Vec::with_capacity(q1_unique.len());
     for &idx in &q1_unique {
         let leaf_raw = read_bytes(&mut t1_pos, LEAF1_ELEMS * 24 + SALT_BYTES)?;
         let mut leaf_vals = [EF::ZERO; LEAF1_ELEMS];
         for i in 0..LEAF1_ELEMS {
-            leaf_vals[i] = EF::from_le_bytes_checked(&leaf_raw[24*i..24*i+24])
+            leaf_vals[i] = EF::from_le_bytes_checked(&leaf_raw[24 * i..24 * i + 24])
                 .ok_or_else(|| "non-canonical Tree 1 leaf element".to_string())?;
         }
         t1_leaf_hashes.push((idx, hash_leaf(leaf_raw)));
         let v_p = fold_leaf_ef(&leaf_vals, idx, &alphas1);
-        let z_p = g1_8.mul(w20.pow(idx as u64));
+        let z_p = g1_16.mul(w_t1.pow(idx as u64));
         let expected_vp = eval_poly_at_base(&a_final, z_p);
         if v_p != expected_vp {
             return Err(format!("Tree 1 final poly mismatch at leaf {}", idx));
@@ -1588,4 +1775,119 @@ pub fn verify_m1(proof: &[u8], pub_in: &PublicInputs, cfg: WhirConfig) -> Result
         return Err(format!("trailing bytes in proof: {} vs {}", t1_pos, proof.len()));
     }
     Ok(())
+}
+
+/// Extract key proof transcript fields for empirical ZK regression testing (B1/B2/B3).
+pub struct ProofTranscriptView {
+    pub r_zc: [EF; LOG_ROWS_BLIND],
+    pub s_eval: [EF; 8],
+    pub u_eval: [EF; 8],
+    pub sn_eval: [EF; 8],
+    pub beta_sh: EF,
+    pub r_prime: [EF; LOG_ROWS_BLIND],
+    pub sigma_shift: EF,
+    pub alphas0: [EF; K0],
+    pub alphas1: [EF; K1],
+    pub y_ood: EF,
+    pub a_final: Vec<EF>,
+    pub r0_sc: Vec<[EF; 2]>,
+    pub r1_sc: Vec<[EF; 2]>,
+}
+
+pub fn inspect_proof_transcript(proof: &[u8], pub_in: &PublicInputs, cfg: WhirConfig) -> ProofTranscriptView {
+    let mut pos = 0usize;
+    let take = |p: &mut usize, n: usize| -> &[u8] {
+        let s = &proof[*p..*p + n];
+        *p += n;
+        s
+    };
+    let read_ef = |p: &mut usize| -> EF {
+        EF::from_le_bytes_checked(take(p, 24)).unwrap()
+    };
+    let mut tr = Transcript::new(&cfg.domain_header());
+    tr.observe_base_slice(&pub_in.to_lanes());
+    tr.observe_bytes(take(&mut pos, 32)); // rt0
+    let h_zc = read_ef(&mut pos);
+    tr.observe_ef(h_zc);
+    let _alpha_air = tr.squeeze_ef();
+    for _ in 0..10 { tr.squeeze_ef(); }
+    let _rho_zc = tr.squeeze_ef();
+    let mut r_zc = [EF::ZERO; LOG_ROWS_BLIND];
+    for round in 0..LOG_ROWS_BLIND {
+        let c = [read_ef(&mut pos), read_ef(&mut pos), read_ef(&mut pos), read_ef(&mut pos), read_ef(&mut pos)];
+        tr.observe_efs(&c);
+        r_zc[round] = tr.squeeze_ef();
+    }
+    let mut s_eval = [EF::ZERO; 8];
+    let mut u_eval = [EF::ZERO; 8];
+    let mut sn_eval = [EF::ZERO; 8];
+    for i in 0..8 { s_eval[i] = read_ef(&mut pos); }
+    for i in 0..8 { u_eval[i] = read_ef(&mut pos); }
+    for i in 0..8 { sn_eval[i] = read_ef(&mut pos); }
+    let v_g_zc = read_ef(&mut pos);
+    let mut outer_obs = Vec::with_capacity(25);
+    outer_obs.extend_from_slice(&s_eval);
+    outer_obs.extend_from_slice(&u_eval);
+    outer_obs.extend_from_slice(&sn_eval);
+    outer_obs.push(v_g_zc);
+    tr.observe_efs(&outer_obs);
+
+    let h_sh = read_ef(&mut pos);
+    tr.observe_ef(h_sh);
+    let beta_sh = tr.squeeze_ef();
+    let _rho_sh = tr.squeeze_ef();
+    let mut r_prime = [EF::ZERO; LOG_ROWS_BLIND];
+    for round in 0..LOG_ROWS_BLIND {
+        let c = [read_ef(&mut pos), read_ef(&mut pos)];
+        tr.observe_efs(&c);
+        r_prime[round] = tr.squeeze_ef();
+    }
+    let sigma_shift = read_ef(&mut pos);
+    let v_g_sh = read_ef(&mut pos);
+    tr.observe_efs(&[sigma_shift, v_g_sh]);
+    let _gamma_col = tr.squeeze_ef();
+    let _eta = tr.squeeze_ef();
+
+    let mut alphas0 = [EF::ZERO; K0];
+    let mut r0_sc = Vec::with_capacity(K0);
+    for j in 0..K0 {
+        let c = [read_ef(&mut pos), read_ef(&mut pos)];
+        r0_sc.push(c);
+        tr.observe_efs(&c);
+        if cfg.fold_pow[0] > 0 {
+            let n = u64::from_le_bytes(take(&mut pos, 8).try_into().unwrap());
+            assert!(tr.verify_pow(cfg.fold_pow[0], n));
+        }
+        alphas0[j] = tr.squeeze_ef();
+    }
+    tr.observe_bytes(take(&mut pos, 32)); // rt1
+    let _z_ood = tr.squeeze_ef();
+    let y_ood = read_ef(&mut pos);
+    tr.observe_ef(y_ood);
+    if cfg.query_pow[0] > 0 {
+        let n = u64::from_le_bytes(take(&mut pos, 8).try_into().unwrap());
+        assert!(tr.verify_pow(cfg.query_pow[0], n));
+    }
+    let _ = tr.squeeze_queries(Q0, (1u32 << TREE0_H) - 1);
+    let _gamma1 = tr.squeeze_ef();
+    let mut alphas1 = [EF::ZERO; K1];
+    let mut r1_sc = Vec::with_capacity(K1);
+    for j in 0..K1 {
+        let c = [read_ef(&mut pos), read_ef(&mut pos)];
+        r1_sc.push(c);
+        tr.observe_efs(&c);
+        if cfg.fold_pow[1] > 0 {
+            let n = u64::from_le_bytes(take(&mut pos, 8).try_into().unwrap());
+            assert!(tr.verify_pow(cfg.fold_pow[1], n));
+        }
+        alphas1[j] = tr.squeeze_ef();
+    }
+    let mut a_final = Vec::with_capacity(FINAL_LEN);
+    for _ in 0..FINAL_LEN {
+        a_final.push(read_ef(&mut pos));
+    }
+    ProofTranscriptView {
+        r_zc, s_eval, u_eval, sn_eval, beta_sh, r_prime, sigma_shift,
+        alphas0, alphas1, y_ood, a_final, r0_sc, r1_sc,
+    }
 }

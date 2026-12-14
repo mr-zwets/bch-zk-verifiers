@@ -60,8 +60,8 @@ const RC_INT_BLOB = Uint8Array.from(Buffer.concat(RC_INT.map(u64le)));
 const DIAG_BLOB = Uint8Array.from(Buffer.concat(MATRIX_DIAG_8.map(u64le)));
 const Z9 = new Uint8Array(9);
 
-// Compact internal helper IDs (32..39)
-const HFN = {
+// Compact internal helper IDs (32..40, 53, 55)
+export const HFN = {
   UNPF_FAST: 32,
   GET_EF: 33,
   ONE_M: 34,
@@ -72,6 +72,7 @@ const HFN = {
   EQ_STEP: 39,
   COLW_STEP: 40,
   HORNER_ME: 53,
+  UNP_FWD_PK: 55,
 };
 
 export function buildHeadDefs(rootLanes) {
@@ -177,9 +178,8 @@ export function buildHeadDefs(rootLanes) {
     5, 'ROLL', 5, 'ROLL', 5, 'ROLL',
   );
 
-  // 53. HORNER_ME: [blob_192B, A0, A1, A2] -> [h0, h1, h2] (unpack forward -> ME_PK -> HORNER_PK(8))
-  def(HFN.HORNER_ME,
-    'TOALTSTACK', 'TOALTSTACK', 'TOALTSTACK',
+  // 55. UNP_FWD_PK: [blob_24nB] -> [v_0_pk, ..., v_{n-1}_pk] (17B-slot packed, v_{n-1} on top!)
+  def(HFN.UNP_FWD_PK,
     'BEGIN',
       24, 'SPLIT', 'TOALTSTACK',
       8, 'SPLIT', 8, 'SPLIT',
@@ -187,6 +187,12 @@ export function buildHeadDefs(rootLanes) {
       'SWAP', Z9, 'CAT', 'SWAP', 'CAT', 'BIN2NUM',
       'FROMALTSTACK', 'DUP', 'SIZE', 'NIP', 'NOT',
     'UNTIL', 'DROP',
+  );
+
+  // 53. HORNER_ME: [blob_192B, A0, A1, A2] -> [h0, h1, h2] (unpack forward -> ME_PK -> HORNER_PK(8))
+  def(HFN.HORNER_ME,
+    'TOALTSTACK', 'TOALTSTACK', 'TOALTSTACK',
+    HFN.UNP_FWD_PK, 'INVOKE',
     HFN.ME_PK, 'INVOKE',
     8, 'FROMALTSTACK', 'FROMALTSTACK', 'FROMALTSTACK',
     HFN.HORNER_PK, 'INVOKE',
@@ -200,7 +206,7 @@ export function buildHeadDefs(rootLanes) {
     new Uint8Array(0), 'TOALTSTACK',
     'BEGIN',
       4, 'ROLL', 48, 'SPLIT',
-      5, 'ROLL', 2, 'PICK', 'CAT', 'SHA256',
+      5, 'ROLL', B0, 'CAT', 2, 'PICK', 'CAT', 'SHA256',
       7, 'PICK', 'IF',
         'SWAP', 8, 'SPLIT', 'ROT', 'ROT',
         8, 'PICK', FN.CHK_POW, 'INVOKE',
@@ -235,7 +241,7 @@ export function buildHeadDefs(rootLanes) {
     new Uint8Array(0), 'TOALTSTACK',
     'BEGIN',
       4, 'ROLL', 120, 'SPLIT',
-      5, 'ROLL', 2, 'PICK', 'CAT', 'SHA256',
+      5, 'ROLL', B0, 'CAT', 2, 'PICK', 'CAT', 'SHA256',
       FN.SQZ_EF, 'INVOKE',
       2, 'PICK', 2, 'PICK', 2, 'PICK', FN.PK_EF, 'INVOKE',
       'FROMALTSTACK', 'SWAP', 'CAT', 'TOALTSTACK',
@@ -277,8 +283,8 @@ export function buildHeadDefs(rootLanes) {
     5, 'ROLL', 'DROP', 'FROMALTSTACK',
   );
 
-  // 25. EVAL_EQ10 (fast EQ_STEP + skip first MULE by 1!): [a_240B, b_240B] -> [eq0, eq1, eq2]
-  def(FN.EVAL_EQ10,
+  // 25. EVAL_EQ (any var count k >= 2, 24*k bytes): [a_24kB, b_24kB] -> [eq0, eq1, eq2]
+  def(FN.EVAL_EQ,
     24, 'SPLIT', 'TOALTSTACK', 'SWAP', 24, 'SPLIT', 'TOALTSTACK',
     HFN.UNPF_FAST, 'INVOKE', 3, 'ROLL', HFN.UNPF_FAST, 'INVOKE',
     HFN.EQ_STEP, 'INVOKE',
@@ -611,8 +617,11 @@ export function buildHeadDefs(rootLanes) {
     def(FN.EVAL_AIR, ...body);
   }
 
-  // 28. EVAL_NEXT: [x_240B, y_240B] -> [n0, n1, n2]
+  // 28. EVAL_NEXT (11-var row-blinded: next_10(x[0..10], y[0..10]) * eq_1(x[10], y[10])): [x_264B, y_264B] -> [n0, n1, n2]
   def(FN.EVAL_NEXT,
+    240, 'SPLIT', 'TOALTSTACK',
+    'SWAP', 240, 'SPLIT', 'TOALTSTACK',
+    'SWAP',
     1, 0, 0, 0, 0, 0, 7, 'ROLL', 7, 'ROLL',
     'BEGIN',
       24, 'SPLIT', 'TOALTSTACK',
@@ -642,91 +651,94 @@ export function buildHeadDefs(rootLanes) {
       'DUP', 'SIZE', 'NIP', 'NOT',
     'UNTIL',
     '2DROP', FN.ADDE, 'INVOKE',
+    'FROMALTSTACK', HFN.UNPF_FAST, 'INVOKE',
+    'FROMALTSTACK', HFN.UNPF_FAST, 'INVOKE',
+    HFN.EQ_STEP, 'INVOKE', FN.MULE, 'INVOKE',
   );
 
-  // 29. EVAL_W0 (Kronecker-17B stack-resident eq6 + COLSK Horner dot_zc/dot_sh + closed-form sums!):
-  //     [z_360B, r_240B, rp_240B, gamma_24B, beta_24B, eta_24B] -> [w0, w1, w2]
+  // 29. EVAL_W0 (whir-m1-v2 M0=16, X_0=b_sel, X_1..11=row_11, X_12..15=col/lane, spread Libra at X_1..4=0!):
+  //     [z_384B, r_264B, rp_264B, gamma_24B, beta_24B, eta_24B] -> [w0, w1, w2]
   {
     const frame = ['z', 'r', 'rp', 'gm', 'bt', 'et'];
     const dep = (name, extra = 0) => (frame.length - 1 - frame.indexOf(name)) + extra;
     const body = [];
 
-    // colW_gamma * eq10(r, z[0..10])
+    // colW_gamma(z[12..16]) * eq11(r, z[1..12])
     body.push(1, 0, 0, ...getEF(dep('gm', 3), 0));
     for (let b = 0; b < 4; b++) {
       body.push(
-        ...getEF(dep('z', 6), 10 + b), HFN.COLW_STEP, 'INVOKE',
+        ...getEF(dep('z', 6), 12 + b), HFN.COLW_STEP, 'INVOKE',
         ...(b < 3 ? [FN.SQE, 'INVOKE'] : ['2DROP', 'DROP']),
       );
     }
     body.push(
-      dep('r', 3), 'PICK', dep('z', 4), 'PICK', 240, 'SPLIT', 'DROP',
-      FN.EVAL_EQ10, 'INVOKE', FN.MULE, 'INVOKE',
+      dep('r', 3), 'PICK', dep('z', 4), 'PICK', 24, 'SPLIT', 'NIP', 264, 'SPLIT', 'DROP',
+      FN.EVAL_EQ, 'INVOKE', FN.MULE, 'INVOKE',
     );
 
-    // colW_beta * eq10(rp, z[0..10])
-    body.push(...getEF(dep('z', 3), 13), ...oneM, ...getEF(dep('bt', 6), 0));
+    // colW_beta(z[12..16]) * eq11(rp, z[1..12])
+    body.push(...getEF(dep('z', 3), 15), ...oneM, ...getEF(dep('bt', 6), 0));
     for (let b = 0; b < 3; b++) {
       body.push(
-        ...getEF(dep('z', 9), 10 + b), HFN.COLW_STEP, 'INVOKE',
+        ...getEF(dep('z', 9), 12 + b), HFN.COLW_STEP, 'INVOKE',
         ...(b < 2 ? [FN.SQE, 'INVOKE'] : ['2DROP', 'DROP']),
       );
     }
     body.push(
-      dep('rp', 6), 'PICK', dep('z', 7), 'PICK', 240, 'SPLIT', 'DROP',
-      FN.EVAL_EQ10, 'INVOKE', FN.MULE, 'INVOKE',
+      dep('rp', 6), 'PICK', dep('z', 7), 'PICK', 24, 'SPLIT', 'NIP', 264, 'SPLIT', 'DROP',
+      FN.EVAL_EQ, 'INVOKE', FN.MULE, 'INVOKE',
       ...getEF(dep('et', 6), 0), FN.MULE, 'INVOKE',
       FN.ADDE, 'INVOKE',
-      ...getEF(dep('z', 3), 14), ...oneM, FN.MULE, 'INVOKE',
+      ...getEF(dep('z', 3), 0), ...oneM, FN.MULE, 'INVOKE',
       FN.PK_EF, 'INVOKE',
     );
     frame.push('wit');
 
-    // Expand eq6[0..63] directly onto MAIN stack as 17B-slot packed numbers (lanes < 7*P)!
-    body.push(dep('z', 0), 'PICK', 144, 'SPLIT', 'DROP', FN.EXPAND_EQ, 'INVOKE');
-    // Stack: [frame(7), eq6[0](d=63), ..., eq6[50](d=13), eq6[51](d=12), ..., eq6[63](d=0)]
+    // Expand eq6(z[5..11])[0..63] directly onto MAIN stack as 17B-slot packed numbers!
+    body.push(dep('z', 0), 'PICK', 120, 'SPLIT', 'NIP', 144, 'SPLIT', 'DROP', FN.EXPAND_EQ, 'INVOKE');
+    // Stack: [frame(7), eq6[0](63), ..., eq6[55](8), eq6[56](7), ..., eq6[63](0)]
 
-    // sum_eq_zc = 1 - (eq6[0] + sum_{k=51}^{63} eq6[k])  (12 ADDs + 1 UNPK_SK + 1 ONE_M!)
-    for (let k = 0; k < 12; k++) body.push('ADD');         // top = sum(51..63); eq6[0] at depth 51!
+    // sum_eq_zc = 1 - (eq6[0] + sum_{k=56}^{63} eq6[k]) (7 ADDs!)
+    for (let k = 0; k < 7; k++) body.push('ADD');          // top = sum(56..63); eq6[0] at depth 56!
     body.push(
-      51, 'PICK', 'ADD', FN.UNPK_SK, 'INVOKE', ...oneM, FN.PK_EF, 'INVOKE', 'TOALTSTACK', // alt: [sum_eq_zcB]
-      // Save eq6[0] (depth 50)
-      50, 'PICK', FN.UNPK_SK, 'INVOKE', FN.PK_EF, 'INVOKE', 'TOALTSTACK', // alt: [sum_eq_zcB, eq6_0B]
+      56, 'PICK', 'ADD', FN.UNPK_SK, 'INVOKE', ...oneM, FN.PK_EF, 'INVOKE', 'TOALTSTACK', // alt: [sum_eq_zcB]
+      // Save eq6[0] (depth 55)
+      55, 'PICK', FN.UNPK_SK, 'INVOKE', FN.PK_EF, 'INVOKE', 'TOALTSTACK', // alt: [sum_eq_zcB, eq6_0B]
     );
 
-    // sum_eq_sh = sum_{k=1}^{20} eq6[k] (compact loop: 20 B instead of 60 B!)
+    // sum_eq_sh = sum_{k=1}^{22} eq6[k] (eq6[0..55] on stack: eq6[1] at 54, eq6[22] at 33)
     body.push(
-      49, 'PICK', 49,
-      'BEGIN', 'DUP', '1ADD', 'PICK', 'ROT', 'ADD', 'SWAP', '1SUB', 'DUP', 30, 'NUMEQUAL', 'UNTIL',
+      54, 'PICK', 54,
+      'BEGIN', 'DUP', '1ADD', 'PICK', 'ROT', 'ADD', 'SWAP', '1SUB', 'DUP', 33, 'NUMEQUAL', 'UNTIL',
       'DROP', FN.UNPK_SK, 'INVOKE', FN.PK_EF, 'INVOKE', 'TOALTSTACK', // alt: [sum_eq_zcB, eq6_0B, sum_eq_shB]
     );
 
-    // Copy eq6[1..20] onto top of stack (compact loop: 12 B instead of 60 B!)
-    body.push(20, 'BEGIN', 50, 'PICK', 'SWAP', '1SUB', 'DUP', 'NOT', 'UNTIL', 'DROP');
-    // Stack: [frame(7), eq6[0..50](51), eq6_copy[1..20](20)] -> rp is at dep('rp', 71)!
+    // Copy eq6[1..22] onto top of stack
+    body.push(22, 'BEGIN', 55, 'PICK', 'SWAP', '1SUB', 'DUP', 'NOT', 'UNTIL', 'DROP');
+    // Stack: [frame(7), eq6[0..55](56), eq6_copy[1..22](22)] -> rp is at dep('rp', 78)!
     body.push(
-      0, dep('rp', 72), 'PICK',                            // [..., eq_copy[1..20], dot_sh_pk=0, rp_240B]
+      0, dep('rp', 79), 'PICK',
       'BEGIN',
-        'SIZE', 24, 'SUB', 'SPLIT', 'SWAP', 'TOALTSTACK',  // [..., eq1, eq2, dot, rp_iB] | alt: [..., rp_rem']
-        'SWAP', 'TOALTSTACK',                              // [..., eq1, eq2, rp_iB] | alt: [..., rp_rem', dot]
-        HFN.UNPF_FAST, 'INVOKE', FN.COLSK, 'INVOKE',       // [..., eq1, eq2, R0, R1, R2]
-        2, 'PICK', 2, 'PICK', 2, 'PICK', 6, 'ROLL', FN.MUL_COL17_PK, 'INVOKE', // eq2 * rp_i
-        4, 'ROLL', 'ADD',                                  // eq1 + eq2 * rp_i
-        FN.MUL_COL17_PK, 'INVOKE',                         // rp_i * (eq1 + eq2 * rp_i)
-        'FROMALTSTACK', 'ADD',                             // dot'
+        'SIZE', 24, 'SUB', 'SPLIT', 'SWAP', 'TOALTSTACK',
+        'SWAP', 'TOALTSTACK',
+        HFN.UNPF_FAST, 'INVOKE', FN.COLSK, 'INVOKE',
+        2, 'PICK', 2, 'PICK', 2, 'PICK', 6, 'ROLL', FN.MUL_COL17_PK, 'INVOKE',
+        4, 'ROLL', 'ADD',
+        FN.MUL_COL17_PK, 'INVOKE',
+        'FROMALTSTACK', 'ADD',
         'FROMALTSTACK', 'DUP', 'SIZE', 'NIP', 'NOT',
       'UNTIL',
       'DROP', FN.UNPK_SK, 'INVOKE', FN.PK_EF, 'INVOKE', 'TOALTSTACK', // alt: [sum_eq_zcB, eq6_0B, sum_eq_shB, dot_shB]
     );
 
-    // Run dot_zc (Horner deg-5 with COLSK17!), consuming eq6[50..1] right off stack!
-    // Stack: [frame(7), eq6[0..50](51)] -> r is at dep('r', 51)!
+    // Run dot_zc (11 rounds, deg-5 with COLSK17), consuming eq6[55..1] right off stack!
+    // Stack: [frame(7), eq6[0..55](56)] -> r is at dep('r', 56)!
     body.push(
-      0, dep('r', 52), 'PICK',                             // [..., eq6[0..50], dot_zc_pk=0, r_240B]
+      0, dep('r', 57), 'PICK',
       'BEGIN',
         'SIZE', 24, 'SUB', 'SPLIT', 'SWAP', 'TOALTSTACK',
         'SWAP', 'TOALTSTACK',
-        HFN.UNPF_FAST, 'INVOKE', FN.COLSK, 'INVOKE',       // [..., eq1..eq5, R0, R1, R2]
+        HFN.UNPF_FAST, 'INVOKE', FN.COLSK, 'INVOKE',
         2, 'PICK', 2, 'PICK', 2, 'PICK', 6, 'ROLL', FN.MUL_COL17_PK, 'INVOKE', 4, 'ROLL', 'ADD',
         ...[0, 1, 2].flatMap(() => [
           3, 'PICK', 3, 'PICK', 3, 'PICK', 3, 'ROLL', FN.MUL_COL17_PK, 'INVOKE', 4, 'ROLL', 'ADD',
@@ -735,17 +747,15 @@ export function buildHeadDefs(rootLanes) {
         'FROMALTSTACK', 'ADD',
         'FROMALTSTACK', 'DUP', 'SIZE', 'NIP', 'NOT',
       'UNTIL',
-      'DROP', FN.UNPK_SK, 'INVOKE',                        // [frame(7), eq6[0], dot_zc(3)]
-      3, 'ROLL', 'DROP',                                   // [frame(7), dot_zc(3)]
+      'DROP', FN.UNPK_SK, 'INVOKE',
+      3, 'ROLL', 'DROP',
     );
 
-    // Right after `3 ROLL DROP`, stack is: [frame(7), dot_zc(3)] | alt (top->bot): [dot_shB, sum_shB, eq0B, sum_zcB]
     body.push(
-      FN.PK_EF, 'INVOKE',                                  // dot_zcB
-      'FROMALTSTACK', 'FROMALTSTACK', 'FROMALTSTACK', 'FROMALTSTACK', // dot_shB, sum_shB, eq0B, sum_zcB
+      FN.PK_EF, 'INVOKE',
+      'FROMALTSTACK', 'FROMALTSTACK', 'FROMALTSTACK', 'FROMALTSTACK',
     );
     frame.push('dot_zc', 'dot_sh', 'sum_sh', 'eq0', 'sum_zc');
-    // etas = [eta2, eta3, eta4, eta5] (96B)
     body.push(
       ...getEF(dep('et', 0), 0), FN.SQE, 'INVOKE',
       2, 'PICK', 2, 'PICK', 2, 'PICK', FN.PK_EF, 'INVOKE', 'TOALTSTACK',
@@ -759,49 +769,47 @@ export function buildHeadDefs(rootLanes) {
     );
     frame.push('etas');
 
-    // zc_acc * (1 - z[6]) = (eta2*(1024*eq0 + 512*sum_zc) + eta3*(eq0 + dot_zc)) * (1 - z[6])
+    // zc_acc * (1 - z[11]) = (eta2*(2048*eq0 + 1024*sum_zc) + eta3*(eq0 + dot_zc)) * (1 - z[11])
     body.push(
-      ...getEF(dep('eq0', 0), 0), 1024, FN.MULF, 'INVOKE',
-      ...getEF(dep('sum_zc', 3), 0), 512, FN.MULF, 'INVOKE', FN.ADDE, 'INVOKE',
+      ...getEF(dep('eq0', 0), 0), 2048, FN.MULF, 'INVOKE',
+      ...getEF(dep('sum_zc', 3), 0), 1024, FN.MULF, 'INVOKE', FN.ADDE, 'INVOKE',
       ...getEF(dep('etas', 3), 0), FN.MULE, 'INVOKE',
       ...getEF(dep('eq0', 3), 0),
       ...getEF(dep('dot_zc', 6), 0), FN.ADDE, 'INVOKE',
       ...getEF(dep('etas', 6), 1), FN.MULE, 'INVOKE',
       FN.ADDE, 'INVOKE',
-      ...getEF(dep('z', 3), 6), ...oneM, FN.MULE, 'INVOKE',
+      ...getEF(dep('z', 3), 11), ...oneM, FN.MULE, 'INVOKE',
     );
-    // sh_acc * z[6] = (eta4*(1024*eq0 + 512*sum_sh) + eta5*(eq0 + dot_sh)) * z[6]
+    // sh_acc * z[11] = (eta4*(2048*eq0 + 1024*sum_sh) + eta5*(eq0 + dot_sh)) * z[11]
     body.push(
-      ...getEF(dep('eq0', 3), 0), 1024, FN.MULF, 'INVOKE',
-      ...getEF(dep('sum_sh', 6), 0), 512, FN.MULF, 'INVOKE', FN.ADDE, 'INVOKE',
+      ...getEF(dep('eq0', 3), 0), 2048, FN.MULF, 'INVOKE',
+      ...getEF(dep('sum_sh', 6), 0), 1024, FN.MULF, 'INVOKE', FN.ADDE, 'INVOKE',
       ...getEF(dep('etas', 6), 2), FN.MULE, 'INVOKE',
       ...getEF(dep('eq0', 6), 0),
       ...getEF(dep('dot_sh', 9), 0), FN.ADDE, 'INVOKE',
       ...getEF(dep('etas', 9), 3), FN.MULE, 'INVOKE',
       FN.ADDE, 'INVOKE',
-      ...getEF(dep('z', 6), 6), FN.MULE, 'INVOKE',
+      ...getEF(dep('z', 6), 11), FN.MULE, 'INVOKE',
       FN.ADDE, 'INVOKE',
     );
 
-    for (const zi of [7, 8, 9, 12, 13]) {
+    for (const zi of [1, 2, 3, 4, 14, 15]) {
       body.push(...getEF(dep('z', 3), zi), ...oneM, FN.MULE, 'INVOKE');
     }
-    body.push(...getEF(dep('z', 3), 14), FN.MULE, 'INVOKE');
-    // lane = u + X*((1-z11) - u) + X^2*((1-z10) - u), where u = (1-z10)*(1-z11) (1 MULE instead of 6!)
+    body.push(...getEF(dep('z', 3), 0), FN.MULE, 'INVOKE');
+    // lane = u + X*((1-z13) - u) + X^2*((1-z12) - u), where u = (1-z12)*(1-z13)
     body.push(
-      ...getEF(dep('z', 3), 10), ...oneM,                  // [acc(3), a=1-z10(3)]
-      ...getEF(dep('z', 6), 11), ...oneM,                  // [acc(3), a(3), b=1-z11(3)]
+      ...getEF(dep('z', 3), 12), ...oneM,
+      ...getEF(dep('z', 6), 13), ...oneM,
       5, 'PICK', 5, 'PICK', 5, 'PICK',
-      5, 'PICK', 5, 'PICK', 5, 'PICK', FN.MULE, 'INVOKE',  // [acc(3), a(3), b(3), u(3)]
-      // v = b - u -> X*v = [7*v2%P, v0, v1]
+      5, 'PICK', 5, 'PICK', 5, 'PICK', FN.MULE, 'INVOKE',
       5, 'ROLL', 5, 'ROLL', 5, 'ROLL',
-      5, 'PICK', 5, 'PICK', 5, 'PICK', FN.SUBE, 'INVOKE',  // [acc(3), a(3), u(3), v0, v1, v2]
-      7, 'MUL', P, 'MOD', 'ROT', 'ROT',                    // [acc(3), a(3), u(3), 7v2, v0, v1]
-      // w = a - u -> X^2*w = [7*w1%P, 7*w2%P, w0]
+      5, 'PICK', 5, 'PICK', 5, 'PICK', FN.SUBE, 'INVOKE',
+      7, 'MUL', P, 'MOD', 'ROT', 'ROT',
       8, 'ROLL', 8, 'ROLL', 8, 'ROLL',
-      8, 'PICK', 8, 'PICK', 8, 'PICK', FN.SUBE, 'INVOKE',  // [acc(3), u(3), Xv(3), w0, w1, w2]
-      7, 'MUL', P, 'MOD', 'SWAP', 7, 'MUL', P, 'MOD', 'SWAP', 'ROT', // [7w1, 7w2, w0]!
-      FN.ADDE, 'INVOKE', FN.ADDE, 'INVOKE',                // [acc(3), lane(3)]
+      8, 'PICK', 8, 'PICK', 8, 'PICK', FN.SUBE, 'INVOKE',
+      7, 'MUL', P, 'MOD', 'SWAP', 7, 'MUL', P, 'MOD', 'SWAP', 'ROT',
+      FN.ADDE, 'INVOKE', FN.ADDE, 'INVOKE',
       FN.MULE, 'INVOKE',
       ...getEF(dep('wit', 3), 0), FN.ADDE, 'INVOKE',
     );
@@ -812,8 +820,8 @@ export function buildHeadDefs(rootLanes) {
     def(FN.EVAL_W0, ...body);
   }
 
-  // 30. EVAL_EQ_POW10_EF (fast EQ_STEP!): [z0, z1, z2, r1_240B] -> [eq0, eq1, eq2]
-  def(FN.EVAL_EQ_POW10_EF,
+  // 30. EVAL_EQ_POW11_EF (fast EQ_STEP!): [z0, z1, z2, r1_264B] -> [eq0, eq1, eq2]
+  def(FN.EVAL_EQ_POW11_EF,
     1, 0, 0, 6, 'ROLL', 6, 'ROLL', 6, 'ROLL', 6, 'ROLL',
     'BEGIN',
       24, 'SPLIT', 'TOALTSTACK', HFN.UNPF_FAST, 'INVOKE',  // [acc(3), z(3), r_j(3)] | alt: [r_rem']

@@ -1,5 +1,6 @@
 //! Pure-Rust FIPS 180-4 SHA-256, CashVM-aligned Fiat-Shamir Transcript, and parallel PoW grinder.
 
+#[cfg(not(target_arch = "wasm32"))]
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use crate::field::{EF, F, P};
 
@@ -91,16 +92,17 @@ pub fn sha256(data: &[u8]) -> [u8; 32] {
     out
 }
 
-/// Fast single-block SHA-256 of exactly 40 bytes (32-byte state || 8-byte u64le nonce) for PoW.
+/// Fast single-block SHA-256 of exactly 41 bytes (32-byte state || 0x03 || 8-byte u64le nonce) for PoW.
 #[inline(always)]
-pub fn sha256_40(state_in: &[u8; 32], nonce: u64) -> [u8; 32] {
+pub fn sha256_41(state_in: &[u8; 32], nonce: u64) -> [u8; 32] {
     let mut block = [0u8; 64];
     block[0..32].copy_from_slice(state_in);
-    block[32..40].copy_from_slice(&nonce.to_le_bytes());
-    block[40] = 0x80;
-    // 40 * 8 = 320 = 0x140 bits
+    block[32] = 0x03;
+    block[33..41].copy_from_slice(&nonce.to_le_bytes());
+    block[41] = 0x80;
+    // 41 * 8 = 328 = 0x148 bits
     block[62] = 0x01;
-    block[63] = 0x40;
+    block[63] = 0x48;
     let mut st = H0;
     compress(&mut st, &block);
     let mut out = [0u8; 32];
@@ -130,25 +132,27 @@ pub fn sha256_pair(left: &[u8; 32], right: &[u8; 32]) -> [u8; 32] {
     out
 }
 
-/// CashVM-aligned SHA-256 Fiat-Shamir Transcript.
-/// Every operation is 1 minimal CashVM opcode sequence:
-///   - observe(msg): st = SHA256(st || msg)
-///   - squeeze_ef(): st = SHA256(st || 0x01); return [u64le(st[0..8])%p, u64le(st[8..16])%p, u64le(st[16..24])%p]
-///   - squeeze_queries(n, mask): for b=0..ceil(n/8): h = SHA256(st || [0x02, b]); extract u32le & mask; st = last h
-///   - pow(bits): h = SHA256(st || nonce_u64le); require u32le(h[0..4]) < (1 << (32 - bits)); st = h
+/// CashVM-aligned SHA-256 Fiat-Shamir Transcript (whir-m1-v2, domain-separated + bias-free rejection sampling).
+/// Every operation uses an explicit 1-byte domain-separation tag:
+///   - init(header): st = SHA256(header)  (binds "whir-m1-v2" + full geometry/ZK/PoW WhirConfig)
+///   - observe(msg): st = SHA256(st || 0x00 || msg)
+///   - squeeze_ef(): loop { st = SHA256(st || 0x01); v0,v1,v2 = u64le(st[0..24]); if max(v0,v1,v2) < P { return EF([v0,v1,v2]); } }
+///   - squeeze_queries(n, mask): for b=0..ceil(n/8): h = SHA256(base_st || [0x02, b]); extract u32le & mask; st = last h
+///   - pow(bits): h = SHA256(st || 0x03 || nonce_u64le); require u32le(h[0..4]) < (1 << (32 - bits)); st = h
 #[derive(Clone, Debug)]
 pub struct Transcript {
     pub st: [u8; 32],
 }
 
 impl Transcript {
-    pub fn new() -> Self {
-        Self { st: sha256(b"whir-m1-v1") }
+    pub fn new(domain_header: &[u8]) -> Self {
+        Self { st: sha256(domain_header) }
     }
 
     pub fn observe_bytes(&mut self, msg: &[u8]) {
-        let mut buf = Vec::with_capacity(32 + msg.len());
+        let mut buf = Vec::with_capacity(33 + msg.len());
         buf.extend_from_slice(&self.st);
+        buf.push(0x00);
         buf.extend_from_slice(msg);
         self.st = sha256(&buf);
     }
@@ -158,8 +162,9 @@ impl Transcript {
     }
 
     pub fn observe_efs(&mut self, vals: &[EF]) {
-        let mut buf = Vec::with_capacity(32 + vals.len() * 24);
+        let mut buf = Vec::with_capacity(33 + vals.len() * 24);
         buf.extend_from_slice(&self.st);
+        buf.push(0x00);
         for &v in vals {
             buf.extend_from_slice(&v.to_le_bytes());
         }
@@ -167,24 +172,30 @@ impl Transcript {
     }
 
     pub fn observe_base_slice(&mut self, vals: &[F]) {
-        let mut buf = Vec::with_capacity(32 + vals.len() * 8);
+        let mut buf = Vec::with_capacity(33 + vals.len() * 8);
         buf.extend_from_slice(&self.st);
+        buf.push(0x00);
         for &v in vals {
             buf.extend_from_slice(&v.to_le_bytes());
         }
         self.st = sha256(&buf);
     }
 
+    /// Exact bias-free rejection sampling over F_{p^3} (Pr[reject] ~ 3 * 2^-32 per call).
     pub fn squeeze_ef(&mut self) -> EF {
-        let mut buf = [0u8; 33];
-        buf[0..32].copy_from_slice(&self.st);
-        buf[32] = 0x01;
-        let h = sha256(&buf);
-        self.st = h;
-        let c0 = F::new(u64::from_le_bytes(h[0..8].try_into().unwrap()) % P);
-        let c1 = F::new(u64::from_le_bytes(h[8..16].try_into().unwrap()) % P);
-        let c2 = F::new(u64::from_le_bytes(h[16..24].try_into().unwrap()) % P);
-        EF([c0, c1, c2])
+        loop {
+            let mut buf = [0u8; 33];
+            buf[0..32].copy_from_slice(&self.st);
+            buf[32] = 0x01;
+            let h = sha256(&buf);
+            self.st = h;
+            let v0 = u64::from_le_bytes(h[0..8].try_into().unwrap());
+            let v1 = u64::from_le_bytes(h[8..16].try_into().unwrap());
+            let v2 = u64::from_le_bytes(h[16..24].try_into().unwrap());
+            if v0 < P && v1 < P && v2 < P {
+                return EF([F::new(v0), F::new(v1), F::new(v2)]);
+            }
+        }
     }
 
     pub fn squeeze_queries(&mut self, count: usize, mask: u32) -> Vec<usize> {
@@ -216,7 +227,7 @@ impl Transcript {
             return true;
         }
         assert!(bits <= 28);
-        let h = sha256_40(&self.st, nonce);
+        let h = sha256_41(&self.st, nonce);
         let v = u32::from_le_bytes(h[0..4].try_into().unwrap());
         let thresh = 1u32 << (32 - bits);
         if v < thresh {
@@ -235,11 +246,11 @@ impl Transcript {
         let thresh = 1u32 << (32 - bits);
         let st = self.st;
 
-        // Fast single-thread path for small bits
-        if bits <= 18 {
+        #[cfg(target_arch = "wasm32")]
+        {
             let mut nonce = 0u64;
             loop {
-                let h = sha256_40(&st, nonce);
+                let h = sha256_41(&st, nonce);
                 let v = u32::from_le_bytes(h[0..4].try_into().unwrap());
                 if v < thresh {
                     self.st = h;
@@ -249,36 +260,53 @@ impl Transcript {
             }
         }
 
-        // Parallel deterministic-lowest-nonce (or fast first-found) grind across all threads
-        let n_threads = std::thread::available_parallelism().map(|n| n.get()).unwrap_or(4);
-        let found = AtomicBool::new(false);
-        let best_nonce = AtomicU64::new(u64::MAX);
-        let chunk_size: u64 = 1 << 16;
-        let next_chunk = AtomicU64::new(0);
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            // Fast single-thread path for small bits
+            if bits <= 18 {
+                let mut nonce = 0u64;
+                loop {
+                    let h = sha256_41(&st, nonce);
+                    let v = u32::from_le_bytes(h[0..4].try_into().unwrap());
+                    if v < thresh {
+                        self.st = h;
+                        return nonce;
+                    }
+                    nonce += 1;
+                }
+            }
 
-        std::thread::scope(|s| {
-            for _ in 0..n_threads {
-                s.spawn(|| {
-                    while !found.load(Ordering::Relaxed) {
-                        let start = next_chunk.fetch_add(chunk_size, Ordering::Relaxed);
-                        let end = start + chunk_size;
-                        for nonce in start..end {
-                            let h = sha256_40(&st, nonce);
-                            let v = u32::from_le_bytes(h[0..4].try_into().unwrap());
-                            if v < thresh {
-                                best_nonce.fetch_min(nonce, Ordering::Relaxed);
-                                found.store(true, Ordering::Relaxed);
-                                return;
+            // Parallel deterministic-lowest-nonce grind across all threads
+            let n_threads = std::thread::available_parallelism().map(|n| n.get()).unwrap_or(4);
+            let found = AtomicBool::new(false);
+            let best_nonce = AtomicU64::new(u64::MAX);
+            let chunk_size: u64 = 1 << 16;
+            let next_chunk = AtomicU64::new(0);
+
+            std::thread::scope(|s| {
+                for _ in 0..n_threads {
+                    s.spawn(|| {
+                        while !found.load(Ordering::Relaxed) {
+                            let start = next_chunk.fetch_add(chunk_size, Ordering::Relaxed);
+                            let end = start + chunk_size;
+                            for nonce in start..end {
+                                let h = sha256_41(&st, nonce);
+                                let v = u32::from_le_bytes(h[0..4].try_into().unwrap());
+                                if v < thresh {
+                                    best_nonce.fetch_min(nonce, Ordering::Relaxed);
+                                    found.store(true, Ordering::Relaxed);
+                                    return;
+                                }
                             }
                         }
-                    }
-                });
-            }
-        });
+                    });
+                }
+            });
 
-        let nonce = best_nonce.load(Ordering::Relaxed);
-        assert!(self.verify_pow(bits, nonce));
-        nonce
+            let nonce = best_nonce.load(Ordering::Relaxed);
+            assert!(self.verify_pow(bits, nonce));
+            nonce
+        }
     }
 }
 
@@ -313,8 +341,9 @@ pub fn self_test() {
     both.extend_from_slice(&a);
     both.extend_from_slice(&b);
     assert_eq!(sha256_pair(&a, &b), sha256(&both));
-    let mut m40 = Vec::new();
-    m40.extend_from_slice(&a);
-    m40.extend_from_slice(&123456789u64.to_le_bytes());
-    assert_eq!(sha256_40(&a, 123456789), sha256(&m40));
+    let mut m41 = Vec::new();
+    m41.extend_from_slice(&a);
+    m41.push(0x03);
+    m41.extend_from_slice(&123456789u64.to_le_bytes());
+    assert_eq!(sha256_41(&a, 123456789), sha256(&m41));
 }

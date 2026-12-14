@@ -16,24 +16,32 @@ impl MerkleTree {
         let mut layers = Vec::with_capacity(height + 1);
         layers.push(leaf_hashes);
 
+        #[cfg(not(target_arch = "wasm32"))]
         let n_threads = std::thread::available_parallelism().map(|x| x.get()).unwrap_or(4);
         for lvl in 0..height {
             let prev = &layers[lvl];
             let next_len = prev.len() / 2;
             let mut next = vec![[0u8; 32]; next_len];
-            if next_len >= 4096 {
-                let chunk = (next_len + n_threads - 1) / n_threads;
-                std::thread::scope(|s| {
-                    for (t_idx, out_chunk) in next.chunks_mut(chunk).enumerate() {
-                        let start = t_idx * chunk;
-                        s.spawn(move || {
-                            for (k, dst) in out_chunk.iter_mut().enumerate() {
-                                let idx = start + k;
-                                *dst = sha256_pair(&prev[2 * idx], &prev[2 * idx + 1]);
-                            }
-                        });
-                    }
-                });
+            #[cfg(not(target_arch = "wasm32"))]
+            let use_par = next_len >= 4096;
+            #[cfg(target_arch = "wasm32")]
+            let use_par = false;
+            if use_par {
+                #[cfg(not(target_arch = "wasm32"))]
+                {
+                    let chunk = (next_len + n_threads - 1) / n_threads;
+                    std::thread::scope(|s| {
+                        for (t_idx, out_chunk) in next.chunks_mut(chunk).enumerate() {
+                            let start = t_idx * chunk;
+                            s.spawn(move || {
+                                for (k, dst) in out_chunk.iter_mut().enumerate() {
+                                    let idx = start + k;
+                                    *dst = sha256_pair(&prev[2 * idx], &prev[2 * idx + 1]);
+                                }
+                            });
+                        }
+                    });
+                }
             } else {
                 for idx in 0..next_len {
                     next[idx] = sha256_pair(&prev[2 * idx], &prev[2 * idx + 1]);

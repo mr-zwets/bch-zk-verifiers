@@ -1,10 +1,11 @@
 // End-to-end BCH-2026 verification test (unpatched + patched BCHN libauth, bchStd + bchCons,
-// whole-tx verifyTx + comprehensive on-chain tamper rejection suite) on REAL 130.64-bit M1 WHIR proofs!
+// whole-tx verifyTx + comprehensive on-chain tamper rejection suite) on REAL 131.51-bit Full-ZK M1 WHIR v2 proofs!
 import fs from 'node:fs';
 import {buildProgram, buildSpendTx} from './tx.mjs';
 import {evaluateTx, verifyTx, hasPatchedLibauth} from './lib/vm.mjs';
 import {ctxOf} from './lib/ctx.mjs';
 import {fromHex, pushes} from './lib/asm.mjs';
+import {P, u64le} from './lib/js_ref.mjs';
 
 const jpath = process.argv[2] || '/tmp/whir-m1-prod-00.json';
 const vec = JSON.parse(fs.readFileSync(jpath, 'utf8'));
@@ -20,6 +21,11 @@ const outputs = [
 const computedCtx = ctxOf(outputs);
 if (computedCtx.hex !== vec.ctxHex) {
   throw new Error(`CTX mismatch: ${computedCtx.hex} != ${vec.ctxHex}`);
+}
+for (let k = 0; k < 4; k++) {
+  if (computedCtx.lanes[k] >= (1n << 56n)) {
+    throw new Error(`CTX lane ${k} >= 2^56`);
+  }
 }
 
 const rootLanes = vec.root.map(BigInt);
@@ -93,19 +99,23 @@ function expectReject(label, mutFn) {
   };
   const r1 = verifyTx('bchStd', t2);
   const r2 = verifyTx('bchCons', t2);
-  if (r1 === true || r2 === true) {
-    console.error(`[FAIL] Tamper "${label}" was ACCEPTED! (std=${r1}, cons=${r2})`);
+  const r3 = hasPatchedLibauth ? verifyTx('bchStdPatched', t2) : false;
+  const r4 = hasPatchedLibauth ? verifyTx('bchConsPatched', t2) : false;
+  if (r1 === true || r2 === true || r3 === true || r4 === true) {
+    console.error(`[FAIL] Tamper "${label}" was ACCEPTED! (std=${r1}, cons=${r2}, stdP=${r3}, consP=${r4})`);
     process.exit(1);
   }
   console.log(`  [PASS] Rejected tamper: ${label}`);
 }
 
 expectReject('wrong output satoshis (CTX mismatch)', (_, outs) => { outs[0].valueSatoshis += 1n; });
+expectReject('extra output added (CTX mismatch)', (_, outs) => { outs.push({lockingBytecode: fromHex('51'), valueSatoshis: 1000n}); });
 expectReject('tampered NF byte in HEAD', (its) => { its[0][0][0] ^= 1; });
+expectReject('non-canonical lane-0 >= P in HEAD Zerocheck coeff', (its) => { its[0][1].set(u64le(P), 56); });
 expectReject('tampered Zerocheck coeff in HEAD', (its) => { its[0][1][56] ^= 1; });
-expectReject('tampered Shift SC coeff in HEAD', (its) => { its[0][1][1880] ^= 1; });
-expectReject('tampered PoW nonce in HEAD', (its) => { its[0][1][2456] ^= 1; });
-expectReject('tampered final poly coeff in HEAD', (its) => { its[0][2][180] ^= 1; });
+expectReject('tampered Shift SC coeff in HEAD', (its) => { its[0][1][2000] ^= 1; });
+expectReject('tampered PoW nonce in HEAD', (its) => { its[0][1][2624] ^= 1; });
+expectReject('tampered final poly coeff in HEAD', (its) => { its[0][2][230] ^= 1; });
 expectReject('tampered F_FIN_V in CODE AUX72', (its) => { its[1][1][0] ^= 1; });
 expectReject('tampered AIR_V in CODE AUX72', (its) => { its[1][1][24] ^= 1; });
 expectReject('tampered W0_V in CODE AUX72', (its) => { its[1][1][48] ^= 1; });
@@ -114,8 +124,9 @@ expectReject('tampered PW0 in TREE-0p0', (its) => { its[2][0][24] ^= 1; });
 expectReject('tampered Tree 0 leaf in TREE-0p0', (its) => { its[2][1][0] ^= 1; });
 expectReject('tampered Tree 0 sibling in TREE-0p0', (its) => { its[2][2][0] ^= 1; });
 expectReject('tampered Tree 1 leaf in TREE-1p0', (its) => { its[4][0][0] ^= 1; });
+expectReject('non-canonical lane-0 >= P in Tree 1 leaf', (its) => { its[4][0].set(u64le(P), 0); });
 expectReject('tampered Tree 1 sibling in TREE-1p1', (its) => { its[5][1][0] ^= 1; });
 expectReject('tampered CODE blob byte', (its) => { its[1][0][10] ^= 1; });
 expectReject('foreign locking bytecode on In 5', (_, __, src) => { src[5].lockingBytecode = fromHex('51'); });
 
-console.log('\nALL HONEST & TAMPER BCH-2026 WHOLE-TX TESTS PASSED!');
+console.log('\nALL HONEST & 20/20 TAMPER BCH-2026 WHOLE-TX TESTS PASSED!');

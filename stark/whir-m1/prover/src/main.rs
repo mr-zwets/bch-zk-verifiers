@@ -17,10 +17,13 @@ use std::env;
 use std::fs;
 use std::time::Instant;
 
-use field::F;
-use m1::{build_trace, build_tree_witness, ctx_lanes_from_hash, PublicInputs};
+use field::{EF, F};
+use m1::{build_trace, build_tree_witness, ctx_lanes_from_hash, PublicInputs, N_COLS, N_ROWS};
 use sha256::{hex_decode, hex_encode, sha256};
-use whir::{prove_m1, verify_m1, WhirConfig};
+use whir::{
+    build_eq_table, inspect_proof_transcript, prove_m1, verify_m1, WhirConfig,
+    K0, K1, LB0, LB1, M0, M1, M_FINAL, Q0, Q1,
+};
 
 fn parse_ctx_hex(hex_str: &str) -> [F; 4] {
     let bytes = hex_decode(hex_str);
@@ -90,14 +93,14 @@ fn run_self_test() {
     assert!(verify_m1(&bad_p, &pub0, cfg).is_err(), "bad ZC coeff must reject");
 
     // 5. Tampered OOD eval
+    // rt0(32) + h_zc(24) + zc(11*120=1320) + evals(600) + h_sh(24) + sh(11*48=528) + sh48(48) + r0_sc(5*(48+8)=280) + rt1(32) = 2888
     let mut bad_p = proof.clone();
-    // rt0(32) + h_zc(24) + zc(1200) + evals(576) + v_g_zc(24) + h_sh(24) + sh(480) + sh_val(24) + v_g_sh(24) + r0_sc(5*(48+8)=280) + rt1(32) = 2720
-    bad_p[2720] ^= 1;
+    bad_p[2888] ^= 1;
     assert!(verify_m1(&bad_p, &pub0, cfg).is_err(), "bad OOD must reject");
 
-    // 6. Tampered PoW nonce (R0 fold 0 PoW at offset 32+24+1200+576+24+24+480+48+48 = 2456)
+    // 6. Tampered PoW nonce (R0 fold 0 PoW at offset 32+24+1320+600+24+528+48+48 = 2624)
     let mut bad_p = proof.clone();
-    bad_p[2456] ^= 1;
+    bad_p[2624] ^= 1;
     assert!(verify_m1(&bad_p, &pub0, cfg).is_err(), "bad PoW must reject");
 
     // 7. Tampered Merkle sibling (last byte of proof = Tree 1 last sibling)
@@ -114,15 +117,13 @@ fn run_self_test() {
 
     // 9. Tampered final poly
     let mut bad_p = proof.clone();
-    let fp_off = proof.len() - stats.tree1_bytes - stats.tree0_bytes - 8 - 7 * 48 - stats.final_poly_bytes;
+    let fp_off = proof.len() - stats.tree1_bytes - stats.tree0_bytes - 8 - M_FINAL * 48 - stats.final_poly_bytes;
     bad_p[fp_off] ^= 1;
     assert!(verify_m1(&bad_p, &pub0, cfg).is_err(), "bad final poly must reject");
 
     // 10. Tampered witness trace cell (prover runs honestly on defective trace)
     let mut bad_trace = trace0.clone();
     bad_trace[100] = bad_trace[100].add(F::ONE);
-    // Note: in release mode debug_asserts are off, so prove_m1 produces a defective proof that verifier MUST reject
-    // Test directly by verifying a trace tamper breaks AIR check; if compiled with -O (debug_assertions off), also run prove_m1!
     if !cfg!(debug_assertions) {
         let (def_proof, _) = prove_m1(&bad_trace, &pub0, 146965675547963, cfg);
         assert!(verify_m1(&def_proof, &pub0, cfg).is_err(), "tampered trace proof must reject");
@@ -137,7 +138,124 @@ fn run_self_test() {
     let pub_wrong_tree = PublicInputs { root: w0.root, nf: w_t1.nf, ctx: ctx0 };
     assert!(verify_m1(&proof_t1, &pub_wrong_tree, cfg).is_err(), "T1 proof must reject against T0 root");
 
-    println!("[PASS] All 11 negative tamper/defect/other-tree rejection tests passed!");
+    // 12. m3: CTX lane >= 2^56 must reject
+    let mut bad_ctx_pub = pub0.clone();
+    bad_ctx_pub.ctx[0] = F(1u64 << 56);
+    assert!(verify_m1(&proof, &bad_ctx_pub, cfg).is_err(), "CTX >= 2^56 must reject");
+
+    // 13. M3: Wrong WhirConfig (domain header binding) must reject
+    let wrong_cfg = WhirConfig { fold_pow: [7, 8], query_pow: [8, 8] };
+    assert!(verify_m1(&proof, &pub0, wrong_cfg).is_err(), "wrong WhirConfig must reject");
+
+    println!("[PASS] All 13 negative tamper/defect/CTX/config/other-tree rejection tests passed!");
+
+    // === Mandatory Empirical B1/B2/B3 Zero-Knowledge Regression Tests ===
+    // Prove note 318 with two distinct seeds, and prove note 959 (same tree T0).
+    let (proof_seed2, _) = prove_m1(&trace0, &pub0, 999888777666555, cfg);
+    verify_m1(&proof_seed2, &pub0, cfg).expect("second seed proof MUST verify");
+
+    let w959 = build_tree_witness(0, 959);
+    let pub959 = PublicInputs { root: w959.root, nf: w959.nf, ctx: ctx0 };
+    let trace959 = build_trace(&w959);
+    let (proof959, _) = prove_m1(&trace959, &pub959, 146965675547963, cfg);
+    verify_m1(&proof959, &pub959, cfg).expect("note 959 proof MUST verify");
+
+    let view1 = inspect_proof_transcript(&proof, &pub0, cfg);
+    let view2 = inspect_proof_transcript(&proof_seed2, &pub0, cfg);
+    let view959 = inspect_proof_transcript(&proof959, &pub959, cfg);
+
+    // B1 De-anonymization regression test:
+    // Invert 7-bit Mobius on a_final[0..128] -> f_final_evals[0..128], and compare against unblinded
+    // witness folds of BOTH note 318 and note 959 (including public Merkle path slots 8..31!).
+    let inv_mobius_7 = |mono: &[EF]| -> Vec<EF> {
+        let mut ev = mono.to_vec();
+        for bit in 0..M_FINAL {
+            let step = 1 << bit;
+            for base in (0..(1 << M_FINAL)).step_by(step << 1) {
+                for j in 0..step {
+                    ev[base + j + step] = ev[base + j + step].add(ev[base + j]);
+                }
+            }
+        }
+        ev
+    };
+    let check_b1_no_match = |view: &whir::ProofTranscriptView, tr_cand: &[F], label: &str| {
+        let f_fin = inv_mobius_7(&view.a_final);
+        // Unblinded fold of witness rows over X_1..8 (8 row bits = 256 rows per block) with (alphas0[1..5], alphas1[0..4])
+        let mut row_a = [EF::ZERO; 8];
+        row_a[0..4].copy_from_slice(&view.alphas0[1..5]);
+        row_a[4..8].copy_from_slice(&view.alphas1[0..4]);
+        let eq8 = build_eq_table(&row_a);
+        let one_m_a0 = EF::ONE.sub(view.alphas0[0]);
+        let mut matches = 0usize;
+        for col in 0..N_COLS {
+            for blk in 0..4 {
+                // block blk covers rows [256*blk .. 256*blk + 255] (blk=1,2,3 are slots 8..31 public Merkle path!)
+                let mut unblinded = EF::ZERO;
+                for r_lo in 0..256 {
+                    let row = 256 * blk + r_lo;
+                    unblinded = unblinded.add(eq8[r_lo].scale(tr_cand[col * N_ROWS + row]));
+                }
+                let scaled = unblinded.mul(one_m_a0);
+                let fin_idx = (col << 3) | blk; // X_9..10=blk, X_11=0 (wit half), X_12..15=col
+                if f_fin[fin_idx] == unblinded || f_fin[fin_idx] == scaled {
+                    matches += 1;
+                }
+            }
+        }
+        assert_eq!(matches, 0, "B1 LEAK detected against {}: {} matches!", label, matches);
+    };
+    check_b1_no_match(&view1, &trace0, "note 318 (self)");
+    check_b1_no_match(&view1, &trace959, "note 959 (cross)");
+    check_b1_no_match(&view959, &trace959, "note 959 (self)");
+
+    // B2 Outer evaluation blinding regression test:
+    // Verify NONE of s_eval[0..8], u_eval[0..8], sn_eval[0..8] equal the unblinded witness MLE at r_zc[0..10]!
+    let eq_r10 = build_eq_table(&view1.r_zc[0..10]);
+    for c in 0..8 {
+        let mut sw = EF::ZERO;
+        let mut uw = EF::ZERO;
+        let mut snw = EF::ZERO;
+        for row in 0..N_ROWS {
+            sw = sw.add(eq_r10[row].scale(trace0[c * N_ROWS + row]));
+            uw = uw.add(eq_r10[row].scale(trace0[(8 + c) * N_ROWS + row]));
+            snw = snw.add(eq_r10[row].scale(trace0[c * N_ROWS + ((row + 1) & 1023)]));
+        }
+        assert_ne!(view1.s_eval[c], sw, "B2 LEAK: s_eval[{}] equals unblinded witness!", c);
+        assert_ne!(view1.u_eval[c], uw, "B2 LEAK: u_eval[{}] equals unblinded witness!", c);
+        assert_ne!(view1.sn_eval[c], snw, "B2 LEAK: sn_eval[{}] equals unblinded witness!", c);
+    }
+    let eq_rp10 = build_eq_table(&view1.r_prime[0..10]);
+    let mut unblinded_shift = EF::ZERO;
+    let mut bp = EF::ONE;
+    for c in 0..8 {
+        let mut sc = EF::ZERO;
+        for row in 0..N_ROWS {
+            sc = sc.add(eq_rp10[row].scale(trace0[c * N_ROWS + row]));
+        }
+        unblinded_shift = unblinded_shift.add(bp.mul(sc));
+        bp = bp.mul(view1.beta_sh);
+    }
+    assert_ne!(view1.sigma_shift, unblinded_shift, "B2 LEAK: sigma_shift equals unblinded witness!");
+
+    // B1/B2/B3 Independent-seed unlinkability test: same note + same public inputs, different zk_seed!
+    for c in 0..8 {
+        assert_ne!(view1.s_eval[c], view2.s_eval[c], "s_eval not seed-independent");
+        assert_ne!(view1.u_eval[c], view2.u_eval[c], "u_eval not seed-independent");
+        assert_ne!(view1.sn_eval[c], view2.sn_eval[c], "sn_eval not seed-independent");
+    }
+    assert_ne!(view1.sigma_shift, view2.sigma_shift, "sigma_shift not seed-independent");
+    assert_ne!(view1.y_ood, view2.y_ood, "y_ood not seed-independent");
+    for i in 0..view1.a_final.len() {
+        assert_ne!(view1.a_final[i], view2.a_final[i], "a_final[{}] not seed-independent", i);
+    }
+    for j in 0..K0 {
+        assert_ne!(view1.r0_sc[j], view2.r0_sc[j], "WHIR R0 sc round {} not seed-independent", j);
+    }
+    for j in 0..K1 {
+        assert_ne!(view1.r1_sc[j], view2.r1_sc[j], "WHIR R1 sc round {} not seed-independent", j);
+    }
+    println!("[PASS] Empirical B1/B2/B3 ZK regression tests passed (0/128 a_final matches, 0/24 outer eval matches, 100% seed-independent)!");
     if let Some(rss) = peak_rss_kb() {
         println!("[INFO] Peak RSS: {:.1} MB", (rss as f64) / 1024.0);
     }
@@ -202,8 +320,11 @@ fn main() {
             }
             if let Some(ref jp) = out_json {
                 let proof_sha = hex_encode(&sha256(&proof));
+                let dom_hex = hex_encode(&cfg.domain_header());
                 let json = format!(
-                    "{{\n  \"schema\": \"whir-m1-v1\",\n  \"tree\": {},\n  \"note\": {},\n  \"zkSeed\": {},\n  \"foldPow\": [{}, {}],\n  \"queryPow\": [{}, {}],\n  \"root\": [\"{}\", \"{}\", \"{}\", \"{}\"],\n  \"nf\": [\"{}\", \"{}\", \"{}\", \"{}\"],\n  \"ctxHex\": \"{}\",\n  \"ctxLanes\": [\"{}\", \"{}\", \"{}\", \"{}\"],\n  \"proofBytes\": {},\n  \"proofSha256\": \"{}\",\n  \"uniqueQ0\": {},\n  \"uniqueQ1\": {},\n  \"sib0Count\": {},\n  \"sib1Count\": {},\n  \"sections\": {{\n    \"headerAndOuterBytes\": {},\n    \"whirMetaBytes\": {},\n    \"finalPolyBytes\": {},\n    \"tree0Bytes\": {},\n    \"tree1Bytes\": {}\n  }},\n  \"proveSeconds\": {:.4},\n  \"verifyMs\": {:.3},\n  \"peakRssMB\": {:.1},\n  \"proofHex\": \"{}\"\n}}\n",
+                    "{{\n  \"schema\": \"whir-m1-v2\",\n  \"domainHeaderHex\": \"{}\",\n  \"geometry\": {{ \"m0\": {}, \"lb0\": {}, \"k0\": {}, \"q0\": {}, \"m1\": {}, \"lb1\": {}, \"k1\": {}, \"q1\": {}, \"mFinal\": {} }},\n  \"tree\": {},\n  \"note\": {},\n  \"zkSeed\": {},\n  \"foldPow\": [{}, {}],\n  \"queryPow\": [{}, {}],\n  \"root\": [\"{}\", \"{}\", \"{}\", \"{}\"],\n  \"nf\": [\"{}\", \"{}\", \"{}\", \"{}\"],\n  \"ctxHex\": \"{}\",\n  \"ctxLanes\": [\"{}\", \"{}\", \"{}\", \"{}\"],\n  \"proofBytes\": {},\n  \"proofSha256\": \"{}\",\n  \"uniqueQ0\": {},\n  \"uniqueQ1\": {},\n  \"sib0Count\": {},\n  \"sib1Count\": {},\n  \"sections\": {{\n    \"headerAndOuterBytes\": {},\n    \"whirMetaBytes\": {},\n    \"finalPolyBytes\": {},\n    \"tree0Bytes\": {},\n    \"tree1Bytes\": {}\n  }},\n  \"proveSeconds\": {:.4},\n  \"verifyMs\": {:.3},\n  \"peakRssMB\": {:.1},\n  \"proofHex\": \"{}\"\n}}\n",
+                    dom_hex,
+                    M0, LB0, K0, Q0, M1, LB1, K1, Q1, M_FINAL,
                     tree_id, note_idx, zk_seed,
                     cfg.fold_pow[0], cfg.fold_pow[1], cfg.query_pow[0], cfg.query_pow[1],
                     w.root[0].0, w.root[1].0, w.root[2].0, w.root[3].0,

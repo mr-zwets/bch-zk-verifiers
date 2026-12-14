@@ -1,31 +1,35 @@
-// Complete End-to-End 1-Transaction BCH-2026 CashVM Verifier for WHIR-M1 (130.64-bit Johnson soundness).
+// Complete End-to-End 1-Transaction BCH-2026 CashVM Verifier for WHIR-M1 v2 (131.51-bit Johnson soundness, Full ZK).
 //
-// 6-Input Single-Transaction, Single-Code-Blob P2S Covenant (every input locked by identical ~71 B P2S locking bytecode R):
-//   In 0 (HEAD):     Statement NF + CTX introspection + Transcript + all 10 PoWs + Deg-5 Zerocheck + Deg-2 Shift SC
-//                    + WHIR R0/R1/Final sumchecks + SHARED state + O(1) SQZ_Q_VERIFY(Q0, Q1) + terminal verification
-//   In 1 (CODE):     Single compacted CODE blob (~8.5-9.5 KB) + verifies AUX72 = F_FIN_V || AIR_V || W0_V
-//                    (EVAL_FINAL_MLE + all 51 Poseidon2 M1 AIR constraints + EVAL_W0 analytic weight & Libra masks)
-//   In 2 (TREE-0p0): Tree 0 left shard (12q pruned SHA-256 Merkle + Base-Field iFFT32 fold + inline EQ_POW10 -> PV0||PW0)
-//   In 3 (TREE-0p1): Tree 0 right shard (11q pruned SHA-256 Merkle + Base-Field iFFT32 fold + inline EQ_POW10 -> PV1||PW1)
-//   In 4 (TREE-1p0): Tree 1 left shard (8q pruned SHA-256 Merkle + k1=3 PAIRK fold * u^127 == FINAL_EVAL(a_rev, u=ybi^8))
-//   In 5 (TREE-1p1): Tree 1 right shard (8q pruned SHA-256 Merkle + k1=3 PAIRK fold * u^127 == FINAL_EVAL(a_rev, u=ybi^8))
+// 6-Input Single-Transaction, Single-Code-Blob P2S Covenant (every input locked by identical ~70 B P2S locking bytecode R):
+//   In 0 (HEAD):     Statement NF + CTX introspection (<2^56) + M3 domain-separated Transcript + M1 rejection-sampled SQZ_EF
+//                    + all 11 PoWs + 11-rd Deg-5 row-blinded Zerocheck + 11-rd Deg-2 Shift SC + WHIR R0/R1/Final sumchecks
+//                    + SHARED state + O(1) SQZ_Q_VERIFY(Q0=21, Q1=15) + terminal verification
+//   In 1 (CODE):     Single compacted CODE blob + verifies AUX72 = F_FIN_V || AIR_V || W0_V
+//                    (EVAL_FINAL_MLE + all 51 Poseidon2 M1 AIR constraints + EVAL_W0 M0=16 analytic weight & spread Libra masks)
+//   In 2 (TREE-0p0): Tree 0 left shard (11q pruned SHA-256 Merkle h=21 + Base-Field iFFT32 fold + inline EQ_POW11 -> PV0||PW0)
+//   In 3 (TREE-0p1): Tree 0 right shard (10q pruned SHA-256 Merkle h=21 + Base-Field iFFT32 fold + inline EQ_POW11 -> PV1||PW1)
+//   In 4 (TREE-1p0): Tree 1 left shard (8q pruned SHA-256 Merkle h=21 + k1=4 PAIRK fold * u^127 == FINAL_EVAL(a_rev, u=ybi^16))
+//   In 5 (TREE-1p1): Tree 1 right shard (7q pruned SHA-256 Merkle h=21 + k1=4 PAIRK fold * u^127 == FINAL_EVAL(a_rev, u=ybi^16))
 import {encodeTransaction} from '@bitauth/libauth';
 import {asm, pushPrefix, pushes} from './lib/asm.mjs';
 import {ctxCode} from './lib/ctx.mjs';
 import {
-  buildCoreDefs, FN, SHL, INV_32, W24_INV, W23_INV, G1_INV,
+  buildCoreDefs, FN, SHL, INV_32, W26_INV, W25_INV, G1_INV,
 } from './lib/kernels.mjs';
-import {buildHeadDefs, RC_INIT, RC_FINAL, RC_INT, MATRIX_DIAG_8, M4, IV_NF} from './lib/head_ops.mjs';
+import {buildHeadDefs, HFN, RC_INIT, RC_FINAL, RC_INT, MATRIX_DIAG_8, M4, IV_NF} from './lib/head_ops.mjs';
 import {compactProgram} from './lib/compact.mjs';
 import {
   P, sha256, u64le, u32le, encodeEF, efAdd, efMul, efSub, efSq, efScale, readEF,
-  parseWhirProof, shardPrunedMultiproof, Transcript,
+  parseWhirProof, shardPrunedMultiproof, Transcript, domainHeader,
+  LOG_ROWS_BLIND, K0, K1, Q0, Q1, TREE0_H, TREE1_H, M_FINAL,
 } from './lib/js_ref.mjs';
 import {evaluate, hasPatchedLibauth} from './lib/vm.mjs';
 
 const B0 = Uint8Array.of(0);
-const INIT_ST = sha256(Buffer.from('whir-m1-v1'));
 export const N_INPUTS = 6;
+const Q0_SPLIT = 11; // 11 + 10 = 21
+const Q1_SPLIT = 8;  // 8 + 7 = 15
+const SHARED_PREF_LEN = 1160;
 
 const ROLE_HEAD = 60;
 const ROLE_CODE = 61;
@@ -33,16 +37,17 @@ const ROLE_T0 = 62;
 const ROLE_T1 = 63;
 
 function headOffsets(foldPow, queryPow) {
-  const pheadLen = 32 + 24 + 1200 + 600 + 24 + 480 + 48 + 5 * (48 + (foldPow[0] > 0 ? 8 : 0)) + 32 + 24 + (queryPow[0] > 0 ? 8 : 0);
-  const ptailLen = 3 * (48 + (foldPow[1] > 0 ? 8 : 0)) + 3072 + 7 * 48 + (queryPow[1] > 0 ? 8 : 0);
+  const pheadLen = 32 + 24 + LOG_ROWS_BLIND * 120 + 600 + 24 + LOG_ROWS_BLIND * 48 + 48
+    + K0 * (48 + (foldPow[0] > 0 ? 8 : 0)) + 32 + 24 + (queryPow[0] > 0 ? 8 : 0);
+  const ptailLen = K1 * (48 + (foldPow[1] > 0 ? 8 : 0)) + 3072 + M_FINAL * 48 + (queryPow[1] > 0 ? 8 : 0);
   const nfOff = 1;
   const phHdr = pushPrefix(pheadLen);
   const phOff = 33 + phHdr.length;
   const ptHdr = pushPrefix(ptailLen);
   const ptOff = phOff + pheadLen + ptHdr.length;
   const shStart = ptOff + ptailLen;
-  const fpOffInTail = 3 * (48 + (foldPow[1] > 0 ? 8 : 0));
-  const outerOffInHead = 32 + 24 + 1200; // 1256 (s:192, u:192, sn:192, v_g_zc:24)
+  const fpOffInTail = K1 * (48 + (foldPow[1] > 0 ? 8 : 0));
+  const outerOffInHead = 32 + 24 + LOG_ROWS_BLIND * 120; // 1376 (s:192, u:192, sn:192, v_g_zc:24)
   return {pheadLen, ptailLen, nfOff, phHdr, phOff, ptHdr, ptOff, shStart, fpOffInTail, outerOffInHead};
 }
 
@@ -71,11 +76,12 @@ const readSecondPush = (inIdx, firstLen, len) => {
   ];
 };
 
-// Role 60 (HEAD): verifies NF, CTX, transcript, 10 PoWs, ZC/SH/R0/R1/Fin sumchecks, SHARED, SQZ_Q_VERIFY(Q0,Q1), terminal check
+// Role 60 (HEAD): verifies NF, CTX (<2^56), domain-separated transcript, 11 PoWs, 11-rd ZC/SH, R0/R1/Fin SC, SHARED, SQZ_Q_VERIFY, terminal eq
 function buildRoleHead(rootLanes, cfg, codeLen, off) {
   const {foldPow, queryPow} = cfg;
   const th = (bits) => (bits > 0 ? (1 << (32 - bits)) >>> 0 : 0);
   const ROOT_BYTES = Buffer.concat(rootLanes.map(u64le));
+  const INIT_ST = sha256(domainHeader(cfg));
   const ops = [];
 
   // Unlocking stack on entry: [NF, PHEAD, PTAIL, SHARED]
@@ -87,14 +93,14 @@ function buildRoleHead(rootLanes, cfg, codeLen, off) {
     1, 'PICK', 'SIZE', 'NIP', off.ptailLen, 'NUMEQUALVERIFY',
   );
 
-  // Compute CTXB from real outputs + absorb ROOT || NF || CTXB || rt0 || h_zc
+  // Compute CTXB (<2^56 per lane by construction) + absorb 0x00||ROOT||NF||CTXB, rt0, h_zc
   ops.push(
     {raw: ctxCode()},
-    INIT_ST, ROOT_BYTES, 'CAT', 5, 'PICK', 'CAT', 'SWAP', 'CAT', 'SHA256',
+    INIT_ST, B0, 'CAT', ROOT_BYTES, 'CAT', 5, 'PICK', 'CAT', 'SWAP', 'CAT', 'SHA256',
     3, 'ROLL', 32, 'SPLIT',
-    'ROT', 2, 'PICK', 'CAT', 'SHA256',
+    'ROT', 2, 'PICK', FN.OBS, 'INVOKE',
     'SWAP', 24, 'SPLIT',
-    'ROT', 2, 'PICK', 'CAT', 'SHA256',
+    'ROT', 2, 'PICK', FN.OBS, 'INVOKE',
     FN.SQZ_EF, 'INVOKE', FN.PK_EF, 'INVOKE', 'TOALTSTACK', // alt: [alpha_airB]
     new Uint8Array(0), 10,
     'BEGIN',
@@ -104,15 +110,19 @@ function buildRoleHead(rootLanes, cfg, codeLen, off) {
     FN.SQZ_EF, 'INVOKE',
     2, 'PICK', 2, 'PICK', 2, 'PICK', FN.PK_EF, 'INVOKE', 'TOALTSTACK', // alt: [alpha_airB, tau, rho_zcB]
     5, 'PICK', FN.UNP_EF, 'INVOKE', FN.MULE, 'INVOKE',
-    10, 5, 'ROLL', 5, 'ROLL', 5, 'ROLL', 5, 'ROLL', 5, 'ROLL',
+    LOG_ROWS_BLIND, 5, 'ROLL', 5, 'ROLL', 5, 'ROLL', 5, 'ROLL', 5, 'ROLL',
     FN.SC_DEG5, 'INVOKE',
     5, 'ROLL', 600, 'SPLIT',
-    6, 'ROLL', 2, 'PICK', 'CAT', 'SHA256',
+    6, 'ROLL', 2, 'PICK', FN.OBS, 'INVOKE',
     2, 'PICK',
     'BEGIN', 24, 'SPLIT', 'SWAP', FN.UNP_EF, 'INVOKE', '2DROP', 'DROP', 'DUP', 'SIZE', 'NIP', 'NOT', 'UNTIL', 'DROP',
-    // Check Zerocheck terminal against AIR_V = In 1 AUX72[24..48]!
+    // Check 11-rd row-blinded Zerocheck terminal:
+    //   zc_claim == (1 - r_zc[10]) * EVAL_EQ(tau, r_zc[0..10]) * AIR_V + rho_zc * v_g_zc
     'FROMALTSTACK', 'FROMALTSTACK',
-    5, 'PICK', FN.EVAL_EQ10, 'INVOKE',
+    5, 'PICK', 240, 'SPLIT', 'TOALTSTACK',                 // [..., tau_240B, r_zc_240B] | alt: [alpha_airB, r10B]
+    FN.EVAL_EQ, 'INVOKE',
+    1, 0, 0, 'FROMALTSTACK', FN.UNP_EF, 'INVOKE', FN.SUBE, 'INVOKE', // 1 - r10
+    FN.MULE, 'INVOKE',
     ...readSecondPush(1, codeLen, 72), 24, 'SPLIT', 'NIP', 24, 'SPLIT', 'DROP', FN.UNP_EF, 'INVOKE',
     FN.MULE, 'INVOKE',
     3, 'ROLL', FN.UNP_EF, 'INVOKE',
@@ -121,31 +131,24 @@ function buildRoleHead(rootLanes, cfg, codeLen, off) {
     7, 'ROLL', 7, 'ROLL', 7, 'ROLL', FN.PK_EF, 'INVOKE', 'EQUALVERIFY',
   );
 
-  // Outer Shift Sumcheck (10 rounds deg 2)
+  // Outer Shift Sumcheck (11 rounds deg 2)
   ops.push(
     'SWAP', 24, 'SPLIT',
-    'ROT', 2, 'PICK', 'CAT', 'SHA256',
+    'ROT', 2, 'PICK', FN.OBS, 'INVOKE',
     FN.SQZ_EF, 'INVOKE', FN.PK_EF, 'INVOKE', 'TOALTSTACK', // alt: [alpha_airB, beta_shB]
     FN.SQZ_EF, 'INVOKE', FN.PK_EF, 'INVOKE', 'TOALTSTACK', // alt: [alpha_airB, beta_shB, rho_shB]
-    0, 0, 0, 6, 'PICK', 384, 'SPLIT', 'NIP', 192, 'SPLIT', 'DROP',
+    // sh_target = sum_{j=0}^7 beta_sh^j * sn_eval[j] via fast 17B-slot HORNER_PK (out600 already <P checked!)
+    3, 'PICK', 384, 'SPLIT', 'NIP', 192, 'SPLIT', 'DROP',
+    HFN.UNP_FWD_PK, 'INVOKE', 8,
     'FROMALTSTACK', 'FROMALTSTACK', 'DUP', 'TOALTSTACK', 'SWAP', 'TOALTSTACK',
-    FN.UNP_EF, 'INVOKE',
-    'BEGIN',
-      2, 'PICK', 2, 'PICK', 2, 'PICK',
-      9, 'ROLL', 9, 'ROLL', 9, 'ROLL', FN.MULE, 'INVOKE',
-      6, 'ROLL', 'SIZE', 24, 'SUB', 'SPLIT',
-      'SWAP', 'TOALTSTACK', FN.UNP_EF, 'INVOKE', FN.ADDE, 'INVOKE',
-      5, 'ROLL', 5, 'ROLL', 5, 'ROLL',
-      'FROMALTSTACK', 3, 'ROLL', 3, 'ROLL', 3, 'ROLL',
-      3, 'PICK', 'SIZE', 'NIP', 'NOT',
-    'UNTIL',
-    '2DROP', '2DROP',
-    'FROMALTSTACK', 'DUP', 'TOALTSTACK', FN.UNP_EF, 'INVOKE',
+    HFN.UNPF_FAST, 'INVOKE', FN.COLSK, 'INVOKE',
+    HFN.HORNER_PK, 'INVOKE',
+    'FROMALTSTACK', 'DUP', 'TOALTSTACK', HFN.UNPF_FAST, 'INVOKE',
     8, 'PICK', FN.UNP_EF, 'INVOKE', FN.MULE, 'INVOKE', FN.ADDE, 'INVOKE',
-    0, 10, 6, 'ROLL', 6, 'ROLL', 6, 'ROLL', 6, 'ROLL', 6, 'ROLL',
+    0, LOG_ROWS_BLIND, 6, 'ROLL', 6, 'ROLL', 6, 'ROLL', 6, 'ROLL', 6, 'ROLL',
     FN.SC_DEG2, 'INVOKE',
     5, 'ROLL', 48, 'SPLIT',
-    6, 'ROLL', 2, 'PICK', 'CAT', 'SHA256',
+    6, 'ROLL', 2, 'PICK', FN.OBS, 'INVOKE',
     9, 'PICK', 4, 'PICK', FN.EVAL_NEXT, 'INVOKE',
     5, 'PICK', 24, 'SPLIT', 'DROP', FN.UNP_EF, 'INVOKE',
     FN.MULE, 'INVOKE',
@@ -159,20 +162,13 @@ function buildRoleHead(rootLanes, cfg, codeLen, off) {
   ops.push(
     FN.SQZ_EF, 'INVOKE', FN.PK_EF, 'INVOKE', 'TOALTSTACK', // alt: [alpha_airB, beta_shB, gamma_colB]
     FN.SQZ_EF, 'INVOKE', FN.PK_EF, 'INVOKE', 'TOALTSTACK', // alt: [alpha_airB, beta_shB, gamma_colB, etaB]
-    0, 0, 0, 8, 'PICK', 384, 'SPLIT', 'DROP',
+    // sigma_loc = sum_{c=0}^{15} gamma_col^c * [s_eval||u_eval][c] via fast 17B-slot HORNER_PK!
+    5, 'PICK', 384, 'SPLIT', 'DROP',
+    HFN.UNP_FWD_PK, 'INVOKE', 16,
     'FROMALTSTACK', 'FROMALTSTACK', 'DUP', 'TOALTSTACK', 'SWAP', 'TOALTSTACK',
-    FN.UNP_EF, 'INVOKE',
-    'BEGIN',
-      2, 'PICK', 2, 'PICK', 2, 'PICK',
-      9, 'ROLL', 9, 'ROLL', 9, 'ROLL', FN.MULE, 'INVOKE',
-      6, 'ROLL', 'SIZE', 24, 'SUB', 'SPLIT',
-      'SWAP', 'TOALTSTACK', FN.UNP_EF, 'INVOKE', FN.ADDE, 'INVOKE',
-      5, 'ROLL', 5, 'ROLL', 5, 'ROLL',
-      'FROMALTSTACK', 3, 'ROLL', 3, 'ROLL', 3, 'ROLL',
-      3, 'PICK', 'SIZE', 'NIP', 'NOT',
-    'UNTIL',
-    '2DROP', '2DROP',
-    'FROMALTSTACK', 'DUP', 'TOALTSTACK', FN.UNP_EF, 'INVOKE',
+    HFN.UNPF_FAST, 'INVOKE', FN.COLSK, 'INVOKE',
+    HFN.HORNER_PK, 'INVOKE',
+    'FROMALTSTACK', 'DUP', 'TOALTSTACK', HFN.UNPF_FAST, 'INVOKE',
     8, 'PICK', 24, 'SPLIT', 'NIP', FN.UNP_EF, 'INVOKE',
     5, 'PICK', 5, 'PICK', 5, 'PICK', FN.MULE, 'INVOKE',
     13, 'PICK', FN.UNP_EF, 'INVOKE', FN.ADDE, 'INVOKE',
@@ -186,19 +182,19 @@ function buildRoleHead(rootLanes, cfg, codeLen, off) {
     5, 'ROLL', 'DROP', 6, 'ROLL', 'DROP', 6, 'ROLL', 'DROP', 7, 'ROLL', 'DROP',
   );
 
-  // WHIR Round 0 (5 rounds + PoW)
+  // WHIR Round 0 (k0 = 5 rounds + PoW)
   ops.push(
-    th(foldPow[0]), 5,
+    th(foldPow[0]), K0,
     6, 'ROLL', 6, 'ROLL', 6, 'ROLL', 6, 'ROLL', 6, 'ROLL',
     FN.SC_DEG2, 'INVOKE',
     5, 'ROLL', 32, 'SPLIT',
-    6, 'ROLL', 2, 'PICK', 'CAT', 'SHA256',
+    6, 'ROLL', 2, 'PICK', FN.OBS, 'INVOKE',
     FN.SQZ_EF, 'INVOKE', FN.PK_EF, 'INVOKE', 'TOALTSTACK', // alt: [..., z_oodB]
     'SWAP', 24, 'SPLIT',
-    'ROT', 2, 'PICK', 'CAT', 'SHA256',
+    'ROT', 2, 'PICK', FN.OBS, 'INVOKE',
     ...(queryPow[0] > 0 ? ['SWAP', 8, 'SPLIT', 'ROT', 'ROT', th(queryPow[0]), FN.CHK_POW, 'INVOKE'] : []),
     'SWAP', 'SIZE', 'NIP', 'NOT', 'VERIFY',
-    'DUP', Uint8Array.of(2, 2), 'CAT', 'SHA256',
+    'DUP', Uint8Array.of(2, Math.ceil(Q0 / 8) - 1), 'CAT', 'SHA256',
     FN.SQZ_EF, 'INVOKE',
     2, 'PICK', 2, 'PICK', 2, 'PICK', FN.PK_EF, 'INVOKE', 'TOALTSTACK', // alt: [alpha_air, beta, gamma_col, eta, z_ood, gamma1]
     // Add gamma1 * y_ood + PV0 (In 2 push0[0..24]) + PV1 (In 3 push0[0..24])
@@ -208,16 +204,16 @@ function buildRoleHead(rootLanes, cfg, codeLen, off) {
     9, 'ROLL', 9, 'ROLL', 9, 'ROLL', FN.ADDE, 'INVOKE',
   );
 
-  // WHIR Round 1 (3 rounds + PoW) + Final Poly + Final 7-round Sumcheck
+  // WHIR Round 1 (k1 = 4 rounds + PoW) + Final Poly + Final 7-round Sumcheck
   ops.push(
-    th(foldPow[1]), 3,
+    th(foldPow[1]), K1,
     13, 'ROLL',
     6, 'ROLL', 6, 'ROLL', 6, 'ROLL', 6, 'ROLL',
     FN.SC_DEG2, 'INVOKE',
     5, 'ROLL', 3072, 'SPLIT',
-    6, 'ROLL', 2, 'PICK', 'CAT', 'SHA256',
+    6, 'ROLL', 2, 'PICK', FN.OBS, 'INVOKE',
     'ROT', 'DROP',
-    0, 7, 3, 'ROLL', 3, 'ROLL',
+    0, M_FINAL, 3, 'ROLL', 3, 'ROLL',
     7, 'ROLL', 7, 'ROLL', 7, 'ROLL',
     FN.SC_DEG2, 'INVOKE',
     ...(queryPow[1] > 0 ? [
@@ -229,12 +225,9 @@ function buildRoleHead(rootLanes, cfg, codeLen, off) {
     'SWAP', 'SIZE', 'NIP', 'NOT', 'VERIFY',
   );
 
-  // Verify SHARED[0..1088] prefix + SQZ_Q_VERIFY(Q0, Q1) on SHARED[1088..]!
-  // Stack: [NF(13), SHARED(12), rt0(11), r_zc(10), r_prime(9), alphas0(8), rt1(7), st_q0(6), alphas1(5), cl_end(4..2), af(1), st_q1(0)]
+  // Verify SHARED[0..1160] prefix + SQZ_Q_VERIFY(Q0=21, Q1=15) on SHARED[1160..]!
   ops.push(
     'FROMALTSTACK', 'FROMALTSTACK', 'FROMALTSTACK', 'FROMALTSTACK', 'FROMALTSTACK', 'FROMALTSTACK',
-    // Top 6: [gamma1(5), z_ood(4), eta(3), gamma_col(2), beta_sh(1), alpha_air(0)]
-    // 17=rt0, 14=alphas0, 5=gamma1, 11=alphas1, 7=af, 13=rt1, 16=r_zc, 15=r_prime, 0=alpha_air, 2=gamma_col, 1=beta_sh, 3=eta, 12=st_q0, 6=st_q1, 18=SHARED
     17, 'PICK', 15, 'PICK', 'CAT',
     6, 'PICK', 'CAT',
     12, 'PICK', 'CAT',
@@ -247,35 +240,33 @@ function buildRoleHead(rootLanes, cfg, codeLen, off) {
     2, 'PICK', 'CAT',
     4, 'PICK', 'CAT',
     13, 'PICK', 'CAT',
-    7, 'PICK', 'CAT',                                      // exact 1088 B prefix!
-    19, 'PICK', 1088, 'SPLIT',                             // [..., prefix, sh_pref, sh_q_tail]
-    'TOALTSTACK', 'EQUALVERIFY',                           // alt: [sh_q_tail]
-    // Verify Q0 & Q1 from st_q0 (depth 12) & st_q1 (depth 6) against sh_q_tail!
-    'FROMALTSTACK',                                        // sh_q_tail = u8(u0)||q0(4u0)||pos0(23)||u8(u1)||q1(4u1)||pos1(16)
-    1, 'SPLIT', 'SWAP', B0, 'CAT', 'BIN2NUM', 2, 'LSHIFTNUM', 'SPLIT', // [..., q0_blob, rem1]
-    23, 'SPLIT', 'TOALTSTACK',                             // [..., q0_blob, pos0_23B] | alt: [rem2]
-    14, 'PICK', 23, 1 << 19, 4, 'ROLL', 4, 'ROLL', FN.SQZ_Q_VERIFY, 'INVOKE',
-    'FROMALTSTACK',                                        // rem2 = u8(u1)||q1(4u1)||pos1(16)
-    1, 'SPLIT', 'SWAP', B0, 'CAT', 'BIN2NUM', 2, 'LSHIFTNUM', 'SPLIT', // [..., q1_blob, rem3]
-    16, 'SPLIT', 'SIZE', 'NIP', 'NOT', 'VERIFY',           // exact end of SHARED! [..., q1_blob, pos1_16B]
-    8, 'PICK', 16, 1 << 20, 4, 'ROLL', 4, 'ROLL', FN.SQZ_Q_VERIFY, 'INVOKE',
+    7, 'PICK', 'CAT',                                      // exact 1160 B prefix!
+    19, 'PICK', SHARED_PREF_LEN, 'SPLIT',
+    'TOALTSTACK', 'EQUALVERIFY',
+    'FROMALTSTACK',                                        // sh_q_tail = u8(u0)||q0(4u0)||pos0(21)||u8(u1)||q1(4u1)||pos1(15)
+    1, 'SPLIT', 'SWAP', B0, 'CAT', 'BIN2NUM', 2, 'LSHIFTNUM', 'SPLIT',
+    Q0, 'SPLIT', 'TOALTSTACK',
+    14, 'PICK', Q0, 1 << TREE0_H, 4, 'ROLL', 4, 'ROLL', FN.SQZ_Q_VERIFY, 'INVOKE',
+    'FROMALTSTACK',
+    1, 'SPLIT', 'SWAP', B0, 'CAT', 'BIN2NUM', 2, 'LSHIFTNUM', 'SPLIT',
+    Q1, 'SPLIT', 'SIZE', 'NIP', 'NOT', 'VERIFY',
+    8, 'PICK', Q1, 1 << TREE1_H, 4, 'ROLL', 4, 'ROLL', FN.SQZ_Q_VERIFY, 'INVOKE',
   );
 
   // Terminal WHIR check:
-  //   cl_end == (W0_V + gamma1*EVAL_EQ_POW10_EF(z_ood, r1_full) + PW0 + PW1) * F_FIN_V
-  // Depths right now: 0=alpha_air, 1=beta_sh, 2=gamma_col, 3=eta, 4=z_ood, 5=gamma1, 6=st_q1, 7=af, 8..10=cl_end, ..., 18=SHARED
+  //   cl_end == (W0_V + gamma1*EVAL_EQ_POW11_EF(z_ood, r1_full) + PW0 + PW1) * F_FIN_V
   ops.push(
     4, 'PICK', FN.UNP_EF, 'INVOKE',
-    21, 'PICK', 176, 'SPLIT', 'NIP', 240, 'SPLIT', 'DROP',
-    FN.EVAL_EQ_POW10_EF, 'INVOKE',
-    8, 'PICK', FN.UNP_EF, 'INVOKE', FN.MULE, 'INVOKE',     // ood_w(3)
-    ...readPush48(2), 24, 'SPLIT', 'NIP', FN.UNP_EF, 'INVOKE', FN.ADDE, 'INVOKE', // + PW0
-    ...readPush48(3), 24, 'SPLIT', 'NIP', FN.UNP_EF, 'INVOKE', FN.ADDE, 'INVOKE', // + PW1
-    ...readSecondPush(1, codeLen, 72),                     // AUX72 = F_FIN_V(24) || AIR_V(24) || W0_V(24)
-    'DUP', 48, 'SPLIT', 'NIP', FN.UNP_EF, 'INVOKE',        // [..., sum(3), AUX72, W0_V(3)]
-    3, 'ROLL', 'TOALTSTACK',                               // alt: [AUX72]
-    FN.ADDE, 'INVOKE',                                     // + W0_V
-    'FROMALTSTACK', 24, 'SPLIT', 'DROP', FN.UNP_EF, 'INVOKE', FN.MULE, 'INVOKE', // * F_FIN_V
+    21, 'PICK', 176, 'SPLIT', 'NIP', 264, 'SPLIT', 'DROP',
+    FN.EVAL_EQ_POW11_EF, 'INVOKE',
+    8, 'PICK', FN.UNP_EF, 'INVOKE', FN.MULE, 'INVOKE',
+    ...readPush48(2), 24, 'SPLIT', 'NIP', FN.UNP_EF, 'INVOKE', FN.ADDE, 'INVOKE',
+    ...readPush48(3), 24, 'SPLIT', 'NIP', FN.UNP_EF, 'INVOKE', FN.ADDE, 'INVOKE',
+    ...readSecondPush(1, codeLen, 72),
+    'DUP', 48, 'SPLIT', 'NIP', FN.UNP_EF, 'INVOKE',
+    3, 'ROLL', 'TOALTSTACK',
+    FN.ADDE, 'INVOKE',
+    'FROMALTSTACK', 24, 'SPLIT', 'DROP', FN.UNP_EF, 'INVOKE', FN.MULE, 'INVOKE',
     FN.PK_EF, 'INVOKE',
     11, 'ROLL', 11, 'ROLL', 11, 'ROLL', FN.PK_EF, 'INVOKE', 'EQUALVERIFY',
     'BEGIN', 'DROP', 'DEPTH', 'NOT', 'UNTIL', 1,
@@ -286,29 +277,29 @@ function buildRoleHead(rootLanes, cfg, codeLen, off) {
 // Role 61 (CODE): verifies AUX72 = F_FIN_V(24) || AIR_V(24) || W0_V(24)
 function buildRoleCode(off) {
   const ops = [
-    'DEPTH', 2, 'SUB', 'PICK', 'SIZE', 72, 'NUMEQUALVERIFY', // AUX72 (bottom[1])
+    'DEPTH', 2, 'SUB', 'PICK', 'SIZE', 72, 'NUMEQUALVERIFY',
     ...readHeadShared(off),                                // [..., AUX72(1), SHARED(0)]
     // 1. Check F_FIN_V (AUX72[0..24]) == EVAL_FINAL_MLE(finalPoly, alpha_fin):
     0, 'INPUTBYTECODE', off.ptOff + off.fpOffInTail, 'SPLIT', 'NIP', 3072, 'SPLIT', 'DROP',
-    1, 'PICK', 248, 'SPLIT', 'NIP', 168, 'SPLIT', 'DROP',
+    1, 'PICK', 272, 'SPLIT', 'NIP', 168, 'SPLIT', 'DROP',
     FN.EVAL_FINAL_MLE, 'INVOKE', FN.PK_EF, 'INVOKE',
     2, 'PICK', 24, 'SPLIT', 'DROP', 'EQUALVERIFY',
-    // 2. Check AIR_V (AUX72[24..48]) == EVAL_AIR(r_zc, s, u, sn, NF, alpha_air):
-    'DUP', 448, 'SPLIT', 'NIP', 240, 'SPLIT', 'DROP',      // r_zc
+    // 2. Check AIR_V (AUX72[24..48]) == EVAL_AIR(r_zc[0..10], s, u, sn, NF, alpha_air):
+    'DUP', 472, 'SPLIT', 'NIP', 240, 'SPLIT', 'DROP',      // r_zc[0..10]
     0, 'INPUTBYTECODE', off.phOff + off.outerOffInHead, 'SPLIT', 'NIP',
     192, 'SPLIT', 192, 'SPLIT', 192, 'SPLIT', 'DROP',      // s, u, sn
     0, 'INPUTBYTECODE', 1, 'SPLIT', 'NIP', 32, 'SPLIT', 'DROP', // NF
-    5, 'PICK', 928, 'SPLIT', 'NIP', 24, 'SPLIT', 'DROP', FN.UNP_EF, 'INVOKE', // alpha_air(3)
+    5, 'PICK', 1000, 'SPLIT', 'NIP', 24, 'SPLIT', 'DROP', FN.UNP_EF, 'INVOKE', // alpha_air(3)
     FN.EVAL_AIR, 'INVOKE', FN.PK_EF, 'INVOKE',
     2, 'PICK', 24, 'SPLIT', 'NIP', 24, 'SPLIT', 'DROP', 'EQUALVERIFY',
-    // 3. Check W0_V (AUX72[48..72]) == EVAL_W0(z_full, r_zc, r_prime, gamma_col, beta_sh, eta):
+    // 3. Check W0_V (AUX72[48..72]) == EVAL_W0(z_full_384B, r_zc_264B, r_prime_264B, gamma_col, beta_sh, eta):
     'DUP', 32, 'SPLIT', 'NIP', 120, 'SPLIT', 'DROP',
-    1, 'PICK', 176, 'SPLIT', 'NIP', 240, 'SPLIT', 'DROP', 'CAT', // z_full
-    1, 'PICK', 448, 'SPLIT', 'NIP', 240, 'SPLIT', 'DROP',  // r_zc
-    2, 'PICK', 688, 'SPLIT', 'NIP', 240, 'SPLIT', 'DROP',  // r_prime
-    3, 'PICK', 952, 'SPLIT', 'NIP', 24, 'SPLIT', 'DROP',   // gamma_col
-    4, 'PICK', 976, 'SPLIT', 'NIP', 24, 'SPLIT', 'DROP',   // beta_sh
-    5, 'PICK', 1000, 'SPLIT', 'NIP', 24, 'SPLIT', 'DROP',  // eta
+    1, 'PICK', 176, 'SPLIT', 'NIP', 264, 'SPLIT', 'DROP', 'CAT', // z_full (384 B)
+    1, 'PICK', 472, 'SPLIT', 'NIP', 264, 'SPLIT', 'DROP',  // r_zc (264 B)
+    2, 'PICK', 736, 'SPLIT', 'NIP', 264, 'SPLIT', 'DROP',  // r_prime (264 B)
+    3, 'PICK', 1024, 'SPLIT', 'NIP', 24, 'SPLIT', 'DROP',  // gamma_col
+    4, 'PICK', 1048, 'SPLIT', 'NIP', 24, 'SPLIT', 'DROP',  // beta_sh
+    5, 'PICK', 1072, 'SPLIT', 'NIP', 24, 'SPLIT', 'DROP',  // eta
     FN.EVAL_W0, 'INVOKE', FN.PK_EF, 'INVOKE',
     2, 'PICK', 48, 'SPLIT', 'NIP', 'EQUALVERIFY',
     'BEGIN', 'DROP', 'DEPTH', 'NOT', 'UNTIL', 1,
@@ -316,19 +307,19 @@ function buildRoleCode(off) {
   return asm(...ops);
 }
 
-// Role 62 (TREE-0p0 / TREE-0p1): shared by In 2 (left 12q) and In 3 (right u0-12q)!
-// Merkle-first + ONE shared MK_POW(W24_INV, 6) for BOTH ybi (T0..T4) & z=W19^idx (T1..T5!) + direct Horner PV & PW!
+// Role 62 (TREE-0p0 / TREE-0p1): shared by In 2 (left 11q) and In 3 (right u0-11q)!
+// Merkle-first (h=21) + ONE shared MK_POW(W26_INV, 7) for BOTH z=W21^idx (T1..T6 + 1 sq!) & ybi=W26_INV^idx (T0..T5!) + EQ_POW11!
 function buildRoleTree0(off) {
+  const splitBytes = 4 * Q0_SPLIT; // 44 B
+  const t0Size = 1 << TREE0_H;     // 2097152
   const ops = [
     'DEPTH', '1SUB', 'PICK', 'SIZE', 48, 'NUMEQUALVERIFY', // PVPW_48B (bottom[0])
     'DEPTH', 2, 'SUB', 'PICK',                             // LEAVES   (bottom[1])
     'DEPTH', 3, 'SUB', 'PICK',                             // SIBS     (bottom[2])
     ...readHeadShared(off),                                // [..., PVPW(3), LEAVES(2), SIBS(1), SHARED(0)]
-    // Extract q0_shard from SHARED[1088..]:
-    'DUP', 1088, 'SPLIT', 'NIP', 1, 'SPLIT', 'SWAP', B0, 'CAT', 'BIN2NUM', 2, 'LSHIFTNUM', 'SPLIT', 'DROP',
-    'INPUTINDEX', 3, 'NUMEQUAL', 'IF', 48, 'SPLIT', 'NIP', 'ELSE', 48, 'SPLIT', 'DROP', 'ENDIF',
-    // 1. Merkle-first: hash LEAVES -> layer, verify MERKLE_PRUNED(rt0, 19, layer, SIBS)!
-    // Stack: [..., PVPW(4), LEAVES(3), SIBS(2), SHARED(1), q0_shard(0)]
+    'DUP', SHARED_PREF_LEN, 'SPLIT', 'NIP', 1, 'SPLIT', 'SWAP', B0, 'CAT', 'BIN2NUM', 2, 'LSHIFTNUM', 'SPLIT', 'DROP',
+    'INPUTINDEX', 3, 'NUMEQUAL', 'IF', splitBytes, 'SPLIT', 'NIP', 'ELSE', splitBytes, 'SPLIT', 'DROP', 'ENDIF',
+    // 1. Merkle-first: hash LEAVES (272B) -> layer, verify MERKLE_PRUNED(rt0, 21, layer, SIBS)!
     new Uint8Array(0), 4, 'PICK', 2, 'PICK',
     'BEGIN',
       4, 'SPLIT', 'TOALTSTACK',
@@ -337,45 +328,44 @@ function buildRoleTree0(off) {
       'FROMALTSTACK', 'FROMALTSTACK',
       'DUP', 'SIZE', 'NIP', 'NOT',
     'UNTIL',
-    'DROP', 'SIZE', 'NIP', 'NOT', 'VERIFY',                // all leaves consumed
-    2, 'PICK', 32, 'SPLIT', 'DROP', 19, 'ROT', 5, 'PICK',
+    'DROP', 'SIZE', 'NIP', 'NOT', 'VERIFY',
+    2, 'PICK', 32, 'SPLIT', 'DROP', TREE0_H, 'ROT', 5, 'PICK',
     FN.MERKLE_PRUNED, 'INVOKE',
-    // Stack: [..., PVPW(4), LEAVES(3), SIBS(2), SHARED(1), q0_shard(0)] | alt: [] (EMPTY!)
-    // 2. Compute gpB (gamma1^2 or gamma1^14) and G0..G2 = COLSK(gamma1):
+    // 2. Compute gpB (gamma1^2 for In 2, gamma1^{11+2} = gamma1^{13} for In 3) and G0..G2 = COLSK(gamma1):
     1, 'PICK', 152, 'SPLIT', 'NIP', 24, 'SPLIT', 'DROP', FN.UNP_EF, 'INVOKE',
-    2, 'PICK', 2, 'PICK', 2, 'PICK', FN.SQE, 'INVOKE',
+    2, 'PICK', 2, 'PICK', 2, 'PICK', FN.SQE, 'INVOKE',     // [..., g(5..3), g2(2..0)]
     'INPUTINDEX', 3, 'NUMEQUAL', 'IF',
-      2, 'PICK', 2, 'PICK', 2, 'PICK', FN.SQE, 'INVOKE',
-      2, 'PICK', 2, 'PICK', 2, 'PICK', FN.SQE, 'INVOKE',
-      FN.MULE, 'INVOKE', FN.MULE, 'INVOKE',
+      2, 'PICK', 2, 'PICK', 2, 'PICK', FN.SQE, 'INVOKE',   // [..., g, g2, g4]
+      FN.MULE, 'INVOKE',                                   // [..., g, g6]
+      FN.SQE, 'INVOKE',                                    // [..., g, g12]
+      5, 'PICK', 5, 'PICK', 5, 'PICK', FN.MULE, 'INVOKE',  // [..., g, g13]
     'ENDIF',
     FN.PK_EF, 'INVOKE',
     3, 'ROLL', 3, 'ROLL', 3, 'ROLL', FN.COLSK, 'INVOKE',
     // Stack: [..., PVPW(8), LEAVES(7), SIBS(6), SHARED(5), q0_shard(4), gpB(3), G0(2), G1(1), G2(0)]
-    // 3. ONE shared MK_POW(W24_INV, 6) -> [T0..T5]:
-    //    - First precompute z_i = W19^{idx} = W24_INV^{16 * (2*((2^19-idx)%2^19))} using T1..T5!
-    //    - Then DROP T5 and precompute ybi_i = W24_INV^{idx} using T0..T4!
-    W24_INV, 6, FN.MK_POW, 'INVOKE',                       // [..., q0_shard(10), gpB(9), G(8..6), T0(5)..T5(0)]
-    -1, 'TOALTSTACK',                                      // alt: [-1]
+    // 3. ONE shared MK_POW(W26_INV, 7) -> [T0(6)..T6(0)]:
+    //    - z_i = W21^{idx} = (W26_INV^{16 * ((2^21 - idx) % 2^21)})^2 using T1..T6!
+    //    - DROP T6 -> ybi_i = W26_INV^{idx} using T0..T5!
+    W26_INV, 7, FN.MK_POW, 'INVOKE',                       // [..., q0_shard(11), gpB(10), G(9..7), T0(6)..T6(0)]
+    -1, 'TOALTSTACK',
+    11, 'PICK',
+    'BEGIN',
+      4, 'SPLIT', 'TOALTSTACK',
+      B0, 'CAT', 'BIN2NUM', t0Size, 'SWAP', 'SUB', t0Size, 'MOD',
+      FN.POW6, 'INVOKE', 'DUP', 'MUL', P, 'MOD',
+      'FROMALTSTACK', 'SWAP', 'TOALTSTACK',
+      'DUP', 'SIZE', 'NIP', 'NOT',
+    'UNTIL',
+    '2DROP',                                               // drop q_rem="" AND T6 -> T0..T5 at 5..0!
+    -1, 'TOALTSTACK',                                      // alt: [-1, z_0..z_{n-1}, -1]
     10, 'PICK',
     'BEGIN',
       4, 'SPLIT', 'TOALTSTACK',
-      B0, 'CAT', 'BIN2NUM', 524288, 'SWAP', 'SUB', 524288, 'MOD', 1, 'LSHIFTNUM',
-      FN.POW5, 'INVOKE',
+      B0, 'CAT', 'BIN2NUM', FN.POW6, 'INVOKE',
       'FROMALTSTACK', 'SWAP', 'TOALTSTACK',
       'DUP', 'SIZE', 'NIP', 'NOT',
     'UNTIL',
-    '2DROP',                                               // drop q_rem="" AND drop T5! Now T0..T4 are at 4..0!
-    -1, 'TOALTSTACK',                                      // alt: [-1, z_0..z_{n-1}, -1]
-    9, 'PICK',
-    'BEGIN',
-      4, 'SPLIT', 'TOALTSTACK',
-      B0, 'CAT', 'BIN2NUM', FN.POW5, 'INVOKE',
-      'FROMALTSTACK', 'SWAP', 'TOALTSTACK',
-      'DUP', 'SIZE', 'NIP', 'NOT',
-    'UNTIL',
-    'DROP', '2DROP', '2DROP', 'DROP',                      // alt: [-1, z_0..z_{n-1}, -1, ybi_0..ybi_{n-1}]
-    // Stash G0, G1, G2, alphas0_120B temporarily while splitting LEAVES -> ["", leaf256_0..leaf256_{n-1}]:
+    'DROP', '2DROP', '2DROP', '2DROP',                     // drop q_rem + T0..T5 -> alt: [-1, z_0..z_{n-1}, -1, ybi_0..ybi_{n-1}]
     2, 'PICK', 'TOALTSTACK', 1, 'PICK', 'TOALTSTACK', 'DUP', 'TOALTSTACK',
     5, 'PICK', 32, 'SPLIT', 'NIP', 120, 'SPLIT', 'DROP', 'TOALTSTACK',
     new Uint8Array(0), 8, 'PICK',
@@ -393,39 +383,38 @@ function buildRoleTree0(off) {
       'FROMALTSTACK', 'DUP', 'SIZE', 'NIP', 'NOT',
     'UNTIL',
     'DROP',
-    // 4. Loop 1 backwards (n-1 down to 0): FOLD_T0_BASE + direct 17B-slot Horner pv_pk (hoisted INV_32!)
-    0, 'TOALTSTACK',                                       // alt: [-1, z_0..z_{n-1}, -1, ybi_0..ybi_{n-1}, pv_pk=0]
+    // 4. Loop 1 backwards: FOLD_T0_BASE + direct 17B-slot Horner pv_pk (hoisted INV_32!)
+    0, 'TOALTSTACK',
     'BEGIN',
       16, 'ROLL',
-      'FROMALTSTACK', 'FROMALTSTACK', 'SWAP', 'TOALTSTACK', // ybi_i
+      'FROMALTSTACK', 'FROMALTSTACK', 'SWAP', 'TOALTSTACK',
       FN.FOLD_T0_BASE, 'INVOKE',
       16, 'PICK', 16, 'PICK', 16, 'PICK', 'FROMALTSTACK',
       FN.MUL_COL17_PK, 'INVOKE', 'ADD', 'TOALTSTACK',
       16, 'PICK', 'SIZE', 'NIP', 'NOT',
     'UNTIL',
     '2DROP', '2DROP', '2DROP', '2DROP', '2DROP', '2DROP', '2DROP', '2DROP', 'DROP',
-    'FROMALTSTACK', 'FROMALTSTACK', 'DROP',                // pv_pk (drop -1) | alt: [-1, z_0..z_{n-1}]
+    'FROMALTSTACK', 'FROMALTSTACK', 'DROP',
     FN.UNPK_SK, 'INVOKE', INV_32, FN.MULF, 'INVOKE',
-    6, 'PICK', FN.UNP_EF, 'INVOKE', FN.MULE, 'INVOKE', FN.PK_EF, 'INVOKE', // pvB on MAIN stack!
-    // Stack: [..., PVPW(9), LEAVES(8), SIBS(7), SHARED(6), q0_shard(5), gpB(4), G0(3), G1(2), G2(1), pvB(0)]
-    // 5. Loop 2 backwards (n-1 down to 0): EQ_POW10_EVAL + direct 17B-slot Horner pw_pk (using precomputed z_i!)
-    6, 'PICK', 176, 'SPLIT', 'NIP', 240, 'SPLIT', 'DROP', FN.EQ_POW10_PRECOMP, 'INVOKE',
-    // Stack: [..., gpB(28), G0(27), G1(26), G2(25), pvB(24), C0..C3(23..0)] | alt: [-1, z_0..z_{n-1}]
-    0, 'TOALTSTACK',                                       // alt: [-1, z_0..z_{n-1}, pw_pk=0]
+    6, 'PICK', FN.UNP_EF, 'INVOKE', FN.MULE, 'INVOKE', FN.PK_EF, 'INVOKE',
+    // 5. Loop 2 backwards: EQ_POW11_EVAL + direct 17B-slot Horner pw_pk
+    6, 'PICK', 176, 'SPLIT', 'NIP', 264, 'SPLIT', 'DROP', FN.EQ_POW11_PRECOMP, 'INVOKE',
+    // Stack: [..., gpB(32), G0(31), G1(30), G2(29), pvB(28), C0..C3(27..0)]
+    0, 'TOALTSTACK',
     'BEGIN',
-      'FROMALTSTACK', 'FROMALTSTACK', 'SWAP', 'TOALTSTACK', // z_i
-      FN.EQ_POW10_EVAL, 'INVOKE',
-      SHL, 'LSHIFTNUM', 'ADD', SHL, 'LSHIFTNUM', 'ADD',    // eq_pk (depth of G0 is 28!)
-      28, 'PICK', 28, 'PICK', 28, 'PICK', 'FROMALTSTACK',
+      'FROMALTSTACK', 'FROMALTSTACK', 'SWAP', 'TOALTSTACK',
+      FN.EQ_POW11_EVAL, 'INVOKE',
+      SHL, 'LSHIFTNUM', 'ADD', SHL, 'LSHIFTNUM', 'ADD',    // eq_pk (G0 at depth 32!)
+      32, 'PICK', 32, 'PICK', 32, 'PICK', 'FROMALTSTACK',
       FN.MUL_COL17_PK, 'INVOKE', 'ADD', 'TOALTSTACK',
       'FROMALTSTACK', 'FROMALTSTACK', 'DUP', 0, 'LESSTHAN',
       'ROT', 'ROT', 'TOALTSTACK', 'TOALTSTACK',
     'UNTIL',
-    ...Array.from({length: 12}, () => '2DROP'),            // drop C0..C3 (24 items) -> [..., gpB(4), G(3..1), pvB(0)]
-    'FROMALTSTACK', 'FROMALTSTACK', 'DROP',                // pw_pk (drop -1 sentinel)
+    ...Array.from({length: 14}, () => '2DROP'),            // drop C0..C3 (28 items)
+    'FROMALTSTACK', 'FROMALTSTACK', 'DROP',
     FN.UNPK_SK, 'INVOKE',
-    7, 'PICK', FN.UNP_EF, 'INVOKE', FN.MULE, 'INVOKE', FN.PK_EF, 'INVOKE', // pwB (gpB at 5+2=7!)
-    'CAT',                                                 // pvB || pwB (PVPW at depth 9!)
+    7, 'PICK', FN.UNP_EF, 'INVOKE', FN.MULE, 'INVOKE', FN.PK_EF, 'INVOKE',
+    'CAT',
     9, 'PICK', 'EQUALVERIFY',
     'BEGIN', 'DROP', 'DEPTH', 'NOT', 'UNTIL', 1,
   ];
@@ -433,82 +422,83 @@ function buildRoleTree0(off) {
 }
 
 // Role 63 (TREE-1p0 / TREE-1p1): shared by In 4 (left 8q) and In 5 (right u1-8q)!
-// Merkle-first + zero-squaring POW5 + altstack (v2, v1, v0, u) eliminates uvs pack/unpack!
+// Merkle-first (h=21) + POW6(W25_INV) + k1=4 FOLD_T1_HOISTED (384B leaf + 16B salt) + FINAL_EVAL(u = ybi^16)!
 function buildRoleTree1(off) {
+  const splitBytes = 4 * Q1_SPLIT; // 32 B
   const ops = [
     'DEPTH', '1SUB', 'PICK',                               // LEAVES (bottom[0])
     'DEPTH', 2, 'SUB', 'PICK',                             // SIBS   (bottom[1])
     ...readHeadShared(off),                                // [..., LEAVES(2), SIBS(1), SHARED(0)]
-    // Extract q1_shard from SHARED[1088..]: skip 1 + 4*u0 + 23, read 1 + 4*u1!
-    'DUP', 1088, 'SPLIT', 'NIP',
-    1, 'SPLIT', 'SWAP', B0, 'CAT', 'BIN2NUM', 2, 'LSHIFTNUM', 23, 'ADD', 'SPLIT', 'NIP',
+    // Extract q1_shard from SHARED[1160..]: skip 1 + 4*u0 + Q0, read 1 + 4*u1!
+    'DUP', SHARED_PREF_LEN, 'SPLIT', 'NIP',
+    1, 'SPLIT', 'SWAP', B0, 'CAT', 'BIN2NUM', 2, 'LSHIFTNUM', Q0, 'ADD', 'SPLIT', 'NIP',
     1, 'SPLIT', 'SWAP', B0, 'CAT', 'BIN2NUM', 2, 'LSHIFTNUM', 'SPLIT', 'DROP',
-    'INPUTINDEX', 5, 'NUMEQUAL', 'IF', 32, 'SPLIT', 'NIP', 'ELSE', 32, 'SPLIT', 'DROP', 'ENDIF',
-    // 1. Merkle-first: hash LEAVES -> layer, verify MERKLE_PRUNED(rt1, 20, layer, SIBS)!
+    'INPUTINDEX', 5, 'NUMEQUAL', 'IF', splitBytes, 'SPLIT', 'NIP', 'ELSE', splitBytes, 'SPLIT', 'DROP', 'ENDIF',
+    // 1. Merkle-first: hash LEAVES (400B) -> layer, verify MERKLE_PRUNED(rt1, 21, layer, SIBS)!
     new Uint8Array(0), 4, 'PICK', 2, 'PICK',
     'BEGIN',
       4, 'SPLIT', 'TOALTSTACK',
-      'SWAP', 208, 'SPLIT', 'TOALTSTACK',
+      'SWAP', 400, 'SPLIT', 'TOALTSTACK',
       'SHA256', 'CAT', 'CAT',
       'FROMALTSTACK', 'FROMALTSTACK',
       'DUP', 'SIZE', 'NIP', 'NOT',
     'UNTIL',
     'DROP', 'SIZE', 'NIP', 'NOT', 'VERIFY',
-    2, 'PICK', 416, 'SPLIT', 'NIP', 32, 'SPLIT', 'DROP', 20, 'ROT', 5, 'PICK',
+    2, 'PICK', 440, 'SPLIT', 'NIP', 32, 'SPLIT', 'DROP', TREE1_H, 'ROT', 5, 'PICK',
     FN.MERKLE_PRUNED, 'INVOKE',
-    // Stack: [..., LEAVES(3), SIBS(2), SHARED(1), q1_shard(0)] | alt: [] (EMPTY!)
-    // 2. Stash alphas1_72B on altstack, then precompute ybi_0..ybi_{n-1} onto altstack via POW5(W23_INV):
-    1, 'PICK', 176, 'SPLIT', 'NIP', 72, 'SPLIT', 'DROP', 'TOALTSTACK', // alt: [alphas1_72B]
-    -1, 'TOALTSTACK',                                      // alt: [alphas1_72B, -1]
-    W23_INV, 5, FN.MK_POW, 'INVOKE',                       // [..., LEAVES(8), SIBS(7), SHARED(6), q1_shard(5), T0..T4(4..0)]
-    5, 'PICK',
+    // 2. Stash alphas1_96B on altstack, precompute ybi_0..ybi_{n-1} via POW6(W25_INV):
+    1, 'PICK', 176, 'SPLIT', 'NIP', 96, 'SPLIT', 'DROP', 'TOALTSTACK', // alt: [alphas1_96B]
+    -1, 'TOALTSTACK',
+    W25_INV, 6, FN.MK_POW, 'INVOKE',                       // [..., q1_shard(6), T0..T5(5..0)]
+    6, 'PICK',
     'BEGIN',
       4, 'SPLIT', 'TOALTSTACK',
-      B0, 'CAT', 'BIN2NUM', FN.POW5, 'INVOKE', G1_INV, 'MUL', P, 'MOD',
+      B0, 'CAT', 'BIN2NUM', FN.POW6, 'INVOKE', G1_INV, 'MUL', P, 'MOD',
       'FROMALTSTACK', 'SWAP', 'TOALTSTACK',
       'DUP', 'SIZE', 'NIP', 'NOT',
     'UNTIL',
-    'DROP', '2DROP', '2DROP', 'DROP',                      // alt: [alphas1_72B, -1, ybi_0..ybi_{n-1}]
-    // Pair ["", leaf192_{n-1}, ybi_{n-1}, ..., leaf192_0, ybi_0] onto MAIN stack!
-    new Uint8Array(0), 4, 'PICK',                          // [..., LEAVES, SIBS, SHARED, q1_shard, "", L_rem]
+    'DROP', '2DROP', '2DROP', '2DROP',                     // drop q_rem + T0..T5
+    // Pair ["", leaf384_{n-1}, ybi_{n-1}, ..., leaf384_0, ybi_0] onto MAIN stack!
+    new Uint8Array(0), 4, 'PICK',
     'BEGIN',
-      'SIZE', 208, 'SUB', 'SPLIT', 192, 'SPLIT', 'DROP',   // [..., L', leaf192_i]
-      'FROMALTSTACK',                                      // [..., L', leaf192_i, ybi_i]
+      'SIZE', 400, 'SUB', 'SPLIT', 384, 'SPLIT', 'DROP',
+      'FROMALTSTACK',
       'ROT', 'DUP', 'SIZE', 'NIP', 'NOT',
     'UNTIL',
-    'DROP', 'FROMALTSTACK', 'DROP',                        // drop L'="", drop -1 -> alt: [alphas1_72B]
-    // Precompute 9 COLSK items for alphas1 right above [leaf192_i, ybi_i] pairs:
+    'DROP', 'FROMALTSTACK', 'DROP',
+    // Precompute 12 COLSK items for alphas1 (4 EFs) right above [leaf384_i, ybi_i] pairs:
     'FROMALTSTACK',
-    ...[0, 1, 2].flatMap((s) => [
-      ...(s < 2 ? [24, 'SPLIT', 'SWAP'] : []),
+    ...[0, 1, 2, 3].flatMap((s) => [
+      ...(s < 3 ? [24, 'SPLIT', 'SWAP'] : []),
       FN.UNP_EF, 'INVOKE', FN.COLSK, 'INVOKE',
-      ...(s < 2 ? [3, 'ROLL'] : []),
+      ...(s < 3 ? [3, 'ROLL'] : []),
     ]),
-    // Stack: [..., "", leaf192_{n-1}, ybi_{n-1}, ..., leaf192_0, ybi_0, 9_p(8..0)] | alt: [] (EMPTY!)
-    -1, 'TOALTSTACK',                                      // alt: [-1]
+    // Stack: [..., "", leaf384_{n-1}, ybi_{n-1}, ..., leaf384_0, ybi_0, 12_p(11..0)]
+    -1, 'TOALTSTACK',
     'BEGIN',
-      10, 'ROLL', 10, 'ROLL',                              // [..., 9_p, leaf192_i, ybi_i]
-      'DUP', 'DUP', 'MUL', P, 'MOD', 'DUP', 'MUL', P, 'MOD', 'DUP', 'MUL', P, 'MOD', 'TOALTSTACK', // alt: [..., u_i]
-      FN.FOLD_T1_HOISTED, 'INVOKE',                        // [..., 9_p, v0, v1, v2]
-      'FROMALTSTACK',                                      // [..., 9_p, v0, v1, v2, u_i]
-      'SWAP', 'TOALTSTACK', 'SWAP', 'TOALTSTACK', 'SWAP', 'TOALTSTACK', 'TOALTSTACK', // alt: [..., v2, v1, v0, u_i]
-      9, 'PICK', 'SIZE', 'NIP', 'NOT',
+      13, 'ROLL', 13, 'ROLL',
+      // u_i = ybi_i^16 (4 squarings for k1=4!)
+      'DUP', 'DUP', 'MUL', P, 'MOD', 'DUP', 'MUL', P, 'MOD', 'DUP', 'MUL', P, 'MOD', 'DUP', 'MUL', P, 'MOD', 'TOALTSTACK',
+      FN.FOLD_T1_HOISTED, 'INVOKE',
+      'FROMALTSTACK',
+      'SWAP', 'TOALTSTACK', 'SWAP', 'TOALTSTACK', 'SWAP', 'TOALTSTACK', 'TOALTSTACK',
+      12, 'PICK', 'SIZE', 'NIP', 'NOT',
     'UNTIL',
-    '2DROP', '2DROP', '2DROP', '2DROP', '2DROP',           // drop 9_p (9) + "" sentinel (1) = 10 items!
-    // 3. PACK_FP(a_final) ONCE -> [a_127_pk..a_0_pk], then verify u^127 * v_p == FINAL_EVAL(a_rev, u) for all queries!
+    '2DROP', '2DROP', '2DROP', '2DROP', '2DROP', '2DROP', 'DROP', // drop 12_p (12) + "" sentinel (1) = 13 items!
+    // 3. PACK_FP(a_final) ONCE -> verify u^127 * v_p == FINAL_EVAL(a_rev, u) for all queries!
     0, 'INPUTBYTECODE', off.ptOff + off.fpOffInTail, 'SPLIT', 'NIP', 3072, 'SPLIT', 'DROP',
     FN.PACK_FP, 'INVOKE',
     'BEGIN',
-      'FROMALTSTACK',                                      // u
-      FN.FINAL_EVAL, 'INVOKE',                             // [..., b0..b127, u^127, e0, e1, e2]
-      'FROMALTSTACK', 'FROMALTSTACK', 'FROMALTSTACK',      // [..., u^127, e0, e1, e2, v0, v1, v2]
-      6, 'ROLL', FN.MULF, 'INVOKE',                        // [..., e0, e1, e2, w0, w1, w2]
+      'FROMALTSTACK',
+      FN.FINAL_EVAL, 'INVOKE',
+      'FROMALTSTACK', 'FROMALTSTACK', 'FROMALTSTACK',
+      6, 'ROLL', FN.MULF, 'INVOKE',
       3, 'ROLL', 'NUMEQUALVERIFY',
       'ROT', 'NUMEQUALVERIFY',
       'NUMEQUALVERIFY',
       'FROMALTSTACK', 'DUP', 0, 'LESSTHAN', 'SWAP', 'TOALTSTACK',
     'UNTIL',
-    'FROMALTSTACK', 'DROP',                                // drop -1
+    'FROMALTSTACK', 'DROP',
     'BEGIN', 'DROP', 'DEPTH', 'NOT', 'UNTIL', 1,
   ];
   return asm(...ops);
@@ -517,7 +507,7 @@ function buildRoleTree1(off) {
 /**
  * Compile the complete 6-input single-code-blob BCH-2026 P2S verifier program.
  */
-export function buildProgram(rootLanes, cfg, {compact = true, extraFrozen = [], hotMinBytes = 18, hotMinTokens = 7, maxCodeLen = 9900} = {}) {
+export function buildProgram(rootLanes, cfg, {compact = true, extraFrozen = [], hotMinBytes = 12, hotMinTokens = 5, maxCodeLen = 9900} = {}) {
   const off = headOffsets(cfg.foldPow, cfg.queryPow);
   const coreDefs = buildCoreDefs();
   const headDefs = buildHeadDefs(rootLanes);
@@ -535,17 +525,17 @@ export function buildProgram(rootLanes, cfg, {compact = true, extraFrozen = [], 
   );
   const pinnedIds = new Set([ROLE_HEAD, ROLE_CODE, ROLE_T0, ROLE_T1]);
   const frozenOrigIds = new Set([
-    FN.MULE, FN.ADDE, FN.SUBE, FN.MULF, FN.UNP_EF, FN.PK_EF, FN.SQZ_EF,
+    FN.MULE, FN.ADDE, FN.SUBE, FN.MULF, FN.UNP_EF, FN.PK_EF, FN.SQZ_EF, FN.OBS,
     FN.PAIRK, FN.UNPK_SK, FN.MUL_COL17_PK, FN.CANON17, FN.MUL_COL17_CANON,
-    FN.T0_FOLD3, FN.MERKLE_PRUNED, FN.SC_DEG2, FN.SC_DEG5, FN.EVAL_NEXT, FN.SQZ_Q_VERIFY, FN.P_PK,
+    FN.MERKLE_PRUNED, FN.SC_DEG2, FN.SC_DEG5, FN.EVAL_NEXT, FN.SQZ_Q_VERIFY, FN.P_PK,
     32, 39,
     ...extraFrozen,
   ]);
   const hotOrigIds = new Set([
-    FN.MK_POW, FN.POW5, FN.EQ_POW10_EVAL, FN.PACK_FP, FN.FINAL_EVAL,
+    FN.MK_POW, FN.POW6, FN.EQ_POW11_EVAL, FN.PACK_FP, FN.FINAL_EVAL,
     FN.EXPAND_EQ, FN.EXPAND_POW,
-    FN.FOLD_T0_BASE, FN.FOLD_T1_HOISTED, FN.EVAL_FINAL_MLE,
-    ROLE_T0, ROLE_T1,
+    FN.T0_FOLD4, FN.FOLD_T0_BASE, FN.FOLD_T1_HOISTED, FN.EVAL_FINAL_MLE,
+    ROLE_HEAD, ROLE_T0, ROLE_T1,
   ]);
 
   let codeLen = 9500;
@@ -581,7 +571,7 @@ export function buildProgram(rootLanes, cfg, {compact = true, extraFrozen = [], 
   const h0 = sha256(codeBlob);
   const p0 = pushPrefix(codeBlob.length);
 
-  // Single ultra-compact P2S locking bytecode R (~71 B, shared by ALL 6 inputs!):
+  // Single ultra-compact P2S locking bytecode R (~70 B, shared by ALL 6 inputs!):
   const locking = asm(
     'TXINPUTCOUNT', N_INPUTS, 'NUMEQUALVERIFY',
     0,
@@ -640,23 +630,23 @@ export function buildSpendTx(prog, proofBytes, pubIn, outputs, cfg) {
     encodeEF(meta.w0V),
   ]);
 
-  const p0 = parsed.t0Partial(0, 12);
-  const p1 = parsed.t0Partial(12, parsed.q0Unique.length);
+  const p0 = parsed.t0Partial(0, Q0_SPLIT);
+  const p1 = parsed.t0Partial(Q0_SPLIT, parsed.q0Unique.length);
   const pvpw0 = Buffer.concat([p0.pvBytes, p0.pwBytes]);
   const pvpw1 = Buffer.concat([p1.pvBytes, p1.pwBytes]);
 
-  // Shard Tree 0 (12 + rem) and Tree 1 (8 + rem) pruned multiproofs
+  // Shard Tree 0 (11 + rem) and Tree 1 (8 + rem) pruned multiproofs
   const all0 = parsed.t0Leaves.map((l) => [l.idx, l.hash]);
-  const s0a = shardPrunedMultiproof(19, all0, parsed.sib0, parsed.q0Unique.slice(0, 12));
-  const s0b = shardPrunedMultiproof(19, all0, parsed.sib0, parsed.q0Unique.slice(12));
-  const l0a = Buffer.concat(parsed.t0Leaves.slice(0, 12).map((l) => l.raw));
-  const l0b = Buffer.concat(parsed.t0Leaves.slice(12).map((l) => l.raw));
+  const s0a = shardPrunedMultiproof(TREE0_H, all0, parsed.sib0, parsed.q0Unique.slice(0, Q0_SPLIT));
+  const s0b = shardPrunedMultiproof(TREE0_H, all0, parsed.sib0, parsed.q0Unique.slice(Q0_SPLIT));
+  const l0a = Buffer.concat(parsed.t0Leaves.slice(0, Q0_SPLIT).map((l) => l.raw));
+  const l0b = Buffer.concat(parsed.t0Leaves.slice(Q0_SPLIT).map((l) => l.raw));
 
   const all1 = parsed.t1Leaves.map((l) => [l.idx, l.hash]);
-  const s1a = shardPrunedMultiproof(20, all1, parsed.sib1, parsed.q1Unique.slice(0, 8));
-  const s1b = shardPrunedMultiproof(20, all1, parsed.sib1, parsed.q1Unique.slice(8));
-  const l1a = Buffer.concat(parsed.t1Leaves.slice(0, 8).map((l) => l.raw));
-  const l1b = Buffer.concat(parsed.t1Leaves.slice(8).map((l) => l.raw));
+  const s1a = shardPrunedMultiproof(TREE1_H, all1, parsed.sib1, parsed.q1Unique.slice(0, Q1_SPLIT));
+  const s1b = shardPrunedMultiproof(TREE1_H, all1, parsed.sib1, parsed.q1Unique.slice(Q1_SPLIT));
+  const l1a = Buffer.concat(parsed.t1Leaves.slice(0, Q1_SPLIT).map((l) => l.raw));
+  const l1b = Buffer.concat(parsed.t1Leaves.slice(Q1_SPLIT).map((l) => l.raw));
 
   const baseItems = [
     [nfBytes, parsed.proofHead, parsed.proofTail, shared], // 0: HEAD
@@ -669,9 +659,11 @@ export function buildSpendTx(prog, proofBytes, pubIn, outputs, cfg) {
 
   const makeTx = (itemsList) => {
     const unl = itemsList.map((its) => pushes(its));
+    const tokOut = outputs.find((o) => o.token);
     const sourceOutputs = unl.map((_, i) => ({
       lockingBytecode: prog.locking,
       valueSatoshis: i === 0 ? 1_000_000n : 2_000n,
+      ...(i === 0 && tokOut ? {token: tokOut.token} : {}),
     }));
     const transaction = {
       version: 2,
@@ -725,7 +717,7 @@ function replayMeta(proofBytes, pubIn, cfg) {
   const proof = Uint8Array.from(proofBytes);
   let pos = 0;
   const take = (n) => { const s = proof.subarray(pos, pos + n); pos += n; return s; };
-  const tr = new Transcript();
+  const tr = new Transcript(cfg);
   tr.observe(Buffer.concat([...pubIn.root.map(u64le), ...pubIn.nf.map(u64le), ...pubIn.ctx.map(u64le)]));
   tr.observe(take(32)); // rt0
   tr.observe(take(24)); // h_zc
@@ -733,7 +725,7 @@ function replayMeta(proofBytes, pubIn, cfg) {
   for (let i = 0; i < 10; i++) tr.squeezeEF(); // tau
   tr.squeezeEF(); // rho_zc
   const rZc = [];
-  for (let i = 0; i < 10; i++) { tr.observe(take(120)); rZc.push(tr.squeezeEF()); }
+  for (let i = 0; i < LOG_ROWS_BLIND; i++) { tr.observe(take(120)); rZc.push(tr.squeezeEF()); }
   const out600 = take(600); tr.observe(out600);
   const sEval = Array.from({length: 8}, (_, i) => readEF(out600, 24 * i));
   const uEval = Array.from({length: 8}, (_, i) => readEF(out600, 192 + 24 * i));
@@ -743,12 +735,12 @@ function replayMeta(proofBytes, pubIn, cfg) {
   const betaSh = tr.squeezeEF();
   tr.squeezeEF(); // rho_sh
   const rPrime = [];
-  for (let i = 0; i < 10; i++) { tr.observe(take(48)); rPrime.push(tr.squeezeEF()); }
+  for (let i = 0; i < LOG_ROWS_BLIND; i++) { tr.observe(take(48)); rPrime.push(tr.squeezeEF()); }
   tr.observe(take(48)); // sh48
   const gammaCol = tr.squeezeEF();
   const eta = tr.squeezeEF();
   const alphas0 = [];
-  for (let j = 0; j < 5; j++) {
+  for (let j = 0; j < K0; j++) {
     tr.observe(take(48));
     if (cfg.foldPow[0] > 0) tr.verifyPow(cfg.foldPow[0], take(8));
     alphas0.push(tr.squeezeEF());
@@ -758,24 +750,24 @@ function replayMeta(proofBytes, pubIn, cfg) {
   tr.observe(take(24)); // y_ood
   if (cfg.queryPow[0] > 0) tr.verifyPow(cfg.queryPow[0], take(8));
   const stQ0 = Uint8Array.from(tr.st);
-  const q0Raw = squeezeRaw(stQ0, 23, (1 << 19) - 1);
-  tr.squeezeQueries(23, (1 << 19) - 1);
+  const q0Raw = squeezeRaw(stQ0, Q0, (1 << TREE0_H) - 1);
+  tr.squeezeQueries(Q0, (1 << TREE0_H) - 1);
   const gamma1 = tr.squeezeEF();
   const alphas1 = [];
-  for (let j = 0; j < 3; j++) {
+  for (let j = 0; j < K1; j++) {
     tr.observe(take(48));
     if (cfg.foldPow[1] > 0) tr.verifyPow(cfg.foldPow[1], take(8));
     alphas1.push(tr.squeezeEF());
   }
   const fpoly = take(3072); tr.observe(fpoly);
   const alphaFin = [];
-  for (let j = 0; j < 7; j++) { tr.observe(take(48)); alphaFin.push(tr.squeezeEF()); }
+  for (let j = 0; j < M_FINAL; j++) { tr.observe(take(48)); alphaFin.push(tr.squeezeEF()); }
   if (cfg.queryPow[1] > 0) tr.verifyPow(cfg.queryPow[1], take(8));
   const stQ1 = Uint8Array.from(tr.st);
-  const q1Raw = squeezeRaw(stQ1, 16, (1 << 20) - 1);
+  const q1Raw = squeezeRaw(stQ1, Q1, (1 << TREE1_H) - 1);
 
   let buf = Array.from({length: 128}, (_, i) => readEF(fpoly, 24 * i));
-  for (let b = 0; b < 7; b++) {
+  for (let b = 0; b < M_FINAL; b++) {
     const next = [];
     for (let i = 0; i < buf.length / 2; i++) next.push(efAdd(buf[2 * i], efMul(alphaFin[b], buf[2 * i + 1])));
     buf = next;
@@ -798,8 +790,9 @@ function replayMeta(proofBytes, pubIn, cfg) {
     const pNext = efMul(pV, efMul(x, efSub([1n, 0n, 0n], y)));
     sV = sNext; pV = pNext;
   }
-  const nextV = efAdd(sV, pV);
-  const airV = evalAirJS(rZc, sEval, uEval, snEval, pubIn.root, pubIn.nf, alphaAir);
+  const eq10 = evalEqJS([rZc[10]], [rPrime[10]]);
+  const nextV = efMul(efAdd(sV, pV), eq10);
+  const airV = evalAirJS(rZc.slice(0, 10), sEval, uEval, snEval, pubIn.root, pubIn.nf, alphaAir);
   const zFull = [...alphas0, ...r1Full];
   const w0V = evalW0JS(zFull, rZc, rPrime, gammaCol, betaSh, eta);
 
@@ -876,22 +869,22 @@ function evalAirJS(r, s, u, sn, root, nf, alpha) {
 
 function evalW0JS(z, rv, rpv, gm, bt, et) {
   let cwg = [1n, 0n, 0n], gp = gm;
-  for (let b = 0; b < 4; b++) { cwg = efMul(cwg, efAdd(efSub([1n, 0n, 0n], z[10 + b]), efMul(gp, z[10 + b]))); gp = efSq(gp); }
-  let cwb = efSub([1n, 0n, 0n], z[13]), bp = bt;
-  for (let b = 0; b < 3; b++) { cwb = efMul(cwb, efAdd(efSub([1n, 0n, 0n], z[10 + b]), efMul(bp, z[10 + b]))); bp = efSq(bp); }
-  const wit = efMul(efSub([1n, 0n, 0n], z[14]), efAdd(efMul(evalEqJS(rv, z.slice(0, 10)), cwg), efMul(et, efMul(evalEqJS(rpv, z.slice(0, 10)), cwb))));
+  for (let b = 0; b < 4; b++) { cwg = efMul(cwg, efAdd(efSub([1n, 0n, 0n], z[12 + b]), efMul(gp, z[12 + b]))); gp = efSq(gp); }
+  let cwb = efSub([1n, 0n, 0n], z[15]), bp = bt;
+  for (let b = 0; b < 3; b++) { cwb = efMul(cwb, efAdd(efSub([1n, 0n, 0n], z[12 + b]), efMul(bp, z[12 + b]))); bp = efSq(bp); }
+  const wit = efMul(efSub([1n, 0n, 0n], z[0]), efAdd(efMul(evalEqJS(rv, z.slice(1, 12)), cwg), efMul(et, efMul(evalEqJS(rpv, z.slice(1, 12)), cwb))));
   let eq6 = [[1n, 0n, 0n]];
-  for (let b = 0; b < 6; b++) eq6 = [...eq6.map((v) => efMul(v, efSub([1n, 0n, 0n], z[b]))), ...eq6.map((v) => efMul(v, z[b]))];
+  for (let b = 0; b < 6; b++) eq6 = [...eq6.map((v) => efMul(v, efSub([1n, 0n, 0n], z[5 + b]))), ...eq6.map((v) => efMul(v, z[5 + b]))];
   const et2 = efSq(et), et3 = efMul(et2, et), et4 = efMul(et3, et), et5 = efMul(et4, et);
-  let zcA = efMul(eq6[0], efAdd(efScale(et2, 1024n), et3));
+  let zcA = efMul(eq6[0], efAdd(efScale(et2, 2048n), et3));
   let k = 1;
-  for (let i = 0; i < 10; i++) { let pw = rv[i]; for (let d = 1; d <= 5; d++) { zcA = efAdd(zcA, efMul(eq6[k++], efAdd(efScale(et2, 512n), efMul(et3, pw)))); pw = efMul(pw, rv[i]); } }
-  let shA = efMul(eq6[0], efAdd(efScale(et4, 1024n), et5));
+  for (let i = 0; i < LOG_ROWS_BLIND; i++) { let pw = rv[i]; for (let d = 1; d <= 5; d++) { zcA = efAdd(zcA, efMul(eq6[k++], efAdd(efScale(et2, 1024n), efMul(et3, pw)))); pw = efMul(pw, rv[i]); } }
+  let shA = efMul(eq6[0], efAdd(efScale(et4, 2048n), et5));
   k = 1;
-  for (let i = 0; i < 10; i++) { shA = efAdd(shA, efMul(eq6[k++], efAdd(efScale(et4, 512n), efMul(et5, rpv[i])))); shA = efAdd(shA, efMul(eq6[k++], efAdd(efScale(et4, 512n), efMul(et5, efSq(rpv[i]))))); }
-  const lane = efAdd(efMul(efSub([1n, 0n, 0n], z[10]), efSub([1n, 0n, 0n], z[11])), efAdd(efMul([0n, 1n, 0n], efMul(z[10], efSub([1n, 0n, 0n], z[11]))), efMul([0n, 0n, 1n], efMul(efSub([1n, 0n, 0n], z[10]), z[11]))));
-  let mp = efAdd(efMul(efSub([1n, 0n, 0n], z[6]), zcA), efMul(z[6], shA));
-  for (const zi of [7, 8, 9, 12, 13]) mp = efMul(mp, efSub([1n, 0n, 0n], z[zi]));
-  mp = efMul(mp, efMul(z[14], lane));
+  for (let i = 0; i < LOG_ROWS_BLIND; i++) { shA = efAdd(shA, efMul(eq6[k++], efAdd(efScale(et4, 1024n), efMul(et5, rpv[i])))); shA = efAdd(shA, efMul(eq6[k++], efAdd(efScale(et4, 1024n), efMul(et5, efSq(rpv[i]))))); }
+  const lane = efAdd(efMul(efSub([1n, 0n, 0n], z[12]), efSub([1n, 0n, 0n], z[13])), efAdd(efMul([0n, 1n, 0n], efMul(z[12], efSub([1n, 0n, 0n], z[13]))), efMul([0n, 0n, 1n], efMul(efSub([1n, 0n, 0n], z[12]), z[13]))));
+  let mp = efAdd(efMul(efSub([1n, 0n, 0n], z[11]), zcA), efMul(z[11], shA));
+  for (const zi of [1, 2, 3, 4, 14, 15]) mp = efMul(mp, efSub([1n, 0n, 0n], z[zi]));
+  mp = efMul(mp, efMul(z[0], lane));
   return efAdd(wit, mp);
 }

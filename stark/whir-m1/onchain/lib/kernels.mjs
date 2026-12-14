@@ -9,6 +9,7 @@ import {P, INV_2, G1_SHIFT, fInv, fPow, twoAdicGen, bitrev, u64le} from './js_re
 const B0 = Uint8Array.of(0);
 const P2 = 2n * P;
 export const INV_32 = fInv(32n);
+export const INV_16 = fInv(16n);
 export const INV_8 = fInv(8n);
 
 // 17-byte slot parameters (shared by MULE, PAIRK, COLSK, FINAL_EVAL, EXPAND_POLY, EQ_POW10, EVAL_AIR, EVAL_W0!)
@@ -41,12 +42,11 @@ export const ROTS = {
 };
 const ROT5_9B = Uint8Array.from(Buffer.concat([...ROTS[5]].reverse().map((r) => Buffer.concat([u64le(r), B0]))));
 
-export const W24_INV = fInv(twoAdicGen(24));
-export const W23_INV = fInv(twoAdicGen(23));
-export const W19 = twoAdicGen(19);
-export const W20 = twoAdicGen(20);
+export const W26_INV = fInv(twoAdicGen(26));
+export const W25_INV = fInv(twoAdicGen(25));
+export const W21 = twoAdicGen(21);
 export const G1_INV = fInv(G1_SHIFT);
-export const G1_8 = fPow(G1_SHIFT, 8);
+export const G1_16 = fPow(G1_SHIFT, 16);
 
 // 4-bit radix-16 power table helper for compact+fast POW_F (5 nibbles for 20-bit exp, 128B table!)
 export function makePow16Table(base) {
@@ -70,36 +70,37 @@ export const FN = {
   UNP_EF: 7,
   PK_EF: 8,
   MK_POW: 9,
-  POW5: 50,
+  POW6: 50,
   SQZ_EF: 10,
   CHK_POW: 11,
   MERKLE_PRUNED: 12,
   COLSK: 13,
   PAIRK: 14,
   UNPK_SK: 15,
-  T0_FOLD3: 16,
+  T0_FOLD4: 16,
   FOLD_T1_HOISTED: 17,
   FOLD_T0_BASE: 18,
   PACK_FP: 19,
   FINAL_EVAL: 20,
+  OBS: 21,
   SQZ_Q_VERIFY: 22,
   // 17B-slot Kronecker primitives
   MUL_COL17_PK: 41,
   CANON17: 42,
   EXPAND_EQ: 43,
-  EQ_POW10_PRECOMP: 44,
-  EQ_POW10_EVAL: 45,
+  EQ_POW11_PRECOMP: 44,
+  EQ_POW11_EVAL: 45,
   EXPAND_POW: 51,
   MUL_COL17_CANON: 52,
   P_PK: 54,
   // Head ops (IDs 23..31)
   SC_DEG2: 23,
   SC_DEG5: 24,
-  EVAL_EQ10: 25,
+  EVAL_EQ: 25,
   EVAL_AIR: 27,
   EVAL_NEXT: 28,
   EVAL_W0: 29,
-  EVAL_EQ_POW10_EF: 30,
+  EVAL_EQ_POW11_EF: 30,
   EVAL_FINAL_MLE: 31,
 };
 
@@ -150,13 +151,13 @@ export function buildCoreDefs() {
   // 6. UNP_F: [8B] -> [v] (canonical < P)
   def(FN.UNP_F, B0, 'CAT', 'BIN2NUM', 'DUP', P, 'LESSTHAN', 'VERIFY');
 
-  // 7. UNP_EF: [24B] -> [a0, a1, a2] (canonical < P via single MAX check!)
+  // 7. UNP_EF: [24B] -> [a0, a1, a2] (canonical < P on all 3 lanes via MAX check!)
   def(FN.UNP_EF,
     8, 'SPLIT', 8, 'SPLIT',
     B0, 'CAT', 'BIN2NUM', 'TOALTSTACK',
     B0, 'CAT', 'BIN2NUM', 'TOALTSTACK',
     B0, 'CAT', 'BIN2NUM', 'FROMALTSTACK', 'FROMALTSTACK',
-    '2DUP', 'MAX', 2, 'PICK', 'MAX', P, 'LESSTHAN', 'VERIFY',
+    '2DUP', 'MAX', 3, 'PICK', 'MAX', P, 'LESSTHAN', 'VERIFY',
   );
 
   // 8. PK_EF: [a0, a1, a2] -> [24B]
@@ -185,34 +186,41 @@ export function buildCoreDefs() {
     );
   }
 
-  // 50. POW5: [T0..T4, exp] -> [T0..T4, base^exp mod P] (20-bit exp via 5 x 4-bit lookups, ZERO squarings!)
+  // 50. POW6: [T0..T5, exp] -> [T0..T5, base^exp mod P] (24-bit exp via 6 x 4-bit lookups, ZERO squarings!)
   {
     const lut9 = (d) => [
       'DUP', 3, 'LSHIFTNUM', 'ADD',
       d, 'PICK', 'SWAP', 'SPLIT', 'NIP', 9, 'SPLIT', 'DROP', 'BIN2NUM',
     ];
-    def(FN.POW5,
-      'DUP', 16, 'RSHIFTNUM', ...lut9(2),
-      'OVER', 12, 'RSHIFTNUM', 16, 'MOD', ...lut9(4), 'MUL', P, 'MOD',
-      'OVER', 8, 'RSHIFTNUM', 16, 'MOD', ...lut9(5), 'MUL', P, 'MOD',
-      'OVER', 4, 'RSHIFTNUM', 16, 'MOD', ...lut9(6), 'MUL', P, 'MOD',
-      'SWAP', 16, 'MOD', ...lut9(6), 'MUL', P, 'MOD',
+    def(FN.POW6,
+      'DUP', 20, 'RSHIFTNUM', ...lut9(2),
+      'OVER', 16, 'RSHIFTNUM', 16, 'MOD', ...lut9(4), 'MUL', P, 'MOD',
+      'OVER', 12, 'RSHIFTNUM', 16, 'MOD', ...lut9(5), 'MUL', P, 'MOD',
+      'OVER', 8, 'RSHIFTNUM', 16, 'MOD', ...lut9(6), 'MUL', P, 'MOD',
+      'OVER', 4, 'RSHIFTNUM', 16, 'MOD', ...lut9(7), 'MUL', P, 'MOD',
+      'SWAP', 16, 'MOD', ...lut9(7), 'MUL', P, 'MOD',
     );
   }
 
-  // 10. SQZ_EF: [st] -> [st', c0, c1, c2]
+  // 21. OBS (M3 domain-separated observe tag 0x00): [st, msg] -> [SHA256(st || 0x00 || msg)]
+  def(FN.OBS, 'SWAP', B0, 'CAT', 'SWAP', 'CAT', 'SHA256');
+
+  // 10. SQZ_EF (M1 exact bias-free rejection sampling over F_{p^3}): [st] -> [st', c0, c1, c2]
   def(FN.SQZ_EF,
-    Uint8Array.of(1), 'CAT', 'SHA256', 'DUP',
-    8, 'SPLIT', 8, 'SPLIT', 8, 'SPLIT', 'DROP',
-    B0, 'CAT', 'BIN2NUM', P, 'MOD', 'TOALTSTACK',
-    B0, 'CAT', 'BIN2NUM', P, 'MOD', 'TOALTSTACK',
-    B0, 'CAT', 'BIN2NUM', P, 'MOD',
-    'FROMALTSTACK', 'FROMALTSTACK',
+    'BEGIN',
+      Uint8Array.of(1), 'CAT', 'SHA256', 'DUP',
+      8, 'SPLIT', 8, 'SPLIT', 8, 'SPLIT', 'DROP',
+      B0, 'CAT', 'BIN2NUM', 'TOALTSTACK',
+      B0, 'CAT', 'BIN2NUM', 'TOALTSTACK',
+      B0, 'CAT', 'BIN2NUM', 'FROMALTSTACK', 'FROMALTSTACK',
+      '2DUP', 'MAX', 3, 'PICK', 'MAX', P, 'LESSTHAN',
+      'DUP', 'NOT', 'IF', '2DROP', '2DROP', 0, 'ENDIF',
+    'UNTIL',
   );
 
-  // 11. CHK_POW: [st, nonce_8B, thresh] -> [st']
+  // 11. CHK_POW (M3 domain-separated PoW tag 0x03): [st, nonce_8B, thresh] -> [st']
   def(FN.CHK_POW,
-    'ROT', 'ROT', 'CAT', 'SHA256', 'DUP',
+    'ROT', Uint8Array.of(3), 'CAT', 'ROT', 'CAT', 'SHA256', 'DUP',
     4, 'SPLIT', 'DROP', B0, 'CAT', 'BIN2NUM',
     'ROT', 'LESSTHAN', 'VERIFY',
   );
@@ -375,9 +383,9 @@ export function buildCoreDefs() {
     ));
   }
 
-  // 44. EQ_POW10_PRECOMP: [r1_full_240B] -> [C0_0..7, C1_0..7, C2_0..3, C3_0..3] (24 packed 17B-slot coeffs)
-  def(FN.EQ_POW10_PRECOMP,
-    72, 'SPLIT', 72, 'SPLIT', 48, 'SPLIT',
+  // 44. EQ_POW11_PRECOMP: [r1_full_264B] -> [C0_0..7, C1_0..7, C2_0..7, C3_0..3] (28 packed 17B-slot coeffs)
+  def(FN.EQ_POW11_PRECOMP,
+    72, 'SPLIT', 72, 'SPLIT', 72, 'SPLIT',
     'TOALTSTACK', 'TOALTSTACK', 'TOALTSTACK',
     FN.EXPAND_POW, 'INVOKE',
     'FROMALTSTACK', FN.EXPAND_POW, 'INVOKE',
@@ -385,10 +393,10 @@ export function buildCoreDefs() {
     'FROMALTSTACK', FN.EXPAND_POW, 'INVOKE',
   );
 
-  // 45. EQ_POW10_EVAL (fast unrolled 3+3+2+2!): [C0..C3 (24 items), z] -> [C0..C3 (24 items), eq0, eq1, eq2]
+  // 45. EQ_POW11_EVAL (fast unrolled 3+3+3+2!): [C0..C3 (28 items), z] -> [C0..C3 (28 items), eq0, eq1, eq2]
   {
     const evalChunk = (baseD, deg, needNext) => {
-      const ops = [baseD, 'PICK', 'OVER']; // [..., x, acc=C[0], xp=x]
+      const ops = [baseD, 'PICK', 'OVER'];
       for (let k = 1; k <= deg; k++) {
         ops.push(baseD + 2 - k, 'PICK', 'OVER', 'MUL', 'ROT', 'ADD', 'SWAP');
         if (k < deg || needNext) ops.push(2, 'PICK', 'MUL', P, 'MOD');
@@ -397,13 +405,13 @@ export function buildCoreDefs() {
       else ops.push('DROP', 'NIP', FN.UNPK_SK, 'INVOKE');
       return ops;
     };
-    def(FN.EQ_POW10_EVAL,
-      ...evalChunk(24, 7, true),
+    def(FN.EQ_POW11_EVAL,
+      ...evalChunk(28, 7, true),
       'TOALTSTACK', 'TOALTSTACK', 'TOALTSTACK',
-      ...evalChunk(16, 7, true),
+      ...evalChunk(20, 7, true),
       'FROMALTSTACK', 'FROMALTSTACK', 'FROMALTSTACK', FN.MULE, 'INVOKE',
       'TOALTSTACK', 'TOALTSTACK', 'TOALTSTACK',
-      ...evalChunk(8, 3, true),
+      ...evalChunk(12, 7, true),
       'FROMALTSTACK', 'FROMALTSTACK', 'FROMALTSTACK', FN.MULE, 'INVOKE',
       'TOALTSTACK', 'TOALTSTACK', 'TOALTSTACK',
       ...evalChunk(4, 3, false),
@@ -446,15 +454,16 @@ export function buildCoreDefs() {
     return ops;
   };
 
-  // 16. T0_FOLD3 (shared 3-level 17B-slot PAIRK folder for BOTH Tree 0 & Tree 1!):
-  //     Stack in: [Ra(3), Rb(3), Rc(3), v0..v7] | alt: [ybi_a, ybi_b, ybi_c] -> [Ra..Rc, final_pk]
-  def(FN.T0_FOLD3,
+  // 16. T0_FOLD4 (shared 4-level 17B-slot PAIRK folder for BOTH Tree 0 & Tree 1!):
+  //     Stack in: [Ra(3), Rb(3), Rc(3), Rd(3), v0..v15] | alt: [ybi_a, ybi_b, ybi_c, ybi_d] -> [Ra..Rd, final_pk]
+  def(FN.T0_FOLD4,
+    ...emitPairkLevel(4, 8, 11),
     ...emitPairkLevel(3, 4, 8),
     ...emitPairkLevel(2, 2, 5),
     ...emitPairkLevel(1, 1, 2),
   );
 
-  // 18. FOLD_T0_BASE (hoisted A0_ybi + zero-alt-traffic Level 1 + keep-R 4-level PAIRK; returns raw 17B final_pk!):
+  // 18. FOLD_T0_BASE (hoisted A0_ybi + zero-alt-traffic Level 1 + shared 4-level PAIRK; returns raw 17B final_pk!):
   //     Stack in: [A0_pk(1), R1(3), R2(3), R3(3), R4(3), leaf_256B, ybi] -> [13_h, final_pk]
   def(FN.FOLD_T0_BASE,
     'DUP', 'DUP', 'MUL', P, 'MOD',                          // ybi1
@@ -476,30 +485,30 @@ export function buildCoreDefs() {
     'UNTIL',
     '2DROP', 'DROP',
     ...Array.from({length: 16}, () => 'FROMALTSTACK'),
-    ...emitPairkLevel(4, 8, 11),
-    FN.T0_FOLD3, 'INVOKE',
+    FN.T0_FOLD4, 'INVOKE',
   );
 
-  // 17. FOLD_T1_HOISTED (inline MAX <P unpack + shared T0_FOLD3!):
-  //     Stack in: [R0(3), R1(3), R2(3), leaf_192B, ybi]  (9 precomputed alpha1 COLSK items stay untouched!)
-  //     Stack out: [9 precomputed..., v_p_0, v_p_1, v_p_2]
+  // 17. FOLD_T1_HOISTED (k1=4, 16 EF elems = 384B, canonical <P on all 3 lanes + shared T0_FOLD4!):
+  //     Stack in: [R0(3), R1(3), R2(3), R3(3), leaf_384B, ybi] (12 precomputed alpha1 COLSK items stay untouched!)
+  //     Stack out: [12 precomputed..., v_p_0, v_p_1, v_p_2]
   def(FN.FOLD_T1_HOISTED,
     'DUP', 'DUP', 'MUL', P, 'MOD',                          // ybi1
     'DUP', 'DUP', 'MUL', P, 'MOD',                          // ybi2
-    'TOALTSTACK', 'TOALTSTACK', 'TOALTSTACK',               // alt (top->bot): [ybi0, ybi1, ybi2]
+    'DUP', 'DUP', 'MUL', P, 'MOD',                          // ybi3
+    'TOALTSTACK', 'TOALTSTACK', 'TOALTSTACK', 'TOALTSTACK', // alt (top->bot): [ybi0, ybi1, ybi2, ybi3]
     'BEGIN',
       24, 'SPLIT', 'TOALTSTACK',
       8, 'SPLIT', 8, 'SPLIT',
       B0, 'CAT', 'BIN2NUM', 'TOALTSTACK',
       B0, 'CAT', 'BIN2NUM', 'TOALTSTACK',
       B0, 'CAT', 'BIN2NUM', 'FROMALTSTACK', 'FROMALTSTACK',
-      '2DUP', 'MAX', 2, 'PICK', 'MAX', P, 'LESSTHAN', 'VERIFY',
+      '2DUP', 'MAX', 3, 'PICK', 'MAX', P, 'LESSTHAN', 'VERIFY',
       SHL, 'LSHIFTNUM', 'ADD', SHL, 'LSHIFTNUM', 'ADD',
       'FROMALTSTACK', 'DUP', 'SIZE', 'NIP', 'NOT',
     'UNTIL',
     'DROP',
-    FN.T0_FOLD3, 'INVOKE',
-    FN.UNPK_SK, 'INVOKE', INV_8, FN.MULF, 'INVOKE',
+    FN.T0_FOLD4, 'INVOKE',
+    FN.UNPK_SK, 'INVOKE', INV_16, FN.MULF, 'INVOKE',
   );
 
   // 19. PACK_FP (reversed 4-quarter x 4-unrolled!): [a_final_3072B] -> [c127_pk, ..., c0_pk]
