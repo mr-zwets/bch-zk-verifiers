@@ -1,0 +1,906 @@
+{
+  "RAM<=4GB (logN0<=26)": [
+    {
+      "name": "M2-BLAKE3 (GKR-LogUp XOR4+Bus)",
+      "m0": 19,
+      "rounds": 3,
+      "lb0": 7,
+      "log_n0": 26,
+      "K": [
+        5,
+        4,
+        3
+      ],
+      "s": [
+        1,
+        1
+      ],
+      "Q": [
+        30,
+        19,
+        15
+      ],
+      "m_fin": 7,
+      "lam_iop": 130.61,
+      "binding": "r1_query",
+      "lam_dkt": 130.66,
+      "raw_whir_B": 58364,
+      "extra_B": 8904,
+      "total_raw_B": 67268,
+      "total_score_B": 80741,
+      "total_inputs": 10,
+      "total_op_M": 42.38,
+      "ram_MB": 4992.0,
+      "fits_1tx": true,
+      "whir_params": {
+        "name": "M2-BLAKE3 (GKR-LogUp XOR4+Bus)",
+        "field": "goldilocks",
+        "D": 3,
+        "m0": 19,
+        "log_inv_rate_0": 7,
+        "fold_factors": [
+          5,
+          4,
+          3
+        ],
+        "domain_shrink": [
+          1,
+          1
+        ],
+        "ood_samples": [
+          1,
+          1
+        ],
+        "queries": [
+          30,
+          19,
+          15
+        ],
+        "fold_pow": [
+          26,
+          26,
+          26
+        ],
+        "ood_pow": [
+          0,
+          0
+        ],
+        "query_pow": [
+          28,
+          28,
+          28
+        ],
+        "comb_pow": [
+          0,
+          0
+        ],
+        "caps": [
+          0,
+          0,
+          0
+        ],
+        "zk": true,
+        "row_blinding_var": true,
+        "zk_blinding_poly": false,
+        "folded_selector_lsb": true,
+        "whir_fold_libra_mask": true,
+        "salt_bytes": 16,
+        "digest_bytes": 32,
+        "multifold_conservative": true
+      },
+      "air_spec": {
+        "name": "blake3-gkr",
+        "log_rows": 13,
+        "width": 32,
+        "next_cols": 4,
+        "num_constraints": 48,
+        "max_deg": 4,
+        "has_shift": true,
+        "public_values": 12,
+        "zk_mask_sumcheck": true
+      }
+    },
+    {
+      "name": "M2-BLAKE3 (2-Phase LogUp XOR4+Bus)",
+      "m0": 19,
+      "rounds": 3,
+      "lb0": 7,
+      "log_n0": 26,
+      "K": [
+        5,
+        4,
+        3
+      ],
+      "s": [
+        1,
+        1
+      ],
+      "Q": [
+        30,
+        19,
+        15
+      ],
+      "m_fin": 7,
+      "lam_iop": 130.61,
+      "binding": "r1_query",
+      "lam_dkt": 130.66,
+      "raw_whir_B": 59132,
+      "extra_B": 18970,
+      "total_raw_B": 78102,
+      "total_score_B": 92509,
+      "total_inputs": 12,
+      "total_op_M": 43.8,
+      "ram_MB": 4992.0,
+      "fits_1tx": true,
+      "whir_params": {
+        "name": "M2-BLAKE3 (2-Phase LogUp XOR4+Bus)",
+        "field": "goldilocks",
+        "D": 3,
+        "m0": 19,
+        "log_inv_rate_0": 7,
+        "fold_factors": [
+          5,
+          4,
+          3
+        ],
+        "domain_shrink": [
+          1,
+          1
+        ],
+        "ood_samples": [
+          1,
+          1
+        ],
+        "queries": [
+          30,
+          19,
+          15
+        ],
+        "fold_pow": [
+          26,
+          26,
+          26
+        ],
+        "ood_pow": [
+          0,
+          0
+        ],
+        "query_pow": [
+          28,
+          28,
+          28
+        ],
+        "comb_pow": [
+          0,
+          0
+        ],
+        "caps": [
+          0,
+          0,
+          0
+        ],
+        "zk": true,
+        "row_blinding_var": true,
+        "zk_blinding_poly": false,
+        "folded_selector_lsb": true,
+        "whir_fold_libra_mask": true,
+        "salt_bytes": 16,
+        "digest_bytes": 32,
+        "multifold_conservative": true
+      },
+      "air_spec": {
+        "name": "blake3-2ph",
+        "log_rows": 13,
+        "width": 48,
+        "next_cols": 7,
+        "num_constraints": 54,
+        "max_deg": 5,
+        "has_shift": true,
+        "public_values": 12,
+        "zk_mask_sumcheck": true
+      }
+    },
+    {
+      "name": "M2-SHA256-22 (GKR-LogUp Spread8)",
+      "m0": 20,
+      "rounds": 3,
+      "lb0": 6,
+      "log_n0": 26,
+      "K": [
+        5,
+        4,
+        4
+      ],
+      "s": [
+        1,
+        1
+      ],
+      "Q": [
+        34,
+        21,
+        16
+      ],
+      "m_fin": 7,
+      "lam_iop": 128.28,
+      "binding": "r0_query",
+      "lam_dkt": 128.99,
+      "raw_whir_B": 67743,
+      "extra_B": 10080,
+      "total_raw_B": 77823,
+      "total_score_B": 92942,
+      "total_inputs": 12,
+      "total_op_M": 49.38,
+      "ram_MB": 4992.0,
+      "fits_1tx": true,
+      "whir_params": {
+        "name": "M2-SHA256-22 (GKR-LogUp Spread8)",
+        "field": "goldilocks",
+        "D": 3,
+        "m0": 20,
+        "log_inv_rate_0": 6,
+        "fold_factors": [
+          5,
+          4,
+          4
+        ],
+        "domain_shrink": [
+          1,
+          1
+        ],
+        "ood_samples": [
+          1,
+          1
+        ],
+        "queries": [
+          34,
+          21,
+          16
+        ],
+        "fold_pow": [
+          26,
+          26,
+          26
+        ],
+        "ood_pow": [
+          0,
+          0
+        ],
+        "query_pow": [
+          28,
+          28,
+          28
+        ],
+        "comb_pow": [
+          0,
+          0
+        ],
+        "caps": [
+          0,
+          0,
+          0
+        ],
+        "zk": true,
+        "row_blinding_var": true,
+        "zk_blinding_poly": false,
+        "folded_selector_lsb": true,
+        "whir_fold_libra_mask": true,
+        "salt_bytes": 16,
+        "digest_bytes": 32,
+        "multifold_conservative": true
+      },
+      "air_spec": {
+        "name": "sha256-22-gkr",
+        "log_rows": 13,
+        "width": 64,
+        "next_cols": 36,
+        "num_constraints": 96,
+        "max_deg": 4,
+        "has_shift": true,
+        "public_values": 12,
+        "zk_mask_sumcheck": true
+      }
+    },
+    {
+      "name": "M2-SHA256-22 (2-Phase LogUp Spread8)",
+      "m0": 20,
+      "rounds": 3,
+      "lb0": 6,
+      "log_n0": 26,
+      "K": [
+        5,
+        4,
+        5
+      ],
+      "s": [
+        1,
+        1
+      ],
+      "Q": [
+        34,
+        21,
+        16
+      ],
+      "m_fin": 6,
+      "lam_iop": 128.28,
+      "binding": "r0_query",
+      "lam_dkt": 128.99,
+      "raw_whir_B": 72991,
+      "extra_B": 21296,
+      "total_raw_B": 94287,
+      "total_score_B": 110660,
+      "total_inputs": 14,
+      "total_op_M": 53.26,
+      "ram_MB": 4992.0,
+      "fits_1tx": false,
+      "whir_params": {
+        "name": "M2-SHA256-22 (2-Phase LogUp Spread8)",
+        "field": "goldilocks",
+        "D": 3,
+        "m0": 20,
+        "log_inv_rate_0": 6,
+        "fold_factors": [
+          5,
+          4,
+          5
+        ],
+        "domain_shrink": [
+          1,
+          1
+        ],
+        "ood_samples": [
+          1,
+          1
+        ],
+        "queries": [
+          34,
+          21,
+          16
+        ],
+        "fold_pow": [
+          26,
+          26,
+          26
+        ],
+        "ood_pow": [
+          0,
+          0
+        ],
+        "query_pow": [
+          28,
+          28,
+          28
+        ],
+        "comb_pow": [
+          0,
+          0
+        ],
+        "caps": [
+          0,
+          0,
+          0
+        ],
+        "zk": true,
+        "row_blinding_var": true,
+        "zk_blinding_poly": false,
+        "folded_selector_lsb": true,
+        "whir_fold_libra_mask": true,
+        "salt_bytes": 16,
+        "digest_bytes": 32,
+        "multifold_conservative": true
+      },
+      "air_spec": {
+        "name": "sha256-22-2ph",
+        "log_rows": 13,
+        "width": 96,
+        "next_cols": 39,
+        "num_constraints": 110,
+        "max_deg": 5,
+        "has_shift": true,
+        "public_values": 12,
+        "zk_mask_sumcheck": true
+      }
+    }
+  ],
+  "RAM<=16GB (logN0<=28)": [
+    {
+      "name": "M2-BLAKE3 (GKR-LogUp XOR4+Bus)",
+      "m0": 19,
+      "rounds": 3,
+      "lb0": 9,
+      "log_n0": 28,
+      "K": [
+        5,
+        4,
+        3
+      ],
+      "s": [
+        1,
+        1
+      ],
+      "Q": [
+        23,
+        16,
+        13
+      ],
+      "m_fin": 7,
+      "lam_iop": 128.34,
+      "binding": "r0_query",
+      "lam_dkt": 130.54,
+      "raw_whir_B": 52702,
+      "extra_B": 8904,
+      "total_raw_B": 61606,
+      "total_score_B": 74563,
+      "total_inputs": 10,
+      "total_op_M": 36.82,
+      "ram_MB": 19968.0,
+      "fits_1tx": true,
+      "whir_params": {
+        "name": "M2-BLAKE3 (GKR-LogUp XOR4+Bus)",
+        "field": "goldilocks",
+        "D": 3,
+        "m0": 19,
+        "log_inv_rate_0": 9,
+        "fold_factors": [
+          5,
+          4,
+          3
+        ],
+        "domain_shrink": [
+          1,
+          1
+        ],
+        "ood_samples": [
+          1,
+          1
+        ],
+        "queries": [
+          23,
+          16,
+          13
+        ],
+        "fold_pow": [
+          26,
+          26,
+          26
+        ],
+        "ood_pow": [
+          0,
+          0
+        ],
+        "query_pow": [
+          28,
+          28,
+          28
+        ],
+        "comb_pow": [
+          0,
+          0
+        ],
+        "caps": [
+          0,
+          0,
+          0
+        ],
+        "zk": true,
+        "row_blinding_var": true,
+        "zk_blinding_poly": false,
+        "folded_selector_lsb": true,
+        "whir_fold_libra_mask": true,
+        "salt_bytes": 16,
+        "digest_bytes": 32,
+        "multifold_conservative": true
+      },
+      "air_spec": {
+        "name": "blake3-gkr",
+        "log_rows": 13,
+        "width": 32,
+        "next_cols": 4,
+        "num_constraints": 48,
+        "max_deg": 4,
+        "has_shift": true,
+        "public_values": 12,
+        "zk_mask_sumcheck": true
+      }
+    },
+    {
+      "name": "M2-BLAKE3 (2-Phase LogUp XOR4+Bus)",
+      "m0": 19,
+      "rounds": 3,
+      "lb0": 9,
+      "log_n0": 28,
+      "K": [
+        5,
+        4,
+        3
+      ],
+      "s": [
+        1,
+        1
+      ],
+      "Q": [
+        23,
+        16,
+        13
+      ],
+      "m_fin": 7,
+      "lam_iop": 128.34,
+      "binding": "r0_query",
+      "lam_dkt": 130.54,
+      "raw_whir_B": 53470,
+      "extra_B": 16311,
+      "total_raw_B": 69781,
+      "total_score_B": 83205,
+      "total_inputs": 11,
+      "total_op_M": 36.83,
+      "ram_MB": 19968.0,
+      "fits_1tx": true,
+      "whir_params": {
+        "name": "M2-BLAKE3 (2-Phase LogUp XOR4+Bus)",
+        "field": "goldilocks",
+        "D": 3,
+        "m0": 19,
+        "log_inv_rate_0": 9,
+        "fold_factors": [
+          5,
+          4,
+          3
+        ],
+        "domain_shrink": [
+          1,
+          1
+        ],
+        "ood_samples": [
+          1,
+          1
+        ],
+        "queries": [
+          23,
+          16,
+          13
+        ],
+        "fold_pow": [
+          26,
+          26,
+          26
+        ],
+        "ood_pow": [
+          0,
+          0
+        ],
+        "query_pow": [
+          28,
+          28,
+          28
+        ],
+        "comb_pow": [
+          0,
+          0
+        ],
+        "caps": [
+          0,
+          0,
+          0
+        ],
+        "zk": true,
+        "row_blinding_var": true,
+        "zk_blinding_poly": false,
+        "folded_selector_lsb": true,
+        "whir_fold_libra_mask": true,
+        "salt_bytes": 16,
+        "digest_bytes": 32,
+        "multifold_conservative": true
+      },
+      "air_spec": {
+        "name": "blake3-2ph",
+        "log_rows": 13,
+        "width": 48,
+        "next_cols": 7,
+        "num_constraints": 54,
+        "max_deg": 5,
+        "has_shift": true,
+        "public_values": 12,
+        "zk_mask_sumcheck": true
+      }
+    },
+    {
+      "name": "M2-SHA256-22 (GKR-LogUp Spread8)",
+      "m0": 20,
+      "rounds": 3,
+      "lb0": 8,
+      "log_n0": 28,
+      "K": [
+        5,
+        4,
+        4
+      ],
+      "s": [
+        1,
+        1
+      ],
+      "Q": [
+        26,
+        18,
+        14
+      ],
+      "m_fin": 7,
+      "lam_iop": 129.0,
+      "binding": "r0_query",
+      "lam_dkt": 131.23,
+      "raw_whir_B": 61494,
+      "extra_B": 10080,
+      "total_raw_B": 71574,
+      "total_score_B": 85244,
+      "total_inputs": 11,
+      "total_op_M": 42.94,
+      "ram_MB": 19968.0,
+      "fits_1tx": true,
+      "whir_params": {
+        "name": "M2-SHA256-22 (GKR-LogUp Spread8)",
+        "field": "goldilocks",
+        "D": 3,
+        "m0": 20,
+        "log_inv_rate_0": 8,
+        "fold_factors": [
+          5,
+          4,
+          4
+        ],
+        "domain_shrink": [
+          1,
+          1
+        ],
+        "ood_samples": [
+          1,
+          1
+        ],
+        "queries": [
+          26,
+          18,
+          14
+        ],
+        "fold_pow": [
+          26,
+          26,
+          26
+        ],
+        "ood_pow": [
+          0,
+          0
+        ],
+        "query_pow": [
+          28,
+          28,
+          28
+        ],
+        "comb_pow": [
+          0,
+          0
+        ],
+        "caps": [
+          0,
+          0,
+          0
+        ],
+        "zk": true,
+        "row_blinding_var": true,
+        "zk_blinding_poly": false,
+        "folded_selector_lsb": true,
+        "whir_fold_libra_mask": true,
+        "salt_bytes": 16,
+        "digest_bytes": 32,
+        "multifold_conservative": true
+      },
+      "air_spec": {
+        "name": "sha256-22-gkr",
+        "log_rows": 13,
+        "width": 64,
+        "next_cols": 36,
+        "num_constraints": 96,
+        "max_deg": 4,
+        "has_shift": true,
+        "public_values": 12,
+        "zk_mask_sumcheck": true
+      }
+    },
+    {
+      "name": "M2-SHA256-22 (2-Phase LogUp Spread8)",
+      "m0": 20,
+      "rounds": 3,
+      "lb0": 8,
+      "log_n0": 28,
+      "K": [
+        5,
+        4,
+        5
+      ],
+      "s": [
+        1,
+        1
+      ],
+      "Q": [
+        26,
+        18,
+        14
+      ],
+      "m_fin": 6,
+      "lam_iop": 129.0,
+      "binding": "r0_query",
+      "lam_dkt": 131.23,
+      "raw_whir_B": 66038,
+      "extra_B": 18284,
+      "total_raw_B": 84322,
+      "total_score_B": 99209,
+      "total_inputs": 13,
+      "total_op_M": 44.86,
+      "ram_MB": 19968.0,
+      "fits_1tx": true,
+      "whir_params": {
+        "name": "M2-SHA256-22 (2-Phase LogUp Spread8)",
+        "field": "goldilocks",
+        "D": 3,
+        "m0": 20,
+        "log_inv_rate_0": 8,
+        "fold_factors": [
+          5,
+          4,
+          5
+        ],
+        "domain_shrink": [
+          1,
+          1
+        ],
+        "ood_samples": [
+          1,
+          1
+        ],
+        "queries": [
+          26,
+          18,
+          14
+        ],
+        "fold_pow": [
+          26,
+          26,
+          26
+        ],
+        "ood_pow": [
+          0,
+          0
+        ],
+        "query_pow": [
+          28,
+          28,
+          28
+        ],
+        "comb_pow": [
+          0,
+          0
+        ],
+        "caps": [
+          0,
+          0,
+          0
+        ],
+        "zk": true,
+        "row_blinding_var": true,
+        "zk_blinding_poly": false,
+        "folded_selector_lsb": true,
+        "whir_fold_libra_mask": true,
+        "salt_bytes": 16,
+        "digest_bytes": 32,
+        "multifold_conservative": true
+      },
+      "air_spec": {
+        "name": "sha256-22-2ph",
+        "log_rows": 13,
+        "width": 96,
+        "next_cols": 39,
+        "num_constraints": 110,
+        "max_deg": 5,
+        "has_shift": true,
+        "public_values": 12,
+        "zk_mask_sumcheck": true
+      }
+    },
+    {
+      "name": "M2-SHA256-44 (FIPS Padded, GKR-LogUp)",
+      "m0": 21,
+      "rounds": 3,
+      "lb0": 7,
+      "log_n0": 28,
+      "K": [
+        6,
+        4,
+        4
+      ],
+      "s": [
+        1,
+        1
+      ],
+      "Q": [
+        30,
+        18,
+        14
+      ],
+      "m_fin": 7,
+      "lam_iop": 129.54,
+      "binding": "r0_query",
+      "lam_dkt": 131.81,
+      "raw_whir_B": 71548,
+      "extra_B": 11328,
+      "total_raw_B": 82876,
+      "total_score_B": 98490,
+      "total_inputs": 12,
+      "total_op_M": 55.77,
+      "ram_MB": 19584.0,
+      "fits_1tx": true,
+      "whir_params": {
+        "name": "M2-SHA256-44 (FIPS Padded, GKR-LogUp)",
+        "field": "goldilocks",
+        "D": 3,
+        "m0": 21,
+        "log_inv_rate_0": 7,
+        "fold_factors": [
+          6,
+          4,
+          4
+        ],
+        "domain_shrink": [
+          1,
+          1
+        ],
+        "ood_samples": [
+          1,
+          1
+        ],
+        "queries": [
+          30,
+          18,
+          14
+        ],
+        "fold_pow": [
+          26,
+          26,
+          26
+        ],
+        "ood_pow": [
+          0,
+          0
+        ],
+        "query_pow": [
+          28,
+          28,
+          28
+        ],
+        "comb_pow": [
+          0,
+          0
+        ],
+        "caps": [
+          0,
+          0,
+          0
+        ],
+        "zk": true,
+        "row_blinding_var": true,
+        "zk_blinding_poly": false,
+        "folded_selector_lsb": true,
+        "whir_fold_libra_mask": true,
+        "salt_bytes": 16,
+        "digest_bytes": 32,
+        "multifold_conservative": true
+      },
+      "air_spec": {
+        "name": "sha256-44-gkr",
+        "log_rows": 14,
+        "width": 64,
+        "next_cols": 36,
+        "num_constraints": 96,
+        "max_deg": 4,
+        "has_shift": true,
+        "public_values": 12,
+        "zk_mask_sumcheck": true
+      }
+    }
+  ]
+}

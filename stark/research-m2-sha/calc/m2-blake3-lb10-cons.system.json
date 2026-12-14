@@ -1,0 +1,44 @@
+{
+  "schema": "whir-calc-input-v1",
+  "module": "whir-crs",
+  "name": "M2-BLAKE3-M19-LB10-cons",
+  "field": "goldilocks",
+  "extensionDegree": 3,
+  "hash": "sha256",
+  "digestBytes": 32,
+  "whir": {
+    "m0": 19,
+    "logInvRate0": 10,
+    "foldFactors": [5, 4, 3],
+    "domainShrink": [1, 2],
+    "oodSamples": [1, 1],
+    "queries": [21, 15, 13],
+    "caps": [0, 0, 0],
+    "multifoldConservative": true,
+    "powBits": {
+      "fold": [27, 27, 27],
+      "ood": [0, 0],
+      "query": [28, 28, 28],
+      "combine": [0, 0]
+    }
+  },
+  "zk": {
+    "declared": "yes",
+    "rowBlindingVar": true,
+    "blindingPoly": false,
+    "foldedSelectorLsb": true,
+    "whirFoldLibraMask": true,
+    "saltBytes": 16
+  },
+  "outerAir": {
+    "name": "M2-BLAKE3-QG-XOR4",
+    "logRows": 13,
+    "width": 32,
+    "nextCols": 4,
+    "constraints": 48,
+    "maxDegree": 4,
+    "hasShift": true,
+    "publicValues": 12,
+    "zkMaskSumcheck": true
+  }
+}

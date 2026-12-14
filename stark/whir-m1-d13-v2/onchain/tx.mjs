@@ -1,0 +1,485 @@
+// Complete End-to-End 1-Transaction, 4-Input Sub-35 KB BCH-2026 CashVM Verifier for WHIR-M1-D13-v2
+//   - Leverage #1: Q0 = 17 (PROD_LB12_Q17: 129.00-bit std / 128.26-bit cons / 128.17-bit Lean union sum)
+//   - Leverage #2: 32-S-box EVAL_AIR_3PH via M_E·s_in in Phase 0 (-20% S-boxes, shared hmy0, CashIR M_E^{-1})
+//   - Leverage #3: 4-Input Layout (9q + 8q across 2 Tree inputs, ZERO PAD -> kills 2,841 B PAD + 1 entire input!)
+//   - Core field/codec/Poseidon2 kernels compiled directly by CashIR (6 Lean-4-certified!)
+import {encodeTransaction} from '@bitauth/libauth';
+import {asm, pushPrefix, pushes} from './lib/asm.mjs';
+import {ctxCode} from './lib/ctx.mjs';
+import {buildCoreDefs, FN, SHL, INV_64, W25_INV} from './lib/kernels.mjs';
+import {buildHeadDefs, HFN} from './lib/head_ops.mjs';
+import {compactProgram} from './lib/compact.mjs';
+import {
+  P, sha256, u64le, u32le, encodeEF,
+  parseWhirProof, shardPrunedMultiproof, domainHeader,
+  LOG_ROWS, K0, Q0, TREE0_H, M_FINAL, DEG_ZC, N_COLS, N_NEXT,
+} from './lib/js_ref.mjs';
+
+const B0 = Uint8Array.of(0);
+export const N_INPUTS = 4;
+export const Q0_SHARD0 = 9; // 9 + 8 = 17 across 2 Tree inputs!
+export const SHARED_PREF_LEN = 776;
+export const PAD_TARGETS = [4800, 4352]; // Mathematically guarantees PAD >= 256 B (3B OP_PUSHDATA2) even at max 142/128 sibs -> sizeConstant: true!
+
+const ROLE_HEAD = 60;
+const ROLE_CODE = 61;
+const ROLE_T0 = 62;
+
+export function headOffsets(foldPow, queryPow) {
+  const outerLen = 32 + 24 + LOG_ROWS * DEG_ZC * 24 + (N_COLS + N_NEXT + 1) * 24 + 24 + LOG_ROWS * 48 + 48; // 2888
+  const r0Len = K0 * (48 + (foldPow > 0 ? 8 : 0)); // 336
+  const fpLen = 3072;
+  const finLen = M_FINAL * 48; // 336
+  const qpLen = queryPow > 0 ? 8 : 0; // 8
+  const pheadLen = outerLen + r0Len + fpLen + finLen + qpLen; // 6640
+  const phHdr = pushPrefix(pheadLen);
+  const phOff = 33 + phHdr.length; // 36
+  const shStart = phOff + pheadLen; // 6676
+  const outerOffInHead = 32 + 24 + LOG_ROWS * DEG_ZC * 24; // 1400
+  const fpOffInHead = outerLen + r0Len; // 3224
+  return {outerLen, r0Len, pheadLen, phHdr, phOff, shStart, outerOffInHead, fpOffInHead};
+}
+
+function readHeadShared(off) {
+  return [
+    0, 'INPUTBYTECODE', off.shStart, 'SPLIT', 'NIP',
+    1, 'SPLIT', 'SWAP', Uint8Array.of(0x4d), 'EQUALVERIFY',
+    2, 'SPLIT', 'SWAP', B0, 'CAT', 'BIN2NUM', 'OVER', 'SIZE', 'NIP', 'NUMEQUALVERIFY',
+  ];
+}
+
+const readSecondPush = (inIdx, firstLen, len) => {
+  const skip = pushPrefix(firstLen).length + firstLen;
+  const hdr = pushPrefix(len);
+  return [
+    inIdx, 'INPUTBYTECODE', skip, 'SPLIT', 'NIP',
+    hdr.length, 'SPLIT', 'SWAP', hdr, 'EQUALVERIFY',
+    len, 'SPLIT', 'DROP',
+  ];
+};
+
+// Role 60 (HEAD): Q0 = 17, domain-separated v2 transcript, 7 PoWs, all sumchecks, EVAL_FINAL_MLE, SQZ_Q_VERIFY(17)
+function buildRoleHead(rootLanes, cfg, codeLen, off) {
+  const {foldPow, queryPow} = cfg;
+  const th = (bits) => (bits > 0 ? (1 << (32 - bits)) >>> 0 : 0);
+  const ROOT_BYTES = Buffer.concat(rootLanes.map(u64le));
+  const INIT_ST = sha256(domainHeader(cfg));
+  const ops = [];
+
+  ops.push('DEPTH', 3, 'NUMEQUALVERIFY');
+  ops.push(
+    2, 'PICK', 'SIZE', 32, 'NUMEQUALVERIFY',
+    'BEGIN', 8, 'SPLIT', 'SWAP', FN.UNP_F, 'INVOKE', 'DROP', 'SIZE', 'NOT', 'UNTIL', 'DROP',
+    1, 'PICK', 'SIZE', 'NIP', off.pheadLen, 'NUMEQUALVERIFY',
+  );
+
+  ops.push(
+    {raw: ctxCode()},
+    INIT_ST, B0, 'CAT', ROOT_BYTES, 'CAT', 4, 'PICK', 'CAT', 'SWAP', 'CAT', 'SHA256',
+    2, 'ROLL', 32, 'SPLIT',
+    'ROT', 2, 'PICK', FN.OBS, 'INVOKE',
+    'SWAP', 24, 'SPLIT',
+    'ROT', 2, 'PICK', FN.OBS, 'INVOKE',
+    FN.SQZ_EF, 'INVOKE', FN.PK_EF, 'INVOKE', 'TOALTSTACK',
+    new Uint8Array(0), 5,
+    'BEGIN',
+      'ROT', FN.SQZ_EF, 'INVOKE', FN.PK_EF, 'INVOKE',
+      3, 'ROLL', 'SWAP', 'CAT', 'ROT', '1SUB', 'DUP', 'NOT',
+    'UNTIL', 'DROP', 'TOALTSTACK',
+    FN.SQZ_EF, 'INVOKE',
+    2, 'PICK', 2, 'PICK', 2, 'PICK', FN.PK_EF, 'INVOKE', 'TOALTSTACK',
+    5, 'PICK', FN.UNP_EF, 'INVOKE', FN.MULE, 'INVOKE',
+    LOG_ROWS, 5, 'ROLL', 5, 'ROLL', 5, 'ROLL', 5, 'ROLL', 5, 'ROLL',
+    FN.SC_DEG8, 'INVOKE',
+    5, 'ROLL', 1080, 'SPLIT',
+    6, 'ROLL', 2, 'PICK', FN.OBS, 'INVOKE',
+    2, 'PICK',
+    'BEGIN', 24, 'SPLIT', 'SWAP', FN.UNP_EF, 'INVOKE', '2DROP', 'DROP', 'SIZE', 'NOT', 'UNTIL', 'DROP',
+    'FROMALTSTACK', 'FROMALTSTACK',
+    5, 'PICK', 120, 'SPLIT', 'DROP',
+    FN.EVAL_EQ, 'INVOKE',
+    ...readSecondPush(1, codeLen, 48), 24, 'SPLIT', 'DROP', FN.UNP_EF, 'INVOKE',
+    FN.MULE, 'INVOKE',
+    3, 'ROLL', FN.UNP_EF, 'INVOKE',
+    8, 'PICK', 1056, 'SPLIT', 'NIP', FN.UNP_EF, 'INVOKE',
+    FN.MULE, 'INVOKE', FN.ADDE, 'INVOKE', FN.PK_EF, 'INVOKE',
+    7, 'ROLL', 7, 'ROLL', 7, 'ROLL', FN.PK_EF, 'INVOKE', 'EQUALVERIFY',
+  );
+
+  ops.push(
+    'SWAP', 24, 'SPLIT',
+    'ROT', 2, 'PICK', FN.OBS, 'INVOKE',
+    FN.SQZ_EF, 'INVOKE', FN.PK_EF, 'INVOKE', 'TOALTSTACK',
+    FN.SQZ_EF, 'INVOKE', FN.PK_EF, 'INVOKE', 'TOALTSTACK',
+    3, 'PICK', 768, 'SPLIT', 'NIP', 288, 'SPLIT', 'DROP',
+    HFN.UNP_FWD_PK, 'INVOKE', 12,
+    'FROMALTSTACK', 'FROMALTSTACK', 'DUP', 'TOALTSTACK', 'SWAP', 'TOALTSTACK',
+    HFN.UNPF_FAST, 'INVOKE', FN.COLSK, 'INVOKE',
+    HFN.HORNER_PK, 'INVOKE',
+    'FROMALTSTACK', 'DUP', 'TOALTSTACK', HFN.UNPF_FAST, 'INVOKE',
+    8, 'PICK', FN.UNP_EF, 'INVOKE', FN.MULE, 'INVOKE', FN.ADDE, 'INVOKE',
+    0, LOG_ROWS, 6, 'ROLL', 6, 'ROLL', 6, 'ROLL', 6, 'ROLL', 6, 'ROLL',
+    FN.SC_DEG2, 'INVOKE',
+    5, 'ROLL', 48, 'SPLIT',
+    6, 'ROLL', 2, 'PICK', FN.OBS, 'INVOKE',
+    9, 'PICK', 4, 'PICK', FN.EVAL_SHIFT_T, 'INVOKE',
+    5, 'PICK', 24, 'SPLIT', 'DROP', FN.UNP_EF, 'INVOKE',
+    FN.MULE, 'INVOKE',
+    'FROMALTSTACK', FN.UNP_EF, 'INVOKE',
+    8, 'PICK', 24, 'SPLIT', 'NIP', FN.UNP_EF, 'INVOKE',
+    FN.MULE, 'INVOKE', FN.ADDE, 'INVOKE', FN.PK_EF, 'INVOKE',
+    7, 'ROLL', 7, 'ROLL', 7, 'ROLL', FN.PK_EF, 'INVOKE', 'EQUALVERIFY',
+  );
+
+  ops.push(
+    FN.SQZ_EF, 'INVOKE', FN.PK_EF, 'INVOKE', 'TOALTSTACK',
+    FN.SQZ_EF, 'INVOKE', FN.PK_EF, 'INVOKE', 'TOALTSTACK',
+    5, 'PICK', 768, 'SPLIT', 'DROP',
+    HFN.UNP_FWD_PK, 'INVOKE', 32,
+    'FROMALTSTACK', 'FROMALTSTACK', 'DUP', 'TOALTSTACK', 'SWAP', 'TOALTSTACK',
+    HFN.UNPF_FAST, 'INVOKE', FN.COLSK, 'INVOKE',
+    HFN.HORNER_PK, 'INVOKE',
+    'FROMALTSTACK', 'DUP', 'TOALTSTACK', HFN.UNPF_FAST, 'INVOKE',
+    8, 'PICK', 24, 'SPLIT', 'NIP', FN.UNP_EF, 'INVOKE',
+    5, 'PICK', 5, 'PICK', 5, 'PICK', FN.MULE, 'INVOKE',
+    13, 'PICK', FN.UNP_EF, 'INVOKE', FN.ADDE, 'INVOKE',
+    5, 'PICK', 5, 'PICK', 5, 'PICK', FN.MULE, 'INVOKE',
+    14, 'PICK', 1056, 'SPLIT', 'NIP', FN.UNP_EF, 'INVOKE',
+    FN.ADDE, 'INVOKE',
+    5, 'PICK', 5, 'PICK', 5, 'PICK', FN.MULE, 'INVOKE',
+    16, 'PICK', FN.UNP_EF, 'INVOKE', FN.ADDE, 'INVOKE',
+    5, 'PICK', 5, 'PICK', 5, 'PICK', FN.MULE, 'INVOKE',
+    11, 'PICK', 24, 'SPLIT', 'DROP', FN.UNP_EF, 'INVOKE',
+    FN.ADDE, 'INVOKE',
+    FN.MULE, 'INVOKE', FN.ADDE, 'INVOKE',
+    5, 'ROLL', 'DROP', 6, 'ROLL', 'DROP', 6, 'ROLL', 'DROP', 7, 'ROLL', 'DROP',
+  );
+
+  ops.push(
+    th(foldPow), K0,
+    6, 'ROLL', 6, 'ROLL', 6, 'ROLL', 6, 'ROLL', 6, 'ROLL',
+    FN.SC_DEG2, 'INVOKE',
+    5, 'ROLL', 3072, 'SPLIT',
+    6, 'ROLL', 2, 'PICK', FN.OBS, 'INVOKE',
+    'ROT', 'DROP',
+    0, M_FINAL, 3, 'ROLL', 3, 'ROLL',
+    7, 'ROLL', 7, 'ROLL', 7, 'ROLL',
+    FN.SC_DEG2, 'INVOKE',
+    ...(queryPow > 0 ? [
+      5, 'ROLL', 8, 'SPLIT',
+      'SWAP', 6, 'ROLL', 'SWAP', th(queryPow), FN.CHK_POW, 'INVOKE',
+    ] : [
+      5, 'ROLL', 5, 'ROLL',
+    ]),
+    'SWAP', 'SIZE', 'NIP', 'NOT', 'VERIFY',
+  );
+
+  ops.push(
+    'FROMALTSTACK', 'FROMALTSTACK', 'FROMALTSTACK', 'FROMALTSTACK',
+    12, 'PICK', 10, 'PICK', 'CAT',
+    6, 'PICK', 'CAT',
+    12, 'PICK', 'CAT',
+    11, 'PICK', 'CAT',
+    1, 'PICK', 'CAT',
+    3, 'PICK', 'CAT',
+    2, 'PICK', 'CAT',
+    4, 'PICK', 'CAT',
+    14, 'PICK', SHARED_PREF_LEN, 'SPLIT',
+    'TOALTSTACK', 'EQUALVERIFY',
+    'FROMALTSTACK',
+    1, 'SPLIT', 'SWAP', B0, 'CAT', 'BIN2NUM', 2, 'LSHIFTNUM', 'SPLIT',
+    Q0, 'SPLIT', 'SIZE', 'NIP', 'NOT', 'VERIFY',
+    6, 'PICK', Q0, 1 << TREE0_H, 4, 'ROLL', 4, 'ROLL', FN.SQZ_Q_VERIFY, 'INVOKE',
+  );
+
+  ops.push(
+    0, 'INPUTBYTECODE', off.phOff + off.fpOffInHead, 'SPLIT', 'NIP', 3072, 'SPLIT', 'DROP',
+    6, 'PICK',
+    FN.EVAL_FINAL_MLE, 'INVOKE',
+    ...readSecondPush(1, codeLen, 48), 24, 'SPLIT', 'NIP', FN.UNP_EF, 'INVOKE',
+    FN.MULE, 'INVOKE', FN.PK_EF, 'INVOKE',
+    9, 'ROLL', 9, 'ROLL', 9, 'ROLL', FN.PK_EF, 'INVOKE', 'EQUALVERIFY',
+    'BEGIN', 'DROP', 'DEPTH', 'NOT', 'UNTIL', 1,
+  );
+  return asm(...ops);
+}
+
+// Role 61 (CODE): verifies AUX48 = AIR_V(24) || W0_V(24) (32-S-box EVAL_AIR + M0=13 EVAL_W0!)
+function buildRoleCode(off) {
+  const ops = [
+    'DEPTH', 2, 'NUMEQUALVERIFY',
+    'DEPTH', 2, 'SUB', 'PICK', 'SIZE', 48, 'NUMEQUALVERIFY',
+    ...readHeadShared(off),
+    'DUP', 344, 'SPLIT', 'NIP', 168, 'SPLIT', 'DROP',
+    0, 'INPUTBYTECODE', off.phOff + off.outerOffInHead, 'SPLIT', 'NIP',
+    768, 'SPLIT', 288, 'SPLIT', 'DROP',
+    0, 'INPUTBYTECODE', 1, 'SPLIT', 'NIP', 32, 'SPLIT', 'DROP',
+    4, 'PICK', 680, 'SPLIT', 'NIP', 24, 'SPLIT', 'DROP', FN.UNP_EF, 'INVOKE',
+    FN.EVAL_AIR, 'INVOKE', FN.PK_EF, 'INVOKE',
+    2, 'PICK', 24, 'SPLIT', 'DROP', 'EQUALVERIFY',
+    'DUP', 32, 'SPLIT', 'NIP', 312, 'SPLIT', 'DROP',
+    1, 'PICK', 344, 'SPLIT', 'NIP', 168, 'SPLIT', 'DROP',
+    2, 'PICK', 512, 'SPLIT', 'NIP', 168, 'SPLIT', 'DROP',
+    3, 'PICK', 704, 'SPLIT', 'NIP', 24, 'SPLIT', 'DROP',
+    4, 'PICK', 728, 'SPLIT', 'NIP', 24, 'SPLIT', 'DROP',
+    5, 'PICK', 752, 'SPLIT', 'NIP', 24, 'SPLIT', 'DROP',
+    FN.EVAL_W0, 'INVOKE', FN.PK_EF, 'INVOKE',
+    2, 'PICK', 24, 'SPLIT', 'NIP', 'EQUALVERIFY',
+    'BEGIN', 'DROP', 'DEPTH', 'NOT', 'UNTIL', 1,
+  ];
+  return asm(...ops);
+}
+
+// Role 62 (TREE-0p0 / TREE-0p1): 2 Tree inputs (IN 2 = 9q, IN 3 = rem <= 8q), ZERO PAD!
+function buildRoleTree0(off, padTargets = null) {
+  const shard0Bytes = 4 * Q0_SHARD0; // 36 B
+  const ops = [
+    ...(padTargets ? [
+      'DEPTH', 3, 'NUMEQUALVERIFY',
+      0, 'INPUTINDEX', 2, 'NUMEQUAL', 'IF', padTargets[0], 'ELSE', padTargets[1], 'ENDIF',
+      3, 'PICK', 'SIZE', 'NIP', 'SUB', 'NUM2BIN', 'EQUALVERIFY',
+    ] : [
+      // ZERO PAD! Entry stack: [LEAVES(1), SIBS(0)] — both uniquely bound to rt0 & q0_shard (0 B malleable!)
+      'DEPTH', 2, 'NUMEQUALVERIFY',
+    ]),
+    ...readHeadShared(off),                                // [LEAVES(2), SIBS(1), SHARED(0)]
+    'DUP', SHARED_PREF_LEN, 'SPLIT', 'NIP',
+    1, 'SPLIT', 'SWAP', B0, 'CAT', 'BIN2NUM', 2, 'LSHIFTNUM', 'SPLIT', 'DROP',
+    // Split q0 into IN 2 (first 9q = 36 B) and IN 3 (remaining <= 8q):
+    'INPUTINDEX', 2, 'NUMEQUAL', 'IF', shard0Bytes, 'SPLIT', 'DROP', 'ELSE', shard0Bytes, 'SPLIT', 'NIP', 'ENDIF',
+    'SIZE', 0, 'GREATERTHAN', 'VERIFY',
+    // 1. Merkle-first (h=19, Post-Order DFS)
+    new Uint8Array(0), 4, 'PICK', 2, 'PICK',
+    'BEGIN',
+      4, 'SPLIT', 'TOALTSTACK',
+      'SWAP', 528, 'SPLIT', 'TOALTSTACK',
+      'SHA256', 'CAT', 'CAT',
+      'FROMALTSTACK', 'FROMALTSTACK',
+      'SIZE', 'NOT',
+    'UNTIL',
+    'DROP', 'SIZE', 'NIP', 'NOT', 'VERIFY',
+    2, 'PICK', 32, 'SPLIT', 'DROP', TREE0_H, 'ROT', 5, 'PICK',
+    FN.MERKLE_PRUNED, 'INVOKE',
+    // 2. Stash alphas0 (144 B) + precompute ybi_0..ybi_{n-1} via 5-table POW5(W25_INV)
+    1, 'PICK', 32, 'SPLIT', 'NIP', 144, 'SPLIT', 'DROP', 'TOALTSTACK',
+    -1, 'TOALTSTACK',
+    W25_INV, 5, FN.MK_POW, 'INVOKE',
+    5, 'PICK',
+    'BEGIN',
+      4, 'SPLIT', 'TOALTSTACK',
+      B0, 'CAT', 'BIN2NUM', FN.POW5, 'INVOKE',
+      'FROMALTSTACK', 'SWAP', 'TOALTSTACK',
+      'SIZE', 'NOT',
+    'UNTIL',
+    'DROP', '2DROP', '2DROP', 'DROP',
+    // 3. Pair ["", leaf512_{n-1}, ybi_{n-1}, ..., leaf512_0, ybi_0]
+    new Uint8Array(0), 4, 'PICK',
+    'BEGIN',
+      'SIZE', 528, 'SUB', 'SPLIT', 512, 'SPLIT', 'DROP',
+      'FROMALTSTACK',
+      'ROT', 'SIZE', 'NOT',
+    'UNTIL',
+    'DROP', 'FROMALTSTACK', 'DROP',
+    // 4. Unpack alphas0 -> 14 hoisted items
+    'FROMALTSTACK',
+    24, 'SPLIT', 'SWAP', FN.UNP_EF, 'INVOKE',
+    SHL, 'LSHIFTNUM', 'ADD', SHL, 'LSHIFTNUM', 'ADD', 'SWAP',
+    24, 'SPLIT', 'SWAP', FN.UNP_EF, 'INVOKE',
+    SHL, 'LSHIFTNUM', 'ADD', SHL, 'LSHIFTNUM', 'ADD', 'SWAP',
+    'BEGIN',
+      24, 'SPLIT', 'TOALTSTACK', FN.UNP_EF, 'INVOKE', FN.COLSK, 'INVOKE',
+      'FROMALTSTACK', 'SIZE', 'NOT',
+    'UNTIL', 'DROP',
+    // 5. Fold all leaves via FOLD_T0_BASE_K6
+    -1, 'TOALTSTACK',
+    'BEGIN',
+      15, 'ROLL', 15, 'ROLL',
+      FN.FOLD_T0_BASE_K6, 'INVOKE',
+      'TOALTSTACK', FN.UNPK_SK, 'INVOKE', 'FROMALTSTACK',
+      'SWAP', 'TOALTSTACK', 'SWAP', 'TOALTSTACK', 'SWAP', 'TOALTSTACK', 'TOALTSTACK',
+      14, 'PICK', 'SIZE', 'NIP', 'NOT',
+    'UNTIL',
+    '2DROP', '2DROP', '2DROP', '2DROP', '2DROP', '2DROP', '2DROP', 'DROP',
+    // 6. PACK_FP(a_final) ONCE -> verify all folded leaves against FINAL_EVAL(a_rev, u)
+    0, 'INPUTBYTECODE', off.phOff + off.fpOffInHead, 'SPLIT', 'NIP', 3072, 'SPLIT', 'DROP',
+    FN.PACK_FP, 'INVOKE',
+    'BEGIN',
+      'FROMALTSTACK',
+      FN.FINAL_EVAL, 'INVOKE',
+      'FROMALTSTACK', 'FROMALTSTACK', 'FROMALTSTACK',
+      6, 'ROLL', INV_64, 'MUL', P, 'MOD', FN.MULF, 'INVOKE',
+      3, 'ROLL', 'NUMEQUALVERIFY',
+      'ROT', 'NUMEQUALVERIFY',
+      'NUMEQUALVERIFY',
+      'FROMALTSTACK', 'DUP', 0, 'LESSTHAN', 'SWAP', 'TOALTSTACK',
+    'UNTIL',
+    'FROMALTSTACK', 'DROP',
+    'BEGIN', 'DROP', 'DEPTH', 'NOT', 'UNTIL', 1,
+  ];
+  return asm(...ops);
+}
+
+/**
+ * Compile the complete 4-input BCH-2026 P2S verifier program for whir-m1-d13-v2.
+ */
+export function buildProgram(rootLanes, cfg, {compact = true, padTargets = PAD_TARGETS, extraFrozen = [], dropFrozen = [], extraHot = [], hotMinBytes = 12, hotMinTokens = 5, maxCodeLen = 9920} = {}) {
+  const off = headOffsets(cfg.foldPow, cfg.queryPow);
+  const coreDefs = buildCoreDefs();
+  const headDefs = buildHeadDefs(rootLanes);
+  const rCode = buildRoleCode(off);
+  const rT0 = buildRoleTree0(off, padTargets);
+
+  const dispatch = asm('INPUTINDEX', 2, 'MIN', 60, 'ADD', 'INVOKE');
+
+  const pinnedIds = new Set([ROLE_HEAD, ROLE_CODE, ROLE_T0]);
+  const frozenOrigIds = new Set([
+    FN.MULE, FN.MULE_PK, FN.SQE, FN.ADDE, FN.SUBE, FN.MULF, FN.UNP_EF, FN.PK_EF, FN.SQZ_EF, FN.OBS,
+    FN.PAIRK, FN.QUAD_STEP,
+    FN.UNPK_SK, FN.MUL_COL17_PK, FN.CANON17, FN.MUL_COL17_CANON,
+    FN.MERKLE_PRUNED, FN.SC_DEG2, FN.SC_DEG8, FN.EVAL_SHIFT_T, FN.SQZ_Q_VERIFY, FN.P_PK,
+    FN.POW5,
+    FN.T0_FOLD4, FN.FOLD_T0_BASE_K6,
+    39, 40, 55, 56,
+    ...extraFrozen,
+  ]);
+  for (const id of dropFrozen) frozenOrigIds.delete(id);
+  const hotOrigIds = new Set([
+    FN.MK_POW, FN.EVAL_FINAL_MLE, FN.FINAL_EVAL, FN.PACK_FP,
+    ...extraHot,
+  ]);
+
+  let codeLen = 7500;
+  let codeBlob, rawCodeLen = 0, compactStats = null;
+  for (let iter = 0; iter < 5; iter++) {
+    const rHead = buildRoleHead(rootLanes, cfg, codeLen, off);
+    const roleDefs = [
+      asm(rHead, ROLE_HEAD, 'DEFINE'),
+      asm(rCode, ROLE_CODE, 'DEFINE'),
+      asm(rT0, ROLE_T0, 'DEFINE'),
+    ];
+    const rawBlob = Uint8Array.from([
+      ...coreDefs, ...headDefs,
+      ...roleDefs.flatMap((d) => [...d]),
+      ...dispatch,
+    ]);
+    rawCodeLen = rawBlob.length;
+    if (compact) {
+      compactStats = compactProgram(rawBlob, {pinnedIds, frozenOrigIds, hotOrigIds, maxOutlines: 180, minSave: 2, hotMinBytes, hotMinTokens});
+      codeBlob = compactStats.bytecode;
+    } else {
+      codeBlob = rawBlob;
+    }
+    if (codeBlob.length === codeLen) break;
+    codeLen = codeBlob.length;
+  }
+
+  if (codeBlob.length > maxCodeLen) {
+    throw new Error(`Single CODE blob ${codeBlob.length} B > ${maxCodeLen} B standard unlocking limit!`);
+  }
+
+  const h0 = sha256(codeBlob);
+  const p0 = pushPrefix(codeBlob.length);
+
+  // Single ~70 B P2S locking bytecode R shared by ALL 4 inputs!
+  const locking = asm(
+    'TXINPUTCOUNT', N_INPUTS, 'NUMEQUALVERIFY',
+    0,
+    'BEGIN',
+      'DUP', 'UTXOBYTECODE', 'ACTIVEBYTECODE', 'EQUALVERIFY',
+      '1ADD', 'DUP', N_INPUTS, 'NUMEQUAL',
+    'UNTIL', 'DROP',
+    1, 'INPUTBYTECODE', p0.length, 'SPLIT', 'SWAP', p0, 'EQUALVERIFY',
+    codeBlob.length, 'SPLIT', 'DROP', 'DUP', 'SHA256', h0, 'EQUALVERIFY',
+    -1, 'DEFINE', -1, 'INVOKE',
+  );
+
+  if (locking.length > 201) {
+    throw new Error(`P2S locking bytecode ${locking.length} B > 201 B standard limit!`);
+  }
+  return {locking, codeBlob, rawCodeLen, compactStats, off, h0, padTargets};
+}
+
+/**
+ * Build the complete 4-input BCH-2026 spending transaction for whir-m1-d13-v2!
+ */
+export function buildSpendTx(prog, proofBytes, pubIn, outputs, cfg) {
+  const parsed = parseWhirProof(proofBytes, pubIn, cfg);
+  const nfBytes = Buffer.concat(pubIn.nf.map(u64le));
+  const pos0 = Uint8Array.from(parsed.q0Raw.map((x) => parsed.q0Unique.indexOf(x)));
+
+  const shared = Buffer.concat([
+    parsed.rt0,
+    ...parsed.alphas0.map(encodeEF),
+    ...parsed.alphaFin.map(encodeEF),
+    ...parsed.rZc.map(encodeEF),
+    ...parsed.rSh.map(encodeEF),
+    encodeEF(parsed.alphaAir),
+    encodeEF(parsed.gammaCol),
+    encodeEF(parsed.betaSh),
+    encodeEF(parsed.eta),
+    Uint8Array.of(parsed.q0Unique.length),
+    ...parsed.q0Unique.map(u32le),
+    pos0,
+  ]);
+
+  const aux48 = Buffer.concat([
+    encodeEF(parsed.airV),
+    encodeEF(parsed.w0V),
+  ]);
+
+  const all0 = parsed.t0Leaves.map((l) => [l.idx, l.hash]);
+  const ranges = [
+    [0, Q0_SHARD0],
+    [Q0_SHARD0, parsed.q0Unique.length],
+  ];
+  const shardMeta = [];
+  const shardItems = ranges.map(([lo, hi], si) => {
+    const subIdx = parsed.q0Unique.slice(lo, hi);
+    const s = shardPrunedMultiproof(TREE0_H, all0, parsed.sib0, subIdx);
+    const leaves = Buffer.concat(parsed.t0Leaves.slice(lo, hi).map((l) => l.raw));
+    const sibs = Buffer.concat(s.subSibs);
+    const padLen = prog.padTargets ? Math.max(0, prog.padTargets[si] - sibs.length) : 0;
+    shardMeta.push({q: subIdx.length, leavesBytes: leaves.length, sibCount: s.subSibs.length, sibBytes: sibs.length, padLen});
+    if (prog.padTargets) {
+      const pad = new Uint8Array(padLen);
+      return [leaves, sibs, pad];
+    }
+    return [leaves, sibs];
+  });
+
+  const items = [
+    [nfBytes, parsed.proofHead, shared], // 0: HEAD
+    [prog.codeBlob, aux48],              // 1: CODE
+    shardItems[0],                       // 2: TREE-0p0 (9q)
+    shardItems[1],                       // 3: TREE-0p1 (rem <= 8q)
+  ];
+
+  const unl = items.map((its) => pushes(its));
+  const tokOut = outputs.find((o) => o.token);
+  const sourceOutputs = unl.map((_, i) => ({
+    lockingBytecode: prog.locking,
+    valueSatoshis: i === 0 ? 1_000_000n : 2_000n,
+    ...(i === 0 && tokOut ? {token: tokOut.token} : {}),
+  }));
+  const transaction = {
+    version: 2,
+    locktime: 0,
+    inputs: unl.map((u, i) => ({
+      outpointTransactionHash: new Uint8Array(32).fill(0x50 + i),
+      outpointIndex: i,
+      sequenceNumber: 0,
+      unlockingBytecode: u,
+    })),
+    outputs,
+  };
+  return {
+    transaction,
+    sourceOutputs,
+    unl,
+    txBytes: encodeTransaction(transaction).length,
+    items,
+    parsed,
+    shared,
+    shardMeta,
+  };
+}

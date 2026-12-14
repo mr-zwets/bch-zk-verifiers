@@ -1,0 +1,471 @@
+{
+  "b3Air": {
+    "name": "EVAL_M2_BLAKE3_AIR (25 constraints, 32 cols)",
+    "bodyBytes": 1595,
+    "netOpCost": 1268414,
+    "totalOpCost": 1289284,
+    "instr": 7491,
+    "accepted": true
+  },
+  "s256Air": {
+    "name": "EVAL_M2_SHA256_AIR (54 constraints, 64 cols)",
+    "bodyBytes": 3111,
+    "netOpCost": 3310055,
+    "totalOpCost": 3332414,
+    "instr": 15191,
+    "accepted": true
+  },
+  "gkr": {
+    "gkr14": {
+      "label": "M2-BLAKE3 A2 (d=14 GKR + 13-rd deg-5 SC)",
+      "depth": 14,
+      "numRounds": 105,
+      "numLayers": 14,
+      "rawBytes": 8904,
+      "opPerRound": 55781,
+      "oneLayerOp": 91518,
+      "totalOp": 7138309,
+      "totalIters": 399,
+      "nInputs": 1,
+      "perInUnl": 9638,
+      "perInPad": 484,
+      "perInOp": 7588309,
+      "perInOpPct": 98,
+      "realShardTest": {
+        "shardRounds": 105,
+        "unlBytes": 8544,
+        "opCost": 5846775,
+        "stdOpPct": 85.13,
+        "iters": 315,
+        "bchConsPatched": true,
+        "meetsBchStdBudget": true,
+        "error": null
+      }
+    },
+    "gkr16": {
+      "label": "M2-BLAKE3 A1 (d=16 Pure Linear GKR)",
+      "depth": 16,
+      "numRounds": 136,
+      "numLayers": 16,
+      "rawBytes": 11328,
+      "opPerRound": 55829,
+      "oneLayerOp": 91580,
+      "totalOp": 9058055,
+      "totalIters": 504,
+      "nInputs": 2,
+      "perInUnl": 6310,
+      "perInPad": 396,
+      "perInOp": 4979028,
+      "perInOpPct": 98,
+      "realShardTest": {
+        "shardRounds": 68,
+        "unlBytes": 5787,
+        "opCost": 3795146,
+        "stdOpPct": 81.4,
+        "iters": 204,
+        "bchConsPatched": true,
+        "meetsBchStdBudget": true,
+        "error": null
+      }
+    },
+    "gkr15": {
+      "label": "M2-SHA256-22 A2 (d=15 GKR + 13-rd deg-5 SC)",
+      "depth": 15,
+      "numRounds": 120,
+      "numLayers": 15,
+      "rawBytes": 10080,
+      "opPerRound": 55826,
+      "oneLayerOp": 91490,
+      "totalOp": 8071503,
+      "totalIters": 450,
+      "nInputs": 2,
+      "perInUnl": 5681,
+      "perInPad": 391,
+      "perInOp": 4485752,
+      "perInOpPct": 97.99,
+      "realShardTest": {
+        "shardRounds": 60,
+        "unlBytes": 5202,
+        "opCost": 3350840,
+        "stdOpPct": 79.89,
+        "iters": 180,
+        "bchConsPatched": true,
+        "meetsBchStdBudget": true,
+        "error": null
+      }
+    }
+  },
+  "summary": [
+    {
+      "name": "M2-BLAKE3 [A2: 4-Frac GKR-LogUp, LB0=10, 9.2GB RAM]",
+      "nIn": 11,
+      "txBytes": 77970,
+      "fundingBytes": 869,
+      "scoreBytes": 78839,
+      "totalPad": 800,
+      "totalOp": 43363069,
+      "maxUnl": 8836,
+      "maxOpPct": 97.99,
+      "fits": true,
+      "allInputs": [
+        {
+          "role": "HEAD",
+          "unl": 7844,
+          "pad": 0,
+          "op": 5850000,
+          "opPct": 92.74
+        },
+        {
+          "role": "CODE",
+          "unl": 8115,
+          "pad": 0,
+          "op": 3218414,
+          "opPct": 49.33
+        },
+        {
+          "role": "GKR-p0",
+          "unl": 5906,
+          "pad": 400,
+          "op": 4662155,
+          "opPct": 97.99
+        },
+        {
+          "role": "GKR-p1",
+          "unl": 5906,
+          "pad": 400,
+          "op": 4662155,
+          "opPct": 97.99
+        },
+        {
+          "role": "T0-7q (LB0=10)",
+          "unl": 6900,
+          "pad": 0,
+          "op": 3867991,
+          "opPct": 69.66
+        },
+        {
+          "role": "T0-7q (LB0=10)",
+          "unl": 6900,
+          "pad": 0,
+          "op": 3867991,
+          "opPct": 69.66
+        },
+        {
+          "role": "T0-7q (LB0=10)",
+          "unl": 6900,
+          "pad": 0,
+          "op": 3867991,
+          "opPct": 69.66
+        },
+        {
+          "role": "T1-8q (LB0=10)",
+          "unl": 8836,
+          "pad": 0,
+          "op": 3419142,
+          "opPct": 48.15
+        },
+        {
+          "role": "T1-7q (LB0=10)",
+          "unl": 7796,
+          "pad": 0,
+          "op": 3064725,
+          "opPct": 48.88
+        },
+        {
+          "role": "T2-7q (LB0=10)",
+          "unl": 6452,
+          "pad": 0,
+          "op": 3653080,
+          "opPct": 70.33
+        },
+        {
+          "role": "T2-6q (LB0=10)",
+          "unl": 5604,
+          "pad": 0,
+          "op": 3229425,
+          "opPct": 71.51
+        }
+      ]
+    },
+    {
+      "name": "M2-BLAKE3 [A2: 4-Frac GKR-LogUp, LB0=8, 2.3GB RAM]",
+      "nIn": 11,
+      "txBytes": 81714,
+      "fundingBytes": 869,
+      "scoreBytes": 82583,
+      "totalPad": 800,
+      "totalOp": 46273076,
+      "maxUnl": 9268,
+      "maxOpPct": 97.99,
+      "fits": true,
+      "allInputs": [
+        {
+          "role": "HEAD",
+          "unl": 7844,
+          "pad": 0,
+          "op": 5850000,
+          "opPct": 92.74
+        },
+        {
+          "role": "CODE",
+          "unl": 8115,
+          "pad": 0,
+          "op": 3218414,
+          "opPct": 49.33
+        },
+        {
+          "role": "GKR-p0",
+          "unl": 5906,
+          "pad": 400,
+          "op": 4662155,
+          "opPct": 97.99
+        },
+        {
+          "role": "GKR-p1",
+          "unl": 5906,
+          "pad": 400,
+          "op": 4662155,
+          "opPct": 97.99
+        },
+        {
+          "role": "T0-9q (M2-BLAKE3)",
+          "unl": 8116,
+          "pad": 0,
+          "op": 4712957,
+          "opPct": 72.22
+        },
+        {
+          "role": "T0-9q (M2-BLAKE3)",
+          "unl": 8116,
+          "pad": 0,
+          "op": 4712957,
+          "opPct": 72.22
+        },
+        {
+          "role": "T0-8q (M2-BLAKE3)",
+          "unl": 7300,
+          "pad": 0,
+          "op": 4259345,
+          "opPct": 72.53
+        },
+        {
+          "role": "T1-9q (M2-BLAKE3)",
+          "unl": 9268,
+          "pad": 0,
+          "op": 3681149,
+          "opPct": 49.43
+        },
+        {
+          "role": "T1-8q (M2-BLAKE3)",
+          "unl": 8324,
+          "pad": 0,
+          "op": 3340896,
+          "opPct": 49.92
+        },
+        {
+          "role": "T2-7q (M2-BLAKE3)",
+          "unl": 6004,
+          "pad": 0,
+          "op": 3586524,
+          "opPct": 74.16
+        },
+        {
+          "role": "T2-7q (M2-BLAKE3)",
+          "unl": 6004,
+          "pad": 0,
+          "op": 3586524,
+          "opPct": 74.16
+        }
+      ]
+    },
+    {
+      "name": "M2-BLAKE3 [A1: Pure Linear GKR-LogUp, LB0=8, 2.3GB RAM]",
+      "nIn": 11,
+      "txBytes": 82522,
+      "fundingBytes": 869,
+      "scoreBytes": 83391,
+      "totalPad": 792,
+      "totalOp": 46906822,
+      "maxUnl": 9268,
+      "maxOpPct": 98,
+      "fits": true,
+      "allInputs": [
+        {
+          "role": "HEAD",
+          "unl": 7844,
+          "pad": 0,
+          "op": 5850000,
+          "opPct": 92.74
+        },
+        {
+          "role": "CODE",
+          "unl": 8115,
+          "pad": 0,
+          "op": 3218414,
+          "opPct": 49.33
+        },
+        {
+          "role": "GKR-p0",
+          "unl": 6310,
+          "pad": 396,
+          "op": 4979028,
+          "opPct": 98
+        },
+        {
+          "role": "GKR-p1",
+          "unl": 6310,
+          "pad": 396,
+          "op": 4979028,
+          "opPct": 98
+        },
+        {
+          "role": "T0-9q (M2-BLAKE3)",
+          "unl": 8116,
+          "pad": 0,
+          "op": 4712957,
+          "opPct": 72.22
+        },
+        {
+          "role": "T0-9q (M2-BLAKE3)",
+          "unl": 8116,
+          "pad": 0,
+          "op": 4712957,
+          "opPct": 72.22
+        },
+        {
+          "role": "T0-8q (M2-BLAKE3)",
+          "unl": 7300,
+          "pad": 0,
+          "op": 4259345,
+          "opPct": 72.53
+        },
+        {
+          "role": "T1-9q (M2-BLAKE3)",
+          "unl": 9268,
+          "pad": 0,
+          "op": 3681149,
+          "opPct": 49.43
+        },
+        {
+          "role": "T1-8q (M2-BLAKE3)",
+          "unl": 8324,
+          "pad": 0,
+          "op": 3340896,
+          "opPct": 49.92
+        },
+        {
+          "role": "T2-7q (M2-BLAKE3)",
+          "unl": 6004,
+          "pad": 0,
+          "op": 3586524,
+          "opPct": 74.16
+        },
+        {
+          "role": "T2-7q (M2-BLAKE3)",
+          "unl": 6004,
+          "pad": 0,
+          "op": 3586524,
+          "opPct": 74.16
+        }
+      ]
+    },
+    {
+      "name": "M2-SHA256-22 [A2: Spread8 GKR-LogUp, LB0=7, 2.3GB RAM]",
+      "nIn": 12,
+      "txBytes": 94137,
+      "fundingBytes": 948,
+      "scoreBytes": 95085,
+      "totalPad": 814,
+      "totalOp": 53984958,
+      "maxUnl": 9631,
+      "maxOpPct": 98,
+      "fits": true,
+      "allInputs": [
+        {
+          "role": "HEAD",
+          "unl": 9436,
+          "pad": 0,
+          "op": 6450000,
+          "opPct": 85.07
+        },
+        {
+          "role": "CODE",
+          "unl": 9631,
+          "pad": 0,
+          "op": 5260055,
+          "opPct": 67.98
+        },
+        {
+          "role": "GKR-p0",
+          "unl": 6501,
+          "pad": 407,
+          "op": 5128752,
+          "opPct": 98
+        },
+        {
+          "role": "GKR-p1",
+          "unl": 6501,
+          "pad": 407,
+          "op": 5128752,
+          "opPct": 98
+        },
+        {
+          "role": "T0-10q (M2-SHA256)",
+          "unl": 8932,
+          "pad": 0,
+          "op": 5169436,
+          "opPct": 72.01
+        },
+        {
+          "role": "T0-10q (M2-SHA256)",
+          "unl": 8932,
+          "pad": 0,
+          "op": 5169436,
+          "opPct": 72.01
+        },
+        {
+          "role": "T0-10q (M2-SHA256)",
+          "unl": 8932,
+          "pad": 0,
+          "op": 5169436,
+          "opPct": 72.01
+        },
+        {
+          "role": "T1-7q  (M2-SHA256)",
+          "unl": 7348,
+          "pad": 0,
+          "op": 2995308,
+          "opPct": 50.67
+        },
+        {
+          "role": "T1-6q  (M2-SHA256)",
+          "unl": 6372,
+          "pad": 0,
+          "op": 2650967,
+          "opPct": 51.67
+        },
+        {
+          "role": "T1-6q  (M2-SHA256)",
+          "unl": 6372,
+          "pad": 0,
+          "op": 2650967,
+          "opPct": 51.67
+        },
+        {
+          "role": "T2-8q  (M2-SHA256)",
+          "unl": 8324,
+          "pad": 0,
+          "op": 4625325,
+          "opPct": 69.12
+        },
+        {
+          "role": "T2-7q (M2-BLAKE3)",
+          "unl": 6004,
+          "pad": 0,
+          "op": 3586524,
+          "opPct": 74.16
+        }
+      ]
+    }
+  ]
+}

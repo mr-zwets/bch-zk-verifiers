@@ -1,0 +1,2129 @@
+{
+  "Cons-128b_logN0<=27 (~2.5GB Rust RAM)": [
+    {
+      "name": "M2-BLAKE3 [A2: 4-Frac GKR-LogUp + Deg5SC]",
+      "m0": 19,
+      "rounds": 3,
+      "lb0": 8,
+      "log_n0": 27,
+      "K": [
+        5,
+        4,
+        3
+      ],
+      "s": [
+        1,
+        1
+      ],
+      "Q": [
+        26,
+        17,
+        14
+      ],
+      "m_fin": 7,
+      "lam_iop": 128.31,
+      "binding": "r1_query",
+      "lam_dkt": 129.41,
+      "raw_whir_B": 54916,
+      "extra_B": 10512,
+      "total_raw_B": 65428,
+      "total_score_B": 79066,
+      "total_inputs": 11,
+      "total_op_M": 40.4,
+      "whir_bits_ram_MB": 9984.0,
+      "real_rust_ram_MB": 2304.0,
+      "fits_1tx": true,
+      "whir_params": {
+        "name": "M2-BLAKE3 [A2: 4-Frac GKR-LogUp + Deg5SC]",
+        "field": "goldilocks",
+        "D": 3,
+        "m0": 19,
+        "log_inv_rate_0": 8,
+        "fold_factors": [
+          5,
+          4,
+          3
+        ],
+        "domain_shrink": [
+          1,
+          1
+        ],
+        "ood_samples": [
+          1,
+          1
+        ],
+        "queries": [
+          26,
+          17,
+          14
+        ],
+        "fold_pow": [
+          27,
+          27,
+          27
+        ],
+        "ood_pow": [
+          0,
+          0
+        ],
+        "query_pow": [
+          28,
+          28,
+          28
+        ],
+        "comb_pow": [
+          0,
+          0
+        ],
+        "caps": [
+          0,
+          0,
+          0
+        ],
+        "zk": true,
+        "row_blinding_var": true,
+        "zk_blinding_poly": false,
+        "folded_selector_lsb": true,
+        "whir_fold_libra_mask": true,
+        "salt_bytes": 16,
+        "digest_bytes": 32,
+        "multifold_conservative": true
+      },
+      "air_spec": {
+        "name": "blake3-gkr4",
+        "log_rows": 13,
+        "width": 32,
+        "next_cols": 4,
+        "num_constraints": 48,
+        "max_deg": 4,
+        "has_shift": true,
+        "public_values": 12,
+        "zk_mask_sumcheck": true
+      }
+    },
+    {
+      "name": "M2-BLAKE3 [A1: Pure Linear GKR-LogUp]",
+      "m0": 19,
+      "rounds": 3,
+      "lb0": 8,
+      "log_n0": 27,
+      "K": [
+        5,
+        4,
+        3
+      ],
+      "s": [
+        1,
+        1
+      ],
+      "Q": [
+        26,
+        17,
+        14
+      ],
+      "m_fin": 7,
+      "lam_iop": 128.31,
+      "binding": "r1_query",
+      "lam_dkt": 129.41,
+      "raw_whir_B": 54916,
+      "extra_B": 11328,
+      "total_raw_B": 66244,
+      "total_score_B": 79882,
+      "total_inputs": 11,
+      "total_op_M": 40.7,
+      "whir_bits_ram_MB": 9984.0,
+      "real_rust_ram_MB": 2304.0,
+      "fits_1tx": true,
+      "whir_params": {
+        "name": "M2-BLAKE3 [A1: Pure Linear GKR-LogUp]",
+        "field": "goldilocks",
+        "D": 3,
+        "m0": 19,
+        "log_inv_rate_0": 8,
+        "fold_factors": [
+          5,
+          4,
+          3
+        ],
+        "domain_shrink": [
+          1,
+          1
+        ],
+        "ood_samples": [
+          1,
+          1
+        ],
+        "queries": [
+          26,
+          17,
+          14
+        ],
+        "fold_pow": [
+          27,
+          27,
+          27
+        ],
+        "ood_pow": [
+          0,
+          0
+        ],
+        "query_pow": [
+          28,
+          28,
+          28
+        ],
+        "comb_pow": [
+          0,
+          0
+        ],
+        "caps": [
+          0,
+          0,
+          0
+        ],
+        "zk": true,
+        "row_blinding_var": true,
+        "zk_blinding_poly": false,
+        "folded_selector_lsb": true,
+        "whir_fold_libra_mask": true,
+        "salt_bytes": 16,
+        "digest_bytes": 32,
+        "multifold_conservative": true
+      },
+      "air_spec": {
+        "name": "blake3-gkr-lin",
+        "log_rows": 13,
+        "width": 32,
+        "next_cols": 4,
+        "num_constraints": 48,
+        "max_deg": 4,
+        "has_shift": true,
+        "public_values": 12,
+        "zk_mask_sumcheck": true
+      }
+    },
+    {
+      "name": "M2-BLAKE3 [B: 2-Phase LogUp Tree0a+0b]",
+      "m0": 19,
+      "rounds": 3,
+      "lb0": 8,
+      "log_n0": 27,
+      "K": [
+        5,
+        4,
+        3
+      ],
+      "s": [
+        1,
+        1
+      ],
+      "Q": [
+        26,
+        17,
+        14
+      ],
+      "m_fin": 7,
+      "lam_iop": 128.31,
+      "binding": "r1_query",
+      "lam_dkt": 129.41,
+      "raw_whir_B": 55684,
+      "extra_B": 17452,
+      "total_raw_B": 73136,
+      "total_score_B": 86774,
+      "total_inputs": 11,
+      "total_op_M": 39.73,
+      "whir_bits_ram_MB": 9984.0,
+      "real_rust_ram_MB": 2304.0,
+      "fits_1tx": true,
+      "whir_params": {
+        "name": "M2-BLAKE3 [B: 2-Phase LogUp Tree0a+0b]",
+        "field": "goldilocks",
+        "D": 3,
+        "m0": 19,
+        "log_inv_rate_0": 8,
+        "fold_factors": [
+          5,
+          4,
+          3
+        ],
+        "domain_shrink": [
+          1,
+          1
+        ],
+        "ood_samples": [
+          1,
+          1
+        ],
+        "queries": [
+          26,
+          17,
+          14
+        ],
+        "fold_pow": [
+          27,
+          27,
+          27
+        ],
+        "ood_pow": [
+          0,
+          0
+        ],
+        "query_pow": [
+          28,
+          28,
+          28
+        ],
+        "comb_pow": [
+          0,
+          0
+        ],
+        "caps": [
+          0,
+          0,
+          0
+        ],
+        "zk": true,
+        "row_blinding_var": true,
+        "zk_blinding_poly": false,
+        "folded_selector_lsb": true,
+        "whir_fold_libra_mask": true,
+        "salt_bytes": 16,
+        "digest_bytes": 32,
+        "multifold_conservative": true
+      },
+      "air_spec": {
+        "name": "blake3-2ph",
+        "log_rows": 13,
+        "width": 48,
+        "next_cols": 7,
+        "num_constraints": 54,
+        "max_deg": 5,
+        "has_shift": true,
+        "public_values": 12,
+        "zk_mask_sumcheck": true
+      }
+    },
+    {
+      "name": "M2-BLAKE3 [C: Zero-Lookup Bitwise QG]",
+      "m0": 21,
+      "rounds": 3,
+      "lb0": 6,
+      "log_n0": 27,
+      "K": [
+        5,
+        5,
+        5
+      ],
+      "s": [
+        1,
+        1
+      ],
+      "Q": [
+        34,
+        21,
+        15
+      ],
+      "m_fin": 6,
+      "lam_iop": 128.15,
+      "binding": "r0_query",
+      "lam_dkt": 128.99,
+      "raw_whir_B": 81456,
+      "extra_B": 0,
+      "total_raw_B": 81456,
+      "total_score_B": 98091,
+      "total_inputs": 13,
+      "total_op_M": 50.18,
+      "whir_bits_ram_MB": 9792.0,
+      "real_rust_ram_MB": 2304.0,
+      "fits_1tx": true,
+      "whir_params": {
+        "name": "M2-BLAKE3 [C: Zero-Lookup Bitwise QG]",
+        "field": "goldilocks",
+        "D": 3,
+        "m0": 21,
+        "log_inv_rate_0": 6,
+        "fold_factors": [
+          5,
+          5,
+          5
+        ],
+        "domain_shrink": [
+          1,
+          1
+        ],
+        "ood_samples": [
+          1,
+          1
+        ],
+        "queries": [
+          34,
+          21,
+          15
+        ],
+        "fold_pow": [
+          27,
+          27,
+          27
+        ],
+        "ood_pow": [
+          0,
+          0
+        ],
+        "query_pow": [
+          28,
+          28,
+          28
+        ],
+        "comb_pow": [
+          0,
+          0
+        ],
+        "caps": [
+          0,
+          0,
+          0
+        ],
+        "zk": true,
+        "row_blinding_var": true,
+        "zk_blinding_poly": false,
+        "folded_selector_lsb": true,
+        "whir_fold_libra_mask": true,
+        "salt_bytes": 16,
+        "digest_bytes": 32,
+        "multifold_conservative": true
+      },
+      "air_spec": {
+        "name": "blake3-bit-qg",
+        "log_rows": 13,
+        "width": 128,
+        "next_cols": 32,
+        "num_constraints": 110,
+        "max_deg": 3,
+        "has_shift": true,
+        "public_values": 12,
+        "zk_mask_sumcheck": true
+      }
+    },
+    {
+      "name": "M2-SHA256-22 [A2: 4-Frac GKR-LogUp]",
+      "m0": 20,
+      "rounds": 3,
+      "lb0": 7,
+      "log_n0": 27,
+      "K": [
+        5,
+        4,
+        4
+      ],
+      "s": [
+        1,
+        1
+      ],
+      "Q": [
+        30,
+        19,
+        15
+      ],
+      "m_fin": 7,
+      "lam_iop": 129.89,
+      "binding": "r1_query",
+      "lam_dkt": 130.66,
+      "raw_whir_B": 64396,
+      "extra_B": 11688,
+      "total_raw_B": 76084,
+      "total_score_B": 90868,
+      "total_inputs": 12,
+      "total_op_M": 47.24,
+      "whir_bits_ram_MB": 9984.0,
+      "real_rust_ram_MB": 2304.0,
+      "fits_1tx": true,
+      "whir_params": {
+        "name": "M2-SHA256-22 [A2: 4-Frac GKR-LogUp]",
+        "field": "goldilocks",
+        "D": 3,
+        "m0": 20,
+        "log_inv_rate_0": 7,
+        "fold_factors": [
+          5,
+          4,
+          4
+        ],
+        "domain_shrink": [
+          1,
+          1
+        ],
+        "ood_samples": [
+          1,
+          1
+        ],
+        "queries": [
+          30,
+          19,
+          15
+        ],
+        "fold_pow": [
+          27,
+          27,
+          27
+        ],
+        "ood_pow": [
+          0,
+          0
+        ],
+        "query_pow": [
+          28,
+          28,
+          28
+        ],
+        "comb_pow": [
+          0,
+          0
+        ],
+        "caps": [
+          0,
+          0,
+          0
+        ],
+        "zk": true,
+        "row_blinding_var": true,
+        "zk_blinding_poly": false,
+        "folded_selector_lsb": true,
+        "whir_fold_libra_mask": true,
+        "salt_bytes": 16,
+        "digest_bytes": 32,
+        "multifold_conservative": true
+      },
+      "air_spec": {
+        "name": "sha256-22-gkr4",
+        "log_rows": 13,
+        "width": 64,
+        "next_cols": 36,
+        "num_constraints": 96,
+        "max_deg": 4,
+        "has_shift": true,
+        "public_values": 12,
+        "zk_mask_sumcheck": true
+      }
+    },
+    {
+      "name": "M2-SHA256-22 [B: 2-Phase LogUp]",
+      "m0": 20,
+      "rounds": 3,
+      "lb0": 7,
+      "log_n0": 27,
+      "K": [
+        5,
+        5,
+        4
+      ],
+      "s": [
+        1,
+        1
+      ],
+      "Q": [
+        30,
+        19,
+        14
+      ],
+      "m_fin": 6,
+      "lam_iop": 129.54,
+      "binding": "r0_query",
+      "lam_dkt": 130.89,
+      "raw_whir_B": 69826,
+      "extra_B": 19930,
+      "total_raw_B": 89756,
+      "total_score_B": 104977,
+      "total_inputs": 13,
+      "total_op_M": 49.19,
+      "whir_bits_ram_MB": 9792.0,
+      "real_rust_ram_MB": 2304.0,
+      "fits_1tx": false,
+      "whir_params": {
+        "name": "M2-SHA256-22 [B: 2-Phase LogUp]",
+        "field": "goldilocks",
+        "D": 3,
+        "m0": 20,
+        "log_inv_rate_0": 7,
+        "fold_factors": [
+          5,
+          5,
+          4
+        ],
+        "domain_shrink": [
+          1,
+          1
+        ],
+        "ood_samples": [
+          1,
+          1
+        ],
+        "queries": [
+          30,
+          19,
+          14
+        ],
+        "fold_pow": [
+          27,
+          27,
+          27
+        ],
+        "ood_pow": [
+          0,
+          0
+        ],
+        "query_pow": [
+          28,
+          28,
+          28
+        ],
+        "comb_pow": [
+          0,
+          0
+        ],
+        "caps": [
+          0,
+          0,
+          0
+        ],
+        "zk": true,
+        "row_blinding_var": true,
+        "zk_blinding_poly": false,
+        "folded_selector_lsb": true,
+        "whir_fold_libra_mask": true,
+        "salt_bytes": 16,
+        "digest_bytes": 32,
+        "multifold_conservative": true
+      },
+      "air_spec": {
+        "name": "sha256-22-2ph",
+        "log_rows": 13,
+        "width": 96,
+        "next_cols": 39,
+        "num_constraints": 110,
+        "max_deg": 5,
+        "has_shift": true,
+        "public_values": 12,
+        "zk_mask_sumcheck": true
+      }
+    },
+    {
+      "name": "M2-SHA256-44 [A2: FIPS Padded GKR-LogUp]",
+      "m0": 21,
+      "rounds": 3,
+      "lb0": 6,
+      "log_n0": 27,
+      "K": [
+        5,
+        4,
+        5
+      ],
+      "s": [
+        1,
+        1
+      ],
+      "Q": [
+        34,
+        21,
+        16
+      ],
+      "m_fin": 7,
+      "lam_iop": 128.15,
+      "binding": "r0_query",
+      "lam_dkt": 128.99,
+      "raw_whir_B": 75863,
+      "extra_B": 13056,
+      "total_raw_B": 88919,
+      "total_score_B": 105766,
+      "total_inputs": 14,
+      "total_op_M": 56.68,
+      "whir_bits_ram_MB": 9984.0,
+      "real_rust_ram_MB": 2304.0,
+      "fits_1tx": false,
+      "whir_params": {
+        "name": "M2-SHA256-44 [A2: FIPS Padded GKR-LogUp]",
+        "field": "goldilocks",
+        "D": 3,
+        "m0": 21,
+        "log_inv_rate_0": 6,
+        "fold_factors": [
+          5,
+          4,
+          5
+        ],
+        "domain_shrink": [
+          1,
+          1
+        ],
+        "ood_samples": [
+          1,
+          1
+        ],
+        "queries": [
+          34,
+          21,
+          16
+        ],
+        "fold_pow": [
+          27,
+          27,
+          27
+        ],
+        "ood_pow": [
+          0,
+          0
+        ],
+        "query_pow": [
+          28,
+          28,
+          28
+        ],
+        "comb_pow": [
+          0,
+          0
+        ],
+        "caps": [
+          0,
+          0,
+          0
+        ],
+        "zk": true,
+        "row_blinding_var": true,
+        "zk_blinding_poly": false,
+        "folded_selector_lsb": true,
+        "whir_fold_libra_mask": true,
+        "salt_bytes": 16,
+        "digest_bytes": 32,
+        "multifold_conservative": true
+      },
+      "air_spec": {
+        "name": "sha256-44-gkr4",
+        "log_rows": 14,
+        "width": 64,
+        "next_cols": 36,
+        "num_constraints": 96,
+        "max_deg": 4,
+        "has_shift": true,
+        "public_values": 12,
+        "zk_mask_sumcheck": true
+      }
+    }
+  ],
+  "Std-128b_logN0<=27 (~2.5GB Rust RAM)": [
+    {
+      "name": "M2-BLAKE3 [A2: 4-Frac GKR-LogUp + Deg5SC]",
+      "m0": 19,
+      "rounds": 3,
+      "lb0": 8,
+      "log_n0": 27,
+      "K": [
+        5,
+        4,
+        3
+      ],
+      "s": [
+        1,
+        1
+      ],
+      "Q": [
+        26,
+        17,
+        14
+      ],
+      "m_fin": 7,
+      "lam_iop": 128.8,
+      "binding": "r1_query",
+      "lam_dkt": 129.41,
+      "raw_whir_B": 54988,
+      "extra_B": 10512,
+      "total_raw_B": 65500,
+      "total_score_B": 79138,
+      "total_inputs": 11,
+      "total_op_M": 40.4,
+      "whir_bits_ram_MB": 9984.0,
+      "real_rust_ram_MB": 2304.0,
+      "fits_1tx": true,
+      "whir_params": {
+        "name": "M2-BLAKE3 [A2: 4-Frac GKR-LogUp + Deg5SC]",
+        "field": "goldilocks",
+        "D": 3,
+        "m0": 19,
+        "log_inv_rate_0": 8,
+        "fold_factors": [
+          5,
+          4,
+          3
+        ],
+        "domain_shrink": [
+          1,
+          1
+        ],
+        "ood_samples": [
+          1,
+          1
+        ],
+        "queries": [
+          26,
+          17,
+          14
+        ],
+        "fold_pow": [
+          27,
+          27,
+          27
+        ],
+        "ood_pow": [
+          0,
+          0
+        ],
+        "query_pow": [
+          28,
+          28,
+          28
+        ],
+        "comb_pow": [
+          0,
+          0
+        ],
+        "caps": [
+          0,
+          0,
+          0
+        ],
+        "zk": true,
+        "row_blinding_var": true,
+        "zk_blinding_poly": false,
+        "folded_selector_lsb": true,
+        "whir_fold_libra_mask": true,
+        "salt_bytes": 16,
+        "digest_bytes": 32,
+        "multifold_conservative": false
+      },
+      "air_spec": {
+        "name": "blake3-gkr4",
+        "log_rows": 13,
+        "width": 32,
+        "next_cols": 4,
+        "num_constraints": 48,
+        "max_deg": 4,
+        "has_shift": true,
+        "public_values": 12,
+        "zk_mask_sumcheck": true
+      }
+    },
+    {
+      "name": "M2-BLAKE3 [A1: Pure Linear GKR-LogUp]",
+      "m0": 19,
+      "rounds": 3,
+      "lb0": 8,
+      "log_n0": 27,
+      "K": [
+        5,
+        4,
+        3
+      ],
+      "s": [
+        1,
+        1
+      ],
+      "Q": [
+        26,
+        17,
+        14
+      ],
+      "m_fin": 7,
+      "lam_iop": 128.8,
+      "binding": "r1_query",
+      "lam_dkt": 129.41,
+      "raw_whir_B": 54988,
+      "extra_B": 11328,
+      "total_raw_B": 66316,
+      "total_score_B": 79954,
+      "total_inputs": 11,
+      "total_op_M": 40.7,
+      "whir_bits_ram_MB": 9984.0,
+      "real_rust_ram_MB": 2304.0,
+      "fits_1tx": true,
+      "whir_params": {
+        "name": "M2-BLAKE3 [A1: Pure Linear GKR-LogUp]",
+        "field": "goldilocks",
+        "D": 3,
+        "m0": 19,
+        "log_inv_rate_0": 8,
+        "fold_factors": [
+          5,
+          4,
+          3
+        ],
+        "domain_shrink": [
+          1,
+          1
+        ],
+        "ood_samples": [
+          1,
+          1
+        ],
+        "queries": [
+          26,
+          17,
+          14
+        ],
+        "fold_pow": [
+          27,
+          27,
+          27
+        ],
+        "ood_pow": [
+          0,
+          0
+        ],
+        "query_pow": [
+          28,
+          28,
+          28
+        ],
+        "comb_pow": [
+          0,
+          0
+        ],
+        "caps": [
+          0,
+          0,
+          0
+        ],
+        "zk": true,
+        "row_blinding_var": true,
+        "zk_blinding_poly": false,
+        "folded_selector_lsb": true,
+        "whir_fold_libra_mask": true,
+        "salt_bytes": 16,
+        "digest_bytes": 32,
+        "multifold_conservative": false
+      },
+      "air_spec": {
+        "name": "blake3-gkr-lin",
+        "log_rows": 13,
+        "width": 32,
+        "next_cols": 4,
+        "num_constraints": 48,
+        "max_deg": 4,
+        "has_shift": true,
+        "public_values": 12,
+        "zk_mask_sumcheck": true
+      }
+    },
+    {
+      "name": "M2-BLAKE3 [B: 2-Phase LogUp Tree0a+0b]",
+      "m0": 19,
+      "rounds": 3,
+      "lb0": 8,
+      "log_n0": 27,
+      "K": [
+        5,
+        4,
+        3
+      ],
+      "s": [
+        1,
+        1
+      ],
+      "Q": [
+        26,
+        17,
+        14
+      ],
+      "m_fin": 7,
+      "lam_iop": 128.8,
+      "binding": "r1_query",
+      "lam_dkt": 129.41,
+      "raw_whir_B": 55756,
+      "extra_B": 17452,
+      "total_raw_B": 73208,
+      "total_score_B": 86846,
+      "total_inputs": 11,
+      "total_op_M": 39.73,
+      "whir_bits_ram_MB": 9984.0,
+      "real_rust_ram_MB": 2304.0,
+      "fits_1tx": true,
+      "whir_params": {
+        "name": "M2-BLAKE3 [B: 2-Phase LogUp Tree0a+0b]",
+        "field": "goldilocks",
+        "D": 3,
+        "m0": 19,
+        "log_inv_rate_0": 8,
+        "fold_factors": [
+          5,
+          4,
+          3
+        ],
+        "domain_shrink": [
+          1,
+          1
+        ],
+        "ood_samples": [
+          1,
+          1
+        ],
+        "queries": [
+          26,
+          17,
+          14
+        ],
+        "fold_pow": [
+          27,
+          27,
+          27
+        ],
+        "ood_pow": [
+          0,
+          0
+        ],
+        "query_pow": [
+          28,
+          28,
+          28
+        ],
+        "comb_pow": [
+          0,
+          0
+        ],
+        "caps": [
+          0,
+          0,
+          0
+        ],
+        "zk": true,
+        "row_blinding_var": true,
+        "zk_blinding_poly": false,
+        "folded_selector_lsb": true,
+        "whir_fold_libra_mask": true,
+        "salt_bytes": 16,
+        "digest_bytes": 32,
+        "multifold_conservative": false
+      },
+      "air_spec": {
+        "name": "blake3-2ph",
+        "log_rows": 13,
+        "width": 48,
+        "next_cols": 7,
+        "num_constraints": 54,
+        "max_deg": 5,
+        "has_shift": true,
+        "public_values": 12,
+        "zk_mask_sumcheck": true
+      }
+    },
+    {
+      "name": "M2-BLAKE3 [C: Zero-Lookup Bitwise QG]",
+      "m0": 21,
+      "rounds": 3,
+      "lb0": 6,
+      "log_n0": 27,
+      "K": [
+        6,
+        5,
+        4
+      ],
+      "s": [
+        1,
+        1
+      ],
+      "Q": [
+        34,
+        19,
+        14
+      ],
+      "m_fin": 6,
+      "lam_iop": 128.79,
+      "binding": "r0_query",
+      "lam_dkt": 128.99,
+      "raw_whir_B": 80528,
+      "extra_B": 0,
+      "total_raw_B": 80528,
+      "total_score_B": 97964,
+      "total_inputs": 12,
+      "total_op_M": 54.73,
+      "whir_bits_ram_MB": 9600.0,
+      "real_rust_ram_MB": 2176.0,
+      "fits_1tx": true,
+      "whir_params": {
+        "name": "M2-BLAKE3 [C: Zero-Lookup Bitwise QG]",
+        "field": "goldilocks",
+        "D": 3,
+        "m0": 21,
+        "log_inv_rate_0": 6,
+        "fold_factors": [
+          6,
+          5,
+          4
+        ],
+        "domain_shrink": [
+          1,
+          1
+        ],
+        "ood_samples": [
+          1,
+          1
+        ],
+        "queries": [
+          34,
+          19,
+          14
+        ],
+        "fold_pow": [
+          27,
+          27,
+          27
+        ],
+        "ood_pow": [
+          0,
+          0
+        ],
+        "query_pow": [
+          28,
+          28,
+          28
+        ],
+        "comb_pow": [
+          0,
+          0
+        ],
+        "caps": [
+          0,
+          0,
+          0
+        ],
+        "zk": true,
+        "row_blinding_var": true,
+        "zk_blinding_poly": false,
+        "folded_selector_lsb": true,
+        "whir_fold_libra_mask": true,
+        "salt_bytes": 16,
+        "digest_bytes": 32,
+        "multifold_conservative": false
+      },
+      "air_spec": {
+        "name": "blake3-bit-qg",
+        "log_rows": 13,
+        "width": 128,
+        "next_cols": 32,
+        "num_constraints": 110,
+        "max_deg": 3,
+        "has_shift": true,
+        "public_values": 12,
+        "zk_mask_sumcheck": true
+      }
+    },
+    {
+      "name": "M2-SHA256-22 [A2: 4-Frac GKR-LogUp]",
+      "m0": 20,
+      "rounds": 3,
+      "lb0": 7,
+      "log_n0": 27,
+      "K": [
+        5,
+        4,
+        4
+      ],
+      "s": [
+        1,
+        1
+      ],
+      "Q": [
+        29,
+        19,
+        15
+      ],
+      "m_fin": 7,
+      "lam_iop": 128.35,
+      "binding": "r0_query",
+      "lam_dkt": 128.64,
+      "raw_whir_B": 63731,
+      "extra_B": 11688,
+      "total_raw_B": 75419,
+      "total_score_B": 90150,
+      "total_inputs": 12,
+      "total_op_M": 46.65,
+      "whir_bits_ram_MB": 9984.0,
+      "real_rust_ram_MB": 2304.0,
+      "fits_1tx": true,
+      "whir_params": {
+        "name": "M2-SHA256-22 [A2: 4-Frac GKR-LogUp]",
+        "field": "goldilocks",
+        "D": 3,
+        "m0": 20,
+        "log_inv_rate_0": 7,
+        "fold_factors": [
+          5,
+          4,
+          4
+        ],
+        "domain_shrink": [
+          1,
+          1
+        ],
+        "ood_samples": [
+          1,
+          1
+        ],
+        "queries": [
+          29,
+          19,
+          15
+        ],
+        "fold_pow": [
+          27,
+          27,
+          27
+        ],
+        "ood_pow": [
+          0,
+          0
+        ],
+        "query_pow": [
+          28,
+          28,
+          28
+        ],
+        "comb_pow": [
+          0,
+          0
+        ],
+        "caps": [
+          0,
+          0,
+          0
+        ],
+        "zk": true,
+        "row_blinding_var": true,
+        "zk_blinding_poly": false,
+        "folded_selector_lsb": true,
+        "whir_fold_libra_mask": true,
+        "salt_bytes": 16,
+        "digest_bytes": 32,
+        "multifold_conservative": false
+      },
+      "air_spec": {
+        "name": "sha256-22-gkr4",
+        "log_rows": 13,
+        "width": 64,
+        "next_cols": 36,
+        "num_constraints": 96,
+        "max_deg": 4,
+        "has_shift": true,
+        "public_values": 12,
+        "zk_mask_sumcheck": true
+      }
+    },
+    {
+      "name": "M2-SHA256-22 [B: 2-Phase LogUp]",
+      "m0": 20,
+      "rounds": 3,
+      "lb0": 7,
+      "log_n0": 27,
+      "K": [
+        5,
+        5,
+        4
+      ],
+      "s": [
+        1,
+        1
+      ],
+      "Q": [
+        29,
+        19,
+        14
+      ],
+      "m_fin": 6,
+      "lam_iop": 128.35,
+      "binding": "r0_query",
+      "lam_dkt": 128.64,
+      "raw_whir_B": 69169,
+      "extra_B": 19313,
+      "total_raw_B": 88482,
+      "total_score_B": 103649,
+      "total_inputs": 13,
+      "total_op_M": 48.36,
+      "whir_bits_ram_MB": 9792.0,
+      "real_rust_ram_MB": 2304.0,
+      "fits_1tx": false,
+      "whir_params": {
+        "name": "M2-SHA256-22 [B: 2-Phase LogUp]",
+        "field": "goldilocks",
+        "D": 3,
+        "m0": 20,
+        "log_inv_rate_0": 7,
+        "fold_factors": [
+          5,
+          5,
+          4
+        ],
+        "domain_shrink": [
+          1,
+          1
+        ],
+        "ood_samples": [
+          1,
+          1
+        ],
+        "queries": [
+          29,
+          19,
+          14
+        ],
+        "fold_pow": [
+          27,
+          27,
+          27
+        ],
+        "ood_pow": [
+          0,
+          0
+        ],
+        "query_pow": [
+          28,
+          28,
+          28
+        ],
+        "comb_pow": [
+          0,
+          0
+        ],
+        "caps": [
+          0,
+          0,
+          0
+        ],
+        "zk": true,
+        "row_blinding_var": true,
+        "zk_blinding_poly": false,
+        "folded_selector_lsb": true,
+        "whir_fold_libra_mask": true,
+        "salt_bytes": 16,
+        "digest_bytes": 32,
+        "multifold_conservative": false
+      },
+      "air_spec": {
+        "name": "sha256-22-2ph",
+        "log_rows": 13,
+        "width": 96,
+        "next_cols": 39,
+        "num_constraints": 110,
+        "max_deg": 5,
+        "has_shift": true,
+        "public_values": 12,
+        "zk_mask_sumcheck": true
+      }
+    },
+    {
+      "name": "M2-SHA256-44 [A2: FIPS Padded GKR-LogUp]",
+      "m0": 21,
+      "rounds": 3,
+      "lb0": 6,
+      "log_n0": 27,
+      "K": [
+        5,
+        4,
+        5
+      ],
+      "s": [
+        1,
+        1
+      ],
+      "Q": [
+        34,
+        21,
+        16
+      ],
+      "m_fin": 7,
+      "lam_iop": 128.79,
+      "binding": "r0_query",
+      "lam_dkt": 128.99,
+      "raw_whir_B": 75951,
+      "extra_B": 13056,
+      "total_raw_B": 89007,
+      "total_score_B": 105854,
+      "total_inputs": 14,
+      "total_op_M": 56.68,
+      "whir_bits_ram_MB": 9984.0,
+      "real_rust_ram_MB": 2304.0,
+      "fits_1tx": false,
+      "whir_params": {
+        "name": "M2-SHA256-44 [A2: FIPS Padded GKR-LogUp]",
+        "field": "goldilocks",
+        "D": 3,
+        "m0": 21,
+        "log_inv_rate_0": 6,
+        "fold_factors": [
+          5,
+          4,
+          5
+        ],
+        "domain_shrink": [
+          1,
+          1
+        ],
+        "ood_samples": [
+          1,
+          1
+        ],
+        "queries": [
+          34,
+          21,
+          16
+        ],
+        "fold_pow": [
+          27,
+          27,
+          27
+        ],
+        "ood_pow": [
+          0,
+          0
+        ],
+        "query_pow": [
+          28,
+          28,
+          28
+        ],
+        "comb_pow": [
+          0,
+          0
+        ],
+        "caps": [
+          0,
+          0,
+          0
+        ],
+        "zk": true,
+        "row_blinding_var": true,
+        "zk_blinding_poly": false,
+        "folded_selector_lsb": true,
+        "whir_fold_libra_mask": true,
+        "salt_bytes": 16,
+        "digest_bytes": 32,
+        "multifold_conservative": false
+      },
+      "air_spec": {
+        "name": "sha256-44-gkr4",
+        "log_rows": 14,
+        "width": 64,
+        "next_cols": 36,
+        "num_constraints": 96,
+        "max_deg": 4,
+        "has_shift": true,
+        "public_values": 12,
+        "zk_mask_sumcheck": true
+      }
+    }
+  ],
+  "Cons-128b_logN0<=29 (Unconstrained RAM)": [
+    {
+      "name": "M2-BLAKE3 [A2: 4-Frac GKR-LogUp + Deg5SC]",
+      "m0": 19,
+      "rounds": 3,
+      "lb0": 10,
+      "log_n0": 29,
+      "K": [
+        5,
+        4,
+        3
+      ],
+      "s": [
+        1,
+        2
+      ],
+      "Q": [
+        21,
+        15,
+        13
+      ],
+      "m_fin": 7,
+      "lam_iop": 129.03,
+      "binding": "r1_fold_pg",
+      "lam_dkt": 131.16,
+      "raw_whir_B": 51338,
+      "extra_B": 10512,
+      "total_raw_B": 61850,
+      "total_score_B": 75138,
+      "total_inputs": 11,
+      "total_op_M": 36.66,
+      "whir_bits_ram_MB": 39936.0,
+      "real_rust_ram_MB": 9216.0,
+      "fits_1tx": true,
+      "whir_params": {
+        "name": "M2-BLAKE3 [A2: 4-Frac GKR-LogUp + Deg5SC]",
+        "field": "goldilocks",
+        "D": 3,
+        "m0": 19,
+        "log_inv_rate_0": 10,
+        "fold_factors": [
+          5,
+          4,
+          3
+        ],
+        "domain_shrink": [
+          1,
+          2
+        ],
+        "ood_samples": [
+          1,
+          1
+        ],
+        "queries": [
+          21,
+          15,
+          13
+        ],
+        "fold_pow": [
+          27,
+          27,
+          27
+        ],
+        "ood_pow": [
+          0,
+          0
+        ],
+        "query_pow": [
+          28,
+          28,
+          28
+        ],
+        "comb_pow": [
+          0,
+          0
+        ],
+        "caps": [
+          0,
+          0,
+          0
+        ],
+        "zk": true,
+        "row_blinding_var": true,
+        "zk_blinding_poly": false,
+        "folded_selector_lsb": true,
+        "whir_fold_libra_mask": true,
+        "salt_bytes": 16,
+        "digest_bytes": 32,
+        "multifold_conservative": true
+      },
+      "air_spec": {
+        "name": "blake3-gkr4",
+        "log_rows": 13,
+        "width": 32,
+        "next_cols": 4,
+        "num_constraints": 48,
+        "max_deg": 4,
+        "has_shift": true,
+        "public_values": 12,
+        "zk_mask_sumcheck": true
+      }
+    },
+    {
+      "name": "M2-BLAKE3 [A1: Pure Linear GKR-LogUp]",
+      "m0": 19,
+      "rounds": 3,
+      "lb0": 10,
+      "log_n0": 29,
+      "K": [
+        5,
+        4,
+        3
+      ],
+      "s": [
+        1,
+        2
+      ],
+      "Q": [
+        21,
+        15,
+        13
+      ],
+      "m_fin": 7,
+      "lam_iop": 129.03,
+      "binding": "r1_fold_pg",
+      "lam_dkt": 131.16,
+      "raw_whir_B": 51338,
+      "extra_B": 11328,
+      "total_raw_B": 62666,
+      "total_score_B": 75954,
+      "total_inputs": 11,
+      "total_op_M": 36.96,
+      "whir_bits_ram_MB": 39936.0,
+      "real_rust_ram_MB": 9216.0,
+      "fits_1tx": true,
+      "whir_params": {
+        "name": "M2-BLAKE3 [A1: Pure Linear GKR-LogUp]",
+        "field": "goldilocks",
+        "D": 3,
+        "m0": 19,
+        "log_inv_rate_0": 10,
+        "fold_factors": [
+          5,
+          4,
+          3
+        ],
+        "domain_shrink": [
+          1,
+          2
+        ],
+        "ood_samples": [
+          1,
+          1
+        ],
+        "queries": [
+          21,
+          15,
+          13
+        ],
+        "fold_pow": [
+          27,
+          27,
+          27
+        ],
+        "ood_pow": [
+          0,
+          0
+        ],
+        "query_pow": [
+          28,
+          28,
+          28
+        ],
+        "comb_pow": [
+          0,
+          0
+        ],
+        "caps": [
+          0,
+          0,
+          0
+        ],
+        "zk": true,
+        "row_blinding_var": true,
+        "zk_blinding_poly": false,
+        "folded_selector_lsb": true,
+        "whir_fold_libra_mask": true,
+        "salt_bytes": 16,
+        "digest_bytes": 32,
+        "multifold_conservative": true
+      },
+      "air_spec": {
+        "name": "blake3-gkr-lin",
+        "log_rows": 13,
+        "width": 32,
+        "next_cols": 4,
+        "num_constraints": 48,
+        "max_deg": 4,
+        "has_shift": true,
+        "public_values": 12,
+        "zk_mask_sumcheck": true
+      }
+    },
+    {
+      "name": "M2-BLAKE3 [B: 2-Phase LogUp Tree0a+0b]",
+      "m0": 19,
+      "rounds": 3,
+      "lb0": 10,
+      "log_n0": 29,
+      "K": [
+        4,
+        4,
+        4
+      ],
+      "s": [
+        1,
+        1
+      ],
+      "Q": [
+        21,
+        16,
+        13
+      ],
+      "m_fin": 7,
+      "lam_iop": 128.03,
+      "binding": "r2_fold_pg",
+      "lam_dkt": 130.87,
+      "raw_whir_B": 53553,
+      "extra_B": 14986,
+      "total_raw_B": 68539,
+      "total_score_B": 80978,
+      "total_inputs": 10,
+      "total_op_M": 32.73,
+      "whir_bits_ram_MB": 41472.0,
+      "real_rust_ram_MB": 10240.0,
+      "fits_1tx": true,
+      "whir_params": {
+        "name": "M2-BLAKE3 [B: 2-Phase LogUp Tree0a+0b]",
+        "field": "goldilocks",
+        "D": 3,
+        "m0": 19,
+        "log_inv_rate_0": 10,
+        "fold_factors": [
+          4,
+          4,
+          4
+        ],
+        "domain_shrink": [
+          1,
+          1
+        ],
+        "ood_samples": [
+          1,
+          1
+        ],
+        "queries": [
+          21,
+          16,
+          13
+        ],
+        "fold_pow": [
+          27,
+          27,
+          27
+        ],
+        "ood_pow": [
+          0,
+          0
+        ],
+        "query_pow": [
+          28,
+          28,
+          28
+        ],
+        "comb_pow": [
+          0,
+          0
+        ],
+        "caps": [
+          0,
+          0,
+          0
+        ],
+        "zk": true,
+        "row_blinding_var": true,
+        "zk_blinding_poly": false,
+        "folded_selector_lsb": true,
+        "whir_fold_libra_mask": true,
+        "salt_bytes": 16,
+        "digest_bytes": 32,
+        "multifold_conservative": true
+      },
+      "air_spec": {
+        "name": "blake3-2ph",
+        "log_rows": 13,
+        "width": 48,
+        "next_cols": 7,
+        "num_constraints": 54,
+        "max_deg": 5,
+        "has_shift": true,
+        "public_values": 12,
+        "zk_mask_sumcheck": true
+      }
+    },
+    {
+      "name": "M2-BLAKE3 [C: Zero-Lookup Bitwise QG]",
+      "m0": 21,
+      "rounds": 3,
+      "lb0": 8,
+      "log_n0": 29,
+      "K": [
+        6,
+        5,
+        4
+      ],
+      "s": [
+        1,
+        2
+      ],
+      "Q": [
+        26,
+        16,
+        13
+      ],
+      "m_fin": 6,
+      "lam_iop": 128.42,
+      "binding": "r0_query",
+      "lam_dkt": 130.47,
+      "raw_whir_B": 71163,
+      "extra_B": 0,
+      "total_raw_B": 71163,
+      "total_score_B": 85427,
+      "total_inputs": 11,
+      "total_op_M": 45.44,
+      "whir_bits_ram_MB": 38400.0,
+      "real_rust_ram_MB": 8704.0,
+      "fits_1tx": true,
+      "whir_params": {
+        "name": "M2-BLAKE3 [C: Zero-Lookup Bitwise QG]",
+        "field": "goldilocks",
+        "D": 3,
+        "m0": 21,
+        "log_inv_rate_0": 8,
+        "fold_factors": [
+          6,
+          5,
+          4
+        ],
+        "domain_shrink": [
+          1,
+          2
+        ],
+        "ood_samples": [
+          1,
+          1
+        ],
+        "queries": [
+          26,
+          16,
+          13
+        ],
+        "fold_pow": [
+          27,
+          27,
+          27
+        ],
+        "ood_pow": [
+          0,
+          0
+        ],
+        "query_pow": [
+          28,
+          28,
+          28
+        ],
+        "comb_pow": [
+          0,
+          0
+        ],
+        "caps": [
+          0,
+          0,
+          0
+        ],
+        "zk": true,
+        "row_blinding_var": true,
+        "zk_blinding_poly": false,
+        "folded_selector_lsb": true,
+        "whir_fold_libra_mask": true,
+        "salt_bytes": 16,
+        "digest_bytes": 32,
+        "multifold_conservative": true
+      },
+      "air_spec": {
+        "name": "blake3-bit-qg",
+        "log_rows": 13,
+        "width": 128,
+        "next_cols": 32,
+        "num_constraints": 110,
+        "max_deg": 3,
+        "has_shift": true,
+        "public_values": 12,
+        "zk_mask_sumcheck": true
+      }
+    },
+    {
+      "name": "M2-SHA256-22 [A2: 4-Frac GKR-LogUp]",
+      "m0": 20,
+      "rounds": 3,
+      "lb0": 9,
+      "log_n0": 29,
+      "K": [
+        5,
+        4,
+        4
+      ],
+      "s": [
+        1,
+        1
+      ],
+      "Q": [
+        23,
+        16,
+        13
+      ],
+      "m_fin": 7,
+      "lam_iop": 128.03,
+      "binding": "r2_fold_pg",
+      "lam_dkt": 130.54,
+      "raw_whir_B": 58030,
+      "extra_B": 11688,
+      "total_raw_B": 69718,
+      "total_score_B": 83141,
+      "total_inputs": 11,
+      "total_op_M": 41.26,
+      "whir_bits_ram_MB": 39936.0,
+      "real_rust_ram_MB": 9216.0,
+      "fits_1tx": true,
+      "whir_params": {
+        "name": "M2-SHA256-22 [A2: 4-Frac GKR-LogUp]",
+        "field": "goldilocks",
+        "D": 3,
+        "m0": 20,
+        "log_inv_rate_0": 9,
+        "fold_factors": [
+          5,
+          4,
+          4
+        ],
+        "domain_shrink": [
+          1,
+          1
+        ],
+        "ood_samples": [
+          1,
+          1
+        ],
+        "queries": [
+          23,
+          16,
+          13
+        ],
+        "fold_pow": [
+          27,
+          27,
+          27
+        ],
+        "ood_pow": [
+          0,
+          0
+        ],
+        "query_pow": [
+          28,
+          28,
+          28
+        ],
+        "comb_pow": [
+          0,
+          0
+        ],
+        "caps": [
+          0,
+          0,
+          0
+        ],
+        "zk": true,
+        "row_blinding_var": true,
+        "zk_blinding_poly": false,
+        "folded_selector_lsb": true,
+        "whir_fold_libra_mask": true,
+        "salt_bytes": 16,
+        "digest_bytes": 32,
+        "multifold_conservative": true
+      },
+      "air_spec": {
+        "name": "sha256-22-gkr4",
+        "log_rows": 13,
+        "width": 64,
+        "next_cols": 36,
+        "num_constraints": 96,
+        "max_deg": 4,
+        "has_shift": true,
+        "public_values": 12,
+        "zk_mask_sumcheck": true
+      }
+    },
+    {
+      "name": "M2-SHA256-22 [B: 2-Phase LogUp]",
+      "m0": 20,
+      "rounds": 3,
+      "lb0": 9,
+      "log_n0": 29,
+      "K": [
+        5,
+        5,
+        4
+      ],
+      "s": [
+        1,
+        2
+      ],
+      "Q": [
+        23,
+        16,
+        13
+      ],
+      "m_fin": 6,
+      "lam_iop": 128.34,
+      "binding": "r0_query",
+      "lam_dkt": 130.54,
+      "raw_whir_B": 62862,
+      "extra_B": 17047,
+      "total_raw_B": 79909,
+      "total_score_B": 94120,
+      "total_inputs": 12,
+      "total_op_M": 41.54,
+      "whir_bits_ram_MB": 39168.0,
+      "real_rust_ram_MB": 9216.0,
+      "fits_1tx": true,
+      "whir_params": {
+        "name": "M2-SHA256-22 [B: 2-Phase LogUp]",
+        "field": "goldilocks",
+        "D": 3,
+        "m0": 20,
+        "log_inv_rate_0": 9,
+        "fold_factors": [
+          5,
+          5,
+          4
+        ],
+        "domain_shrink": [
+          1,
+          2
+        ],
+        "ood_samples": [
+          1,
+          1
+        ],
+        "queries": [
+          23,
+          16,
+          13
+        ],
+        "fold_pow": [
+          27,
+          27,
+          27
+        ],
+        "ood_pow": [
+          0,
+          0
+        ],
+        "query_pow": [
+          28,
+          28,
+          28
+        ],
+        "comb_pow": [
+          0,
+          0
+        ],
+        "caps": [
+          0,
+          0,
+          0
+        ],
+        "zk": true,
+        "row_blinding_var": true,
+        "zk_blinding_poly": false,
+        "folded_selector_lsb": true,
+        "whir_fold_libra_mask": true,
+        "salt_bytes": 16,
+        "digest_bytes": 32,
+        "multifold_conservative": true
+      },
+      "air_spec": {
+        "name": "sha256-22-2ph",
+        "log_rows": 13,
+        "width": 96,
+        "next_cols": 39,
+        "num_constraints": 110,
+        "max_deg": 5,
+        "has_shift": true,
+        "public_values": 12,
+        "zk_mask_sumcheck": true
+      }
+    },
+    {
+      "name": "M2-SHA256-44 [A2: FIPS Padded GKR-LogUp]",
+      "m0": 21,
+      "rounds": 3,
+      "lb0": 8,
+      "log_n0": 29,
+      "K": [
+        6,
+        4,
+        4
+      ],
+      "s": [
+        1,
+        1
+      ],
+      "Q": [
+        26,
+        16,
+        13
+      ],
+      "m_fin": 7,
+      "lam_iop": 128.03,
+      "binding": "r2_fold_pg",
+      "lam_dkt": 130.47,
+      "raw_whir_B": 66523,
+      "extra_B": 13056,
+      "total_raw_B": 79579,
+      "total_score_B": 93988,
+      "total_inputs": 12,
+      "total_op_M": 52.31,
+      "whir_bits_ram_MB": 39168.0,
+      "real_rust_ram_MB": 8704.0,
+      "fits_1tx": true,
+      "whir_params": {
+        "name": "M2-SHA256-44 [A2: FIPS Padded GKR-LogUp]",
+        "field": "goldilocks",
+        "D": 3,
+        "m0": 21,
+        "log_inv_rate_0": 8,
+        "fold_factors": [
+          6,
+          4,
+          4
+        ],
+        "domain_shrink": [
+          1,
+          1
+        ],
+        "ood_samples": [
+          1,
+          1
+        ],
+        "queries": [
+          26,
+          16,
+          13
+        ],
+        "fold_pow": [
+          27,
+          27,
+          27
+        ],
+        "ood_pow": [
+          0,
+          0
+        ],
+        "query_pow": [
+          28,
+          28,
+          28
+        ],
+        "comb_pow": [
+          0,
+          0
+        ],
+        "caps": [
+          0,
+          0,
+          0
+        ],
+        "zk": true,
+        "row_blinding_var": true,
+        "zk_blinding_poly": false,
+        "folded_selector_lsb": true,
+        "whir_fold_libra_mask": true,
+        "salt_bytes": 16,
+        "digest_bytes": 32,
+        "multifold_conservative": true
+      },
+      "air_spec": {
+        "name": "sha256-44-gkr4",
+        "log_rows": 14,
+        "width": 64,
+        "next_cols": 36,
+        "num_constraints": 96,
+        "max_deg": 4,
+        "has_shift": true,
+        "public_values": 12,
+        "zk_mask_sumcheck": true
+      }
+    }
+  ]
+}
