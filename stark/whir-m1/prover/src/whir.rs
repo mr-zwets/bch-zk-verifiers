@@ -21,7 +21,7 @@ use crate::fft::{bitrev, eval_coset_base, eval_coset_ef, evals_to_monomials_base
 use crate::field::{EF, F, INV_2, P};
 use crate::m1::{eval_m1_air_folded, eval_next_mle, periodic_table, PublicInputs, N_COLS, N_ROWS};
 use crate::merkle::{hash_leaf, verify_pruned, MerkleTree};
-use crate::sha256::{sha256, Transcript};
+use crate::sha256::{sha256, PowHasher, Transcript};
 
 pub const LOG_ROWS_BLIND: usize = 11;
 pub const N_ROWS_BLIND: usize = 1 << LOG_ROWS_BLIND; // 2048 (1024 witness + 1024 random blinding)
@@ -58,10 +58,11 @@ pub struct WhirConfig {
 }
 
 impl WhirConfig {
-    /// Production 131.51-bit Johnson-regime soundness configuration (whir_bits.py; 130.57 bits conservative).
+    /// Production 128.94-bit Johnson-regime soundness configuration (whir_bits.py; 128.11 bits conservative).
+    /// Tuned for fast single-threaded WASM proving (~45-55s/proof) while meeting >=128 bits in both modes.
     pub const PROD_128: Self = Self {
-        fold_pow: [27, 28],
-        query_pow: [28, 28],
+        fold_pow: [22, 23],
+        query_pow: [26, 26],
     };
 
     /// Fast test configuration (same geometry/queries, low PoW for fast tests).
@@ -647,6 +648,72 @@ pub struct ProofStats {
     pub tree1_bytes: usize,
 }
 
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub enum DefectKind {
+    None,
+    /// Skip grinding R0 fold 0 PoW (emit first failing nonce, continue transcript honestly)
+    PowR0,
+    /// Perturb Shift Sumcheck round 0 coeff c0 by +1 (continue transcript & WHIR honestly)
+    ShiftSc,
+    /// Commit perturbed f1_bad = f1 + 1 in Tree 1 while proving honest a_final (fails Tree 1 fold vs final poly)
+    Tree1Final,
+}
+
+/// Reusable Tree 0 commitment + blinded witness data (built once and shared across defect proofs).
+pub struct Tree0Data {
+    pub row_blind_rand: Vec<F>,
+    pub f0_evals: Vec<F>,
+    pub f0_mono: Vec<F>,
+    pub a_zc: [EF; N_LIBRA_ZC],
+    pub b_sh: [EF; N_LIBRA_SH],
+    pub tree0: MerkleTree,
+}
+
+impl Tree0Data {
+    pub fn build(trace: &[F], seed32: &[u8; 32]) -> Self {
+        assert_eq!(trace.len(), N_COLS * N_ROWS);
+        let mut row_blind_rand = vec![F::ZERO; N_COLS * N_ROWS];
+        fill_randomizer(seed32, b"ROWB", &mut row_blind_rand);
+        let mut mask_rand = vec![F::ZERO; 1 << (M0 - 1)]; // 32,768 base elements
+        fill_randomizer(seed32, b"MASK", &mut mask_rand);
+
+        let mut f0_evals = vec![F::ZERO; 1 << M0];
+        for col in 0..N_COLS {
+            for row in 0..N_ROWS {
+                let idx_wit = (col << 11) | row;
+                let idx_rnd = (col << 11) | (1 << 10) | row;
+                f0_evals[2 * idx_wit] = trace[col * N_ROWS + row];
+                f0_evals[2 * idx_rnd] = row_blind_rand[col * N_ROWS + row];
+            }
+        }
+        for idx_r in 0..(1 << (M0 - 1)) {
+            f0_evals[2 * idx_r + 1] = mask_rand[idx_r];
+        }
+
+        let mut a_zc = [EF::ZERO; N_LIBRA_ZC];
+        for k in 0..N_LIBRA_ZC {
+            a_zc[k] = EF([
+                mask_rand[(0 << 11) | (k << 4)],
+                mask_rand[(1 << 11) | (k << 4)],
+                mask_rand[(2 << 11) | (k << 4)],
+            ]);
+        }
+        let mut b_sh = [EF::ZERO; N_LIBRA_SH];
+        for k in 0..N_LIBRA_SH {
+            b_sh[k] = EF([
+                mask_rand[(0 << 11) | (1 << 10) | (k << 4)],
+                mask_rand[(1 << 11) | (1 << 10) | (k << 4)],
+                mask_rand[(2 << 11) | (1 << 10) | (k << 4)],
+            ]);
+        }
+
+        let mut f0_mono = f0_evals.clone();
+        evals_to_monomials_base(&mut f0_mono, M0);
+        let tree0 = build_tree0(&f0_mono, seed32);
+        Self { row_blind_rand, f0_evals, f0_mono, a_zc, b_sh, tree0 }
+    }
+}
+
 pub fn prove_m1(
     trace: &[F],
     pub_in: &PublicInputs,
@@ -663,52 +730,25 @@ pub fn prove_m1_with_seed32(
     seed32: &[u8; 32],
     cfg: WhirConfig,
 ) -> (Vec<u8>, ProofStats) {
+    let t0 = Tree0Data::build(trace, seed32);
+    prove_m1_from_tree0(trace, &t0, pub_in, seed32, cfg, DefectKind::None)
+}
+
+pub fn prove_m1_from_tree0(
+    trace: &[F],
+    t0: &Tree0Data,
+    pub_in: &PublicInputs,
+    seed32: &[u8; 32],
+    cfg: WhirConfig,
+    defect: DefectKind,
+) -> (Vec<u8>, ProofStats) {
     assert_eq!(trace.len(), N_COLS * N_ROWS);
-
-    // 1. Generate uniform blinding rows (B2) and uniform Half-1 randomizer (B1/B3) via rejection sampling
-    let mut row_blind_rand = vec![F::ZERO; N_COLS * N_ROWS];
-    fill_randomizer(seed32, b"ROWB", &mut row_blind_rand);
-    let mut mask_rand = vec![F::ZERO; 1 << (M0 - 1)]; // 32,768 base elements
-    fill_randomizer(seed32, b"MASK", &mut mask_rand);
-
-    // Build stacked 16-var base MLE f0_evals[0..65536]:
-    //   X_0 = 0 (even indices): W[col || row_blind || row_10]
-    //   X_0 = 1 (odd indices) : R[idx_r]
-    let mut f0_evals = vec![F::ZERO; 1 << M0];
-    for col in 0..N_COLS {
-        for row in 0..N_ROWS {
-            let idx_wit = (col << 11) | row;
-            let idx_rnd = (col << 11) | (1 << 10) | row;
-            f0_evals[2 * idx_wit] = trace[col * N_ROWS + row];
-            f0_evals[2 * idx_rnd] = row_blind_rand[col * N_ROWS + row];
-        }
-    }
-    for idx_r in 0..(1 << (M0 - 1)) {
-        f0_evals[2 * idx_r + 1] = mask_rand[idx_r];
-    }
-
-    // Extract block-spread Libra mask polynomials from X_0 = 1, X_1..4 = 0, X_5..10 = k, X_11 = 0/1, X_12..13 = lane
-    let mut a_zc = [EF::ZERO; N_LIBRA_ZC];
-    for k in 0..N_LIBRA_ZC {
-        a_zc[k] = EF([
-            mask_rand[(0 << 11) | (k << 4)],
-            mask_rand[(1 << 11) | (k << 4)],
-            mask_rand[(2 << 11) | (k << 4)],
-        ]);
-    }
-    let mut b_sh = [EF::ZERO; N_LIBRA_SH];
-    for k in 0..N_LIBRA_SH {
-        b_sh[k] = EF([
-            mask_rand[(0 << 11) | (1 << 10) | (k << 4)],
-            mask_rand[(1 << 11) | (1 << 10) | (k << 4)],
-            mask_rand[(2 << 11) | (1 << 10) | (k << 4)],
-        ]);
-    }
-
-    // Mobius transform to monomials & commit Tree 0
-    let mut f0_mono = f0_evals.clone();
-    evals_to_monomials_base(&mut f0_mono, M0);
-    let tree0 = build_tree0(&f0_mono, seed32);
+    let row_blind_rand = &t0.row_blind_rand;
+    let f0_evals = &t0.f0_evals;
+    let f0_mono = &t0.f0_mono;
+    let a_zc = t0.a_zc;
+    let b_sh = t0.b_sh;
+    let tree0 = &t0.tree0;
     let rt0 = tree0.root();
 
     let mut proof = Vec::with_capacity(38_500);
@@ -1095,7 +1135,10 @@ pub fn prove_m1_with_seed32(
         let tot2 = y2.add(rho_sh.mul(m2));
         debug_assert_eq!(tot0.add(tot1), sh_claim, "SH sumcheck round {} sum mismatch", round);
 
-        let coeffs = interp_deg2(tot0, tot1, tot2);
+        let mut coeffs = interp_deg2(tot0, tot1, tot2);
+        if defect == DefectKind::ShiftSc && round == 0 {
+            coeffs[0] = coeffs[0].add(EF::ONE);
+        }
         let send = [coeffs[0], coeffs[2]];
         for &c in &send { proof.extend_from_slice(&c.to_le_bytes()); }
         tr.observe_efs(&send);
@@ -1240,7 +1283,18 @@ pub fn prove_m1_with_seed32(
         tr.observe_efs(&send);
 
         if cfg.fold_pow[0] > 0 {
-            let nonce = tr.grind_pow(cfg.fold_pow[0]);
+            let nonce = if defect == DefectKind::PowR0 && j == 0 {
+                let thresh = 1u32 << (32 - cfg.fold_pow[0]);
+                let hasher = PowHasher::new(&tr.st);
+                let mut bad = 0u64;
+                while hasher.check_u32le(bad) < thresh {
+                    bad += 1;
+                }
+                tr.advance_pow_unchecked(bad);
+                bad
+            } else {
+                tr.grind_pow(cfg.fold_pow[0])
+            };
             proof.extend_from_slice(&nonce.to_le_bytes());
         }
         let a = tr.squeeze_ef();
@@ -1258,7 +1312,11 @@ pub fn prove_m1_with_seed32(
     // 6. Commit Tree 1 on folded 11-var polynomial f1 (every entry blinded by 15 fresh base randomizers!)
     let mut f1_mono = f_cur.clone();
     evals_to_monomials_ef(&mut f1_mono, M1);
-    let tree1 = build_tree1(&f1_mono, seed32);
+    let mut f1_tree_mono = f1_mono.clone();
+    if defect == DefectKind::Tree1Final {
+        f1_tree_mono[0] = f1_tree_mono[0].add(EF::ONE);
+    }
+    let tree1 = build_tree1(&f1_tree_mono, seed32);
     let rt1 = tree1.root();
     proof.extend_from_slice(&rt1);
     tr.observe_bytes(&rt1);
@@ -1292,7 +1350,6 @@ pub fn prove_m1_with_seed32(
         tree0_folded.push((z_r, folded));
     }
     let sib0 = tree0.open_pruned(&q0_unique);
-    drop(tree0);
 
     // 9. Combine claims on f1 with gamma_1
     let gamma1 = tr.squeeze_ef();
@@ -1411,10 +1468,12 @@ pub fn prove_m1_with_seed32(
     let g1_16 = F(G1_SHIFT).pow(1 << K1);
     let mut tree1_leaves = Vec::with_capacity(q1_unique.len());
     for &idx in &q1_unique {
-        let (leaf_vals, salt) = open_tree1_leaf(&f1_mono, seed32, idx, &tw_m1);
+        let (leaf_vals, salt) = open_tree1_leaf(&f1_tree_mono, seed32, idx, &tw_m1);
         let folded = fold_leaf_ef(&leaf_vals, idx, &alphas1);
         let z_p = g1_16.mul(w_t1.pow(idx as u64));
-        debug_assert_eq!(folded, eval_poly_at_base(&a_final, z_p), "Tree1 fold != a_final(z')");
+        if defect != DefectKind::Tree1Final {
+            debug_assert_eq!(folded, eval_poly_at_base(&a_final, z_p), "Tree1 fold != a_final(z')");
+        }
         tree1_leaves.push((leaf_vals, salt));
     }
     let sib1 = tree1.open_pruned(&q1_unique);
@@ -1890,4 +1949,124 @@ pub fn inspect_proof_transcript(proof: &[u8], pub_in: &PublicInputs, cfg: WhirCo
         r_zc, s_eval, u_eval, sn_eval, beta_sh, r_prime, sigma_shift,
         alphas0, alphas1, y_ood, a_final, r0_sc, r1_sc,
     }
+}
+
+#[derive(Clone, Debug)]
+pub struct ProofSection {
+    pub name: String,
+    pub at: usize,
+    pub len: usize,
+    pub unit: &'static str,
+}
+
+/// Exact contiguous byte-section map of a `whir-m1-v2` proof (for zk-verifier-bench `sections`).
+pub fn proof_sections(stats: &ProofStats, cfg: WhirConfig) -> Vec<ProofSection> {
+    let mut out = Vec::new();
+    let mut at = 0usize;
+    let mut push = |name: String, len: usize, unit: &'static str| {
+        if len > 0 {
+            out.push(ProofSection { name, at, len, unit });
+            at += len;
+        }
+    };
+
+    push("rt0".into(), 32, "digest");
+    push("h_zc".into(), 24, "ext");
+    push("zc_sc".into(), LOG_ROWS_BLIND * 120, "ext");
+    push("outer_evals".into(), 600, "ext");
+    push("h_sh".into(), 24, "ext");
+    push("sh_sc".into(), LOG_ROWS_BLIND * 48, "ext");
+    push("sh_evals".into(), 48, "ext");
+    for j in 0..K0 {
+        push(format!("r0_sc[{}]", j), 48, "ext");
+        if cfg.fold_pow[0] > 0 {
+            push(format!("r0_pow[{}]", j), 8, "pow");
+        }
+    }
+    push("rt1".into(), 32, "digest");
+    push("y_ood".into(), 24, "ext");
+    if cfg.query_pow[0] > 0 {
+        push("q0_pow".into(), 8, "pow");
+    }
+    for j in 0..K1 {
+        push(format!("r1_sc[{}]", j), 48, "ext");
+        if cfg.fold_pow[1] > 0 {
+            push(format!("r1_pow[{}]", j), 8, "pow");
+        }
+    }
+    push("final_poly".into(), FINAL_LEN * 24, "ext");
+    push("fin_sc".into(), M_FINAL * 48, "ext");
+    if cfg.query_pow[1] > 0 {
+        push("q1_pow".into(), 8, "pow");
+    }
+    for i in 0..stats.unique_q0 {
+        push(format!("t0_leaf[{}]", i), LEAF0_ELEMS * 8, "lane");
+        push(format!("t0_salt[{}]", i), SALT_BYTES, "bytes");
+    }
+    push("sib0_count".into(), 2, "count");
+    push("sib0".into(), stats.sib0_count * 32, "digest");
+    for i in 0..stats.unique_q1 {
+        push(format!("t1_leaf[{}]", i), LEAF1_ELEMS * 24, "ext");
+        push(format!("t1_salt[{}]", i), SALT_BYTES, "bytes");
+    }
+    push("sib1_count".into(), 2, "count");
+    push("sib1".into(), stats.sib1_count * 32, "digest");
+    assert_eq!(at, stats.total_bytes, "proof_sections length mismatch");
+    out
+}
+
+#[derive(Clone, Debug)]
+pub struct DefectProofOut {
+    pub kind: &'static str,
+    pub rejected_by: &'static str,
+    pub first_difference: &'static str,
+    pub proof: Vec<u8>,
+}
+
+/// Generate 3 genuine consistent-transcript defective proofs of a true M1 statement (RULES §6):
+///   1. `witness`     (mutated M1 trace cell -> rejected by outer zerocheck terminal check in HEAD)
+///   2. `pow`         (unground R0 fold 0 PoW nonce -> rejected by CHK_POW in HEAD)
+///   3. `tree1-final` (Tree 1 commits f1+1 while a_final is honest -> rejected by FINAL_EVAL in TREE-1)
+/// Reuses Tree 0 across honest-witness defects and keeps stdout payload (~220 KB) under 240 KB.
+pub fn prove_defects_m1(
+    trace: &[F],
+    pub_in: &PublicInputs,
+    seed32: &[u8; 32],
+    cfg: WhirConfig,
+) -> Vec<DefectProofOut> {
+    let mut out = Vec::with_capacity(3);
+
+    // 1. witness: mutate one witness trace cell and run honest prover
+    let mut bad_trace = trace.to_vec();
+    bad_trace[100] = bad_trace[100].add(F::ONE);
+    let (p_wit, _) = prove_m1_with_seed32(&bad_trace, pub_in, seed32, cfg);
+    out.push(DefectProofOut {
+        kind: "witness",
+        rejected_by: "outer zerocheck terminal check",
+        first_difference: "rt0",
+        proof: p_wit,
+    });
+
+    // Build honest Tree 0 once for the remaining defects
+    let t0 = Tree0Data::build(trace, seed32);
+
+    // 2. pow: unground R0 fold 0 PoW nonce, transcript continued honestly
+    let (p_pow, _) = prove_m1_from_tree0(trace, &t0, pub_in, seed32, cfg, DefectKind::PowR0);
+    out.push(DefectProofOut {
+        kind: "pow",
+        rejected_by: "WHIR R0 fold PoW 0",
+        first_difference: "r0_pow[0]",
+        proof: p_pow,
+    });
+
+    // 3. tree1-final: Tree 1 commits perturbed f1_bad = f1 + 1 while a_final is honest
+    let (p_t1, _) = prove_m1_from_tree0(trace, &t0, pub_in, seed32, cfg, DefectKind::Tree1Final);
+    out.push(DefectProofOut {
+        kind: "tree1-final",
+        rejected_by: "Tree 1 final poly evaluation",
+        first_difference: "rt1",
+        proof: p_t1,
+    });
+
+    out
 }

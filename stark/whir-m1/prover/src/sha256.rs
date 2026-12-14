@@ -92,6 +92,89 @@ pub fn sha256(data: &[u8]) -> [u8; 32] {
     out
 }
 
+/// Fast precomputed PoW SHA-256 context for 41-byte inputs (32-byte state || 0x03 || 8-byte u64le nonce).
+/// Precomputes w[0..8] and the first 8 SHA-256 rounds ONCE per grind_pow call (~25-30% faster in WASM).
+pub struct PowHasher {
+    w0_7: [u32; 8],
+    st8: [u32; 8],
+}
+
+impl PowHasher {
+    #[inline]
+    pub fn new(state_in: &[u8; 32]) -> Self {
+        let mut w0_7 = [0u32; 8];
+        for i in 0..8 {
+            w0_7[i] = u32::from_be_bytes([
+                state_in[4 * i],
+                state_in[4 * i + 1],
+                state_in[4 * i + 2],
+                state_in[4 * i + 3],
+            ]);
+        }
+        let [mut a, mut b, mut c, mut d, mut e, mut f, mut g, mut h] = H0;
+        for i in 0..8 {
+            let s1 = e.rotate_right(6) ^ e.rotate_right(11) ^ e.rotate_right(25);
+            let ch = (e & f) ^ ((!e) & g);
+            let temp1 = h.wrapping_add(s1).wrapping_add(ch).wrapping_add(K[i]).wrapping_add(w0_7[i]);
+            let s0 = a.rotate_right(2) ^ a.rotate_right(13) ^ a.rotate_right(22);
+            let maj = (a & b) ^ (a & c) ^ (b & c);
+            let temp2 = s0.wrapping_add(maj);
+            h = g;
+            g = f;
+            f = e;
+            e = d.wrapping_add(temp1);
+            d = c;
+            c = b;
+            b = a;
+            a = temp1.wrapping_add(temp2);
+        }
+        Self { w0_7, st8: [a, b, c, d, e, f, g, h] }
+    }
+
+    /// Return `u32::from_le_bytes(sha256_41(state_in, nonce)[0..4])` without full digest serialization.
+    #[inline(always)]
+    pub fn check_u32le(&self, nonce: u64) -> u32 {
+        let nb = nonce.to_le_bytes();
+        let mut w = [0u32; 64];
+        w[0] = self.w0_7[0];
+        w[1] = self.w0_7[1];
+        w[2] = self.w0_7[2];
+        w[3] = self.w0_7[3];
+        w[4] = self.w0_7[4];
+        w[5] = self.w0_7[5];
+        w[6] = self.w0_7[6];
+        w[7] = self.w0_7[7];
+        w[8] = u32::from_be_bytes([0x03, nb[0], nb[1], nb[2]]);
+        w[9] = u32::from_be_bytes([nb[3], nb[4], nb[5], nb[6]]);
+        w[10] = u32::from_be_bytes([nb[7], 0x80, 0x00, 0x00]);
+        // w[11..15] = 0
+        w[15] = 0x0000_0148;
+        for i in 16..64 {
+            let s0 = w[i - 15].rotate_right(7) ^ w[i - 15].rotate_right(18) ^ (w[i - 15] >> 3);
+            let s1 = w[i - 2].rotate_right(17) ^ w[i - 2].rotate_right(19) ^ (w[i - 2] >> 10);
+            w[i] = w[i - 16].wrapping_add(s0).wrapping_add(w[i - 7]).wrapping_add(s1);
+        }
+        let [mut a, mut b, mut c, mut d, mut e, mut f, mut g, mut h] = self.st8;
+        for i in 8..64 {
+            let s1 = e.rotate_right(6) ^ e.rotate_right(11) ^ e.rotate_right(25);
+            let ch = (e & f) ^ ((!e) & g);
+            let temp1 = h.wrapping_add(s1).wrapping_add(ch).wrapping_add(K[i]).wrapping_add(w[i]);
+            let s0 = a.rotate_right(2) ^ a.rotate_right(13) ^ a.rotate_right(22);
+            let maj = (a & b) ^ (a & c) ^ (b & c);
+            let temp2 = s0.wrapping_add(maj);
+            h = g;
+            g = f;
+            f = e;
+            e = d.wrapping_add(temp1);
+            d = c;
+            c = b;
+            b = a;
+            a = temp1.wrapping_add(temp2);
+        }
+        H0[0].wrapping_add(a).swap_bytes()
+    }
+}
+
 /// Fast single-block SHA-256 of exactly 41 bytes (32-byte state || 0x03 || 8-byte u64le nonce) for PoW.
 #[inline(always)]
 pub fn sha256_41(state_in: &[u8; 32], nonce: u64) -> [u8; 32] {
@@ -238,6 +321,11 @@ impl Transcript {
         }
     }
 
+    /// Advance transcript state with an arbitrary PoW nonce without checking threshold (used for PoW defect proofs).
+    pub fn advance_pow_unchecked(&mut self, nonce: u64) {
+        self.st = sha256_41(&self.st, nonce);
+    }
+
     pub fn grind_pow(&mut self, bits: u32) -> u64 {
         if bits == 0 {
             return 0;
@@ -245,15 +333,14 @@ impl Transcript {
         assert!(bits <= 28);
         let thresh = 1u32 << (32 - bits);
         let st = self.st;
+        let hasher = PowHasher::new(&st);
 
         #[cfg(target_arch = "wasm32")]
         {
             let mut nonce = 0u64;
             loop {
-                let h = sha256_41(&st, nonce);
-                let v = u32::from_le_bytes(h[0..4].try_into().unwrap());
-                if v < thresh {
-                    self.st = h;
+                if hasher.check_u32le(nonce) < thresh {
+                    self.st = sha256_41(&st, nonce);
                     return nonce;
                 }
                 nonce += 1;
@@ -266,10 +353,8 @@ impl Transcript {
             if bits <= 18 {
                 let mut nonce = 0u64;
                 loop {
-                    let h = sha256_41(&st, nonce);
-                    let v = u32::from_le_bytes(h[0..4].try_into().unwrap());
-                    if v < thresh {
-                        self.st = h;
+                    if hasher.check_u32le(nonce) < thresh {
+                        self.st = sha256_41(&st, nonce);
                         return nonce;
                     }
                     nonce += 1;
@@ -285,16 +370,18 @@ impl Transcript {
 
             std::thread::scope(|s| {
                 for _ in 0..n_threads {
-                    s.spawn(|| {
-                        while !found.load(Ordering::Relaxed) {
-                            let start = next_chunk.fetch_add(chunk_size, Ordering::Relaxed);
+                    let h_ref = &hasher;
+                    let found_ref = &found;
+                    let best_ref = &best_nonce;
+                    let next_ref = &next_chunk;
+                    s.spawn(move || {
+                        while !found_ref.load(Ordering::Relaxed) {
+                            let start = next_ref.fetch_add(chunk_size, Ordering::Relaxed);
                             let end = start + chunk_size;
                             for nonce in start..end {
-                                let h = sha256_41(&st, nonce);
-                                let v = u32::from_le_bytes(h[0..4].try_into().unwrap());
-                                if v < thresh {
-                                    best_nonce.fetch_min(nonce, Ordering::Relaxed);
-                                    found.store(true, Ordering::Relaxed);
+                                if h_ref.check_u32le(nonce) < thresh {
+                                    best_ref.fetch_min(nonce, Ordering::Relaxed);
+                                    found_ref.store(true, Ordering::Relaxed);
                                     return;
                                 }
                             }
@@ -346,4 +433,7 @@ pub fn self_test() {
     m41.push(0x03);
     m41.extend_from_slice(&123456789u64.to_le_bytes());
     assert_eq!(sha256_41(&a, 123456789), sha256(&m41));
+    let ph = PowHasher::new(&a);
+    let h_ref = sha256_41(&a, 123456789);
+    assert_eq!(ph.check_u32le(123456789), u32::from_le_bytes(h_ref[0..4].try_into().unwrap()));
 }

@@ -15,14 +15,15 @@ mod whir;
 
 use std::env;
 use std::fs;
+use std::io::{self, Read, Write};
 use std::time::Instant;
 
-use field::{EF, F};
+use field::{EF, F, P};
 use m1::{build_trace, build_tree_witness, ctx_lanes_from_hash, PublicInputs, N_COLS, N_ROWS};
 use sha256::{hex_decode, hex_encode, sha256};
 use whir::{
-    build_eq_table, inspect_proof_transcript, prove_m1, verify_m1, WhirConfig,
-    K0, K1, LB0, LB1, M0, M1, M_FINAL, Q0, Q1,
+    build_eq_table, inspect_proof_transcript, proof_sections, prove_defects_m1, prove_m1,
+    prove_m1_with_seed32, verify_m1, WhirConfig, K0, K1, LB0, LB1, M0, M1, M_FINAL, Q0, Q1,
 };
 
 fn parse_ctx_hex(hex_str: &str) -> [F; 4] {
@@ -270,11 +271,375 @@ fn parse_pow_arg(s: &str) -> WhirConfig {
     }
 }
 
+// =========================================================================
+// Minimal zero-dependency JSON parser & WASI Preview 1 open-system handler
+// =========================================================================
+
+fn hex_decode_checked(s: &str) -> Result<Vec<u8>, String> {
+    if s.len() % 2 != 0 {
+        return Err("odd-length hex string".into());
+    }
+    let bytes = s.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len() / 2);
+    let nibble = |b: u8| -> Option<u8> {
+        match b {
+            b'0'..=b'9' => Some(b - b'0'),
+            b'a'..=b'f' => Some(b - b'a' + 10),
+            b'A'..=b'F' => Some(b - b'A' + 10),
+            _ => None,
+        }
+    };
+    for i in (0..bytes.len()).step_by(2) {
+        let hi = nibble(bytes[i]).ok_or_else(|| "invalid hex char".to_string())?;
+        let lo = nibble(bytes[i + 1]).ok_or_else(|| "invalid hex char".to_string())?;
+        out.push((hi << 4) | lo);
+    }
+    Ok(out)
+}
+
+fn json_escape(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    for ch in s.chars() {
+        match ch {
+            '"' => out.push_str("\\\""),
+            '\\' => out.push_str("\\\\"),
+            '\n' => out.push_str("\\n"),
+            '\r' => out.push_str("\\r"),
+            '\t' => out.push_str("\\t"),
+            c if (c as u32) < 0x20 => out.push_str(&format!("\\u{:04x}", c as u32)),
+            c => out.push(c),
+        }
+    }
+    out
+}
+
+#[derive(Debug)]
+enum JsonVal {
+    Str(String),
+    Num(u64),
+    Arr(Vec<JsonVal>),
+    Obj(Vec<(String, JsonVal)>),
+    Other,
+}
+
+impl JsonVal {
+    fn get(&self, key: &str) -> Option<&JsonVal> {
+        if let JsonVal::Obj(entries) = self {
+            for (k, v) in entries {
+                if k == key {
+                    return Some(v);
+                }
+            }
+        }
+        None
+    }
+    fn as_str(&self) -> Option<&str> {
+        if let JsonVal::Str(s) = self { Some(s.as_str()) } else { None }
+    }
+    fn as_u64(&self) -> Option<u64> {
+        if let JsonVal::Num(n) = self { Some(*n) } else { None }
+    }
+    fn as_arr(&self) -> Option<&[JsonVal]> {
+        if let JsonVal::Arr(a) = self { Some(a.as_slice()) } else { None }
+    }
+}
+
+struct JsonParser<'a> {
+    b: &'a [u8],
+    i: usize,
+}
+
+impl<'a> JsonParser<'a> {
+    fn new(s: &'a str) -> Self {
+        Self { b: s.as_bytes(), i: 0 }
+    }
+    fn skip_ws(&mut self) {
+        while self.i < self.b.len() && matches!(self.b[self.i], b' ' | b'\t' | b'\n' | b'\r') {
+            self.i += 1;
+        }
+    }
+    fn peek(&mut self) -> Option<u8> {
+        self.skip_ws();
+        self.b.get(self.i).copied()
+    }
+    fn parse_str(&mut self) -> Result<String, String> {
+        self.skip_ws();
+        if self.b.get(self.i) != Some(&b'"') {
+            return Err("expected string".into());
+        }
+        self.i += 1;
+        let mut out = String::new();
+        while self.i < self.b.len() {
+            let c = self.b[self.i];
+            self.i += 1;
+            if c == b'"' {
+                return Ok(out);
+            }
+            if c == b'\\' {
+                if self.i >= self.b.len() {
+                    return Err("truncated escape".into());
+                }
+                let e = self.b[self.i];
+                self.i += 1;
+                match e {
+                    b'"' => out.push('"'),
+                    b'\\' => out.push('\\'),
+                    b'/' => out.push('/'),
+                    b'n' => out.push('\n'),
+                    b'r' => out.push('\r'),
+                    b't' => out.push('\t'),
+                    b'u' => {
+                        if self.i + 4 > self.b.len() {
+                            return Err("truncated \\u".into());
+                        }
+                        let hex = std::str::from_utf8(&self.b[self.i..self.i + 4])
+                            .map_err(|_| "bad utf8".to_string())?;
+                        let cp = u32::from_str_radix(hex, 16).map_err(|_| "bad \\u hex".to_string())?;
+                        if let Some(ch) = char::from_u32(cp) {
+                            out.push(ch);
+                        }
+                        self.i += 4;
+                    }
+                    _ => return Err("unknown escape".into()),
+                }
+            } else {
+                out.push(c as char);
+            }
+        }
+        Err("unterminated string".into())
+    }
+    fn parse_val(&mut self) -> Result<JsonVal, String> {
+        match self.peek() {
+            Some(b'"') => Ok(JsonVal::Str(self.parse_str()?)),
+            Some(b'{') => {
+                self.i += 1;
+                let mut entries = Vec::new();
+                if self.peek() == Some(b'}') {
+                    self.i += 1;
+                    return Ok(JsonVal::Obj(entries));
+                }
+                loop {
+                    let k = self.parse_str()?;
+                    if self.peek() != Some(b':') {
+                        return Err("expected ':'".into());
+                    }
+                    self.i += 1;
+                    let v = self.parse_val()?;
+                    entries.push((k, v));
+                    match self.peek() {
+                        Some(b',') => { self.i += 1; }
+                        Some(b'}') => { self.i += 1; break; }
+                        _ => return Err("expected ',' or '}'".into()),
+                    }
+                }
+                Ok(JsonVal::Obj(entries))
+            }
+            Some(b'[') => {
+                self.i += 1;
+                let mut items = Vec::new();
+                if self.peek() == Some(b']') {
+                    self.i += 1;
+                    return Ok(JsonVal::Arr(items));
+                }
+                loop {
+                    items.push(self.parse_val()?);
+                    match self.peek() {
+                        Some(b',') => { self.i += 1; }
+                        Some(b']') => { self.i += 1; break; }
+                        _ => return Err("expected ',' or ']'".into()),
+                    }
+                }
+                Ok(JsonVal::Arr(items))
+            }
+            Some(b'0'..=b'9') => {
+                let start = self.i;
+                while self.i < self.b.len() && self.b[self.i].is_ascii_digit() {
+                    self.i += 1;
+                }
+                let s = std::str::from_utf8(&self.b[start..self.i]).unwrap();
+                let n: u64 = s.parse().map_err(|_| "bad u64".to_string())?;
+                Ok(JsonVal::Num(n))
+            }
+            Some(b'-') => {
+                self.i += 1;
+                while self.i < self.b.len() && (self.b[self.i].is_ascii_digit() || matches!(self.b[self.i], b'.' | b'e' | b'E' | b'+' | b'-')) {
+                    self.i += 1;
+                }
+                Ok(JsonVal::Other)
+            }
+            Some(b't') if self.b[self.i..].starts_with(b"true") => { self.i += 4; Ok(JsonVal::Other) }
+            Some(b'f') if self.b[self.i..].starts_with(b"false") => { self.i += 5; Ok(JsonVal::Other) }
+            Some(b'n') if self.b[self.i..].starts_with(b"null") => { self.i += 4; Ok(JsonVal::Other) }
+            _ => Err("unexpected JSON token".into()),
+        }
+    }
+}
+
+fn expand_zk_seed_hex(zk_seed_hex: &str) -> Result<[u8; 32], String> {
+    let raw = hex_decode_checked(zk_seed_hex)?;
+    if raw.len() != 16 {
+        return Err(format!("zkSeedHex must be 16 bytes (32 hex chars), got {} bytes", raw.len()));
+    }
+    let mut buf = [0u8; 36];
+    buf[0..20].copy_from_slice(b"whir-m1-v2-wasi-seed");
+    buf[20..36].copy_from_slice(&raw);
+    Ok(sha256(&buf))
+}
+
+fn parse_open_prove_req(input: &str) -> Result<(u32, usize, [F; 4], [u8; 32]), String> {
+    let v = JsonParser::new(input).parse_val()?;
+    if v.get("schema").and_then(|x| x.as_str()) != Some("stark-open-prove-req-v1") {
+        return Err("expected schema stark-open-prove-req-v1".into());
+    }
+    if v.get("statement").and_then(|x| x.as_str()) != Some("private-spend/M1") {
+        return Err("only statement private-spend/M1 is supported".into());
+    }
+    let tree_id = v.get("treeId").and_then(|x| x.as_u64()).ok_or("missing treeId")? as u32;
+    let note_idx = v.get("noteIndex").and_then(|x| x.as_u64()).ok_or("missing noteIndex")? as usize;
+    let ctx_hex = v.get("ctxHex").and_then(|x| x.as_str()).ok_or("missing ctxHex")?;
+    let ctx_bytes = hex_decode_checked(ctx_hex)?;
+    if ctx_bytes.len() != 32 {
+        return Err("ctxHex must be 32 bytes".into());
+    }
+    let ctx_arr: [u8; 32] = ctx_bytes.try_into().unwrap();
+    let ctx = ctx_lanes_from_hash(&ctx_arr);
+    let zk_hex = v.get("zkSeedHex").and_then(|x| x.as_str()).ok_or("missing zkSeedHex")?;
+    let seed32 = expand_zk_seed_hex(zk_hex)?;
+    Ok((tree_id, note_idx, ctx, seed32))
+}
+
+fn run_wasi_cmd(cmd: &str) -> Result<(), String> {
+    if cmd == "version" {
+        let out = format!(
+            "{{\"schema\":\"whir-m1-v2\",\"format\":\"whir-m1-v2\",\"foldPow\":[{},{}],\"queryPow\":[{},{}]}}\n",
+            WhirConfig::PROD_128.fold_pow[0],
+            WhirConfig::PROD_128.fold_pow[1],
+            WhirConfig::PROD_128.query_pow[0],
+            WhirConfig::PROD_128.query_pow[1],
+        );
+        io::stdout().write_all(out.as_bytes()).map_err(|e| e.to_string())?;
+        return Ok(());
+    }
+
+    let mut stdin_buf = String::new();
+    io::stdin().read_to_string(&mut stdin_buf).map_err(|e| e.to_string())?;
+    let cfg = WhirConfig::PROD_128;
+
+    match cmd {
+        "prove" => {
+            let (tree_id, note_idx, ctx, seed32) = parse_open_prove_req(&stdin_buf)?;
+            let w = build_tree_witness(tree_id, note_idx);
+            let pub_in = PublicInputs { root: w.root, nf: w.nf, ctx };
+            let trace = build_trace(&w);
+            let (proof, stats) = prove_m1_with_seed32(&trace, &pub_in, &seed32, cfg);
+            let secs = proof_sections(&stats, cfg);
+
+            let mut out = String::with_capacity(proof.len() * 2 + 4096);
+            out.push_str("{\"schema\":\"stark-open-prove-res-v1\",\"format\":\"whir-m1-v2\",\"publicValues\":[");
+            let lanes = pub_in.to_lanes();
+            for (i, lane) in lanes.iter().enumerate() {
+                if i > 0 { out.push(','); }
+                out.push('"');
+                out.push_str(&lane.0.to_string());
+                out.push('"');
+            }
+            out.push_str("],\"proofHex\":\"");
+            out.push_str(&hex_encode(&proof));
+            out.push_str("\",\"sections\":[");
+            for (i, s) in secs.iter().enumerate() {
+                if i > 0 { out.push(','); }
+                out.push_str(&format!(
+                    "{{\"name\":\"{}\",\"at\":{},\"len\":{},\"unit\":\"{}\"}}",
+                    json_escape(&s.name), s.at, s.len, s.unit
+                ));
+            }
+            out.push_str("]}\n");
+            io::stdout().write_all(out.as_bytes()).map_err(|e| e.to_string())?;
+            Ok(())
+        }
+        "verify" => {
+            let verdict: Result<(), String> = (|| {
+                let v = JsonParser::new(&stdin_buf).parse_val()?;
+                if v.get("schema").and_then(|x| x.as_str()) != Some("stark-open-verify-req-v1") {
+                    return Err("expected schema stark-open-verify-req-v1".into());
+                }
+                if v.get("statement").and_then(|x| x.as_str()) != Some("private-spend/M1") {
+                    return Err("unsupported statement".into());
+                }
+                let pvs = v.get("publicValues").and_then(|x| x.as_arr()).ok_or("missing publicValues")?;
+                if pvs.len() != 12 {
+                    return Err(format!("expected 12 publicValues, got {}", pvs.len()));
+                }
+                let mut lanes = [F::ZERO; 12];
+                for (i, item) in pvs.iter().enumerate() {
+                    let s = item.as_str().ok_or("publicValue must be decimal string")?;
+                    let val: u64 = s.parse().map_err(|_| format!("invalid u64 publicValue[{}]", i))?;
+                    if val >= P {
+                        return Err(format!("non-canonical publicValue[{}] >= P", i));
+                    }
+                    lanes[i] = F(val);
+                }
+                let pub_in = PublicInputs {
+                    root: [lanes[0], lanes[1], lanes[2], lanes[3]],
+                    nf: [lanes[4], lanes[5], lanes[6], lanes[7]],
+                    ctx: [lanes[8], lanes[9], lanes[10], lanes[11]],
+                };
+                let proof_hex = v.get("proofHex").and_then(|x| x.as_str()).ok_or("missing proofHex")?;
+                let proof = hex_decode_checked(proof_hex)?;
+                verify_m1(&proof, &pub_in, cfg)
+            })();
+            let out = match verdict {
+                Ok(()) => "{\"schema\":\"stark-open-verify-res-v1\",\"accept\":true}\n".to_string(),
+                Err(why) => format!(
+                    "{{\"schema\":\"stark-open-verify-res-v1\",\"accept\":false,\"why\":\"{}\"}}\n",
+                    json_escape(&why)
+                ),
+            };
+            io::stdout().write_all(out.as_bytes()).map_err(|e| e.to_string())?;
+            Ok(())
+        }
+        "defects" => {
+            let (tree_id, note_idx, ctx, seed32) = parse_open_prove_req(&stdin_buf)?;
+            let w = build_tree_witness(tree_id, note_idx);
+            let pub_in = PublicInputs { root: w.root, nf: w.nf, ctx };
+            let trace = build_trace(&w);
+            let defects = prove_defects_m1(&trace, &pub_in, &seed32, cfg);
+
+            let mut out = String::with_capacity(defects.len() * 80_000);
+            out.push_str("{\"schema\":\"stark-open-defects-res-v1\",\"defects\":[");
+            for (i, d) in defects.iter().enumerate() {
+                if i > 0 { out.push(','); }
+                out.push_str(&format!(
+                    "{{\"kind\":\"{}\",\"rejectedBy\":\"{}\",\"firstDifference\":\"{}\",\"proofHex\":\"{}\"}}",
+                    json_escape(d.kind),
+                    json_escape(d.rejected_by),
+                    json_escape(d.first_difference),
+                    hex_encode(&d.proof),
+                ));
+            }
+            out.push_str("]}\n");
+            io::stdout().write_all(out.as_bytes()).map_err(|e| e.to_string())?;
+            Ok(())
+        }
+        other => Err(format!("unknown WASI command: {}", other)),
+    }
+}
+
 fn main() {
     let args: Vec<String> = env::args().collect();
     if args.len() < 2 {
-        eprintln!("Usage: whir-m1 <self-test|prove|verify> [options]");
+        eprintln!("Usage: whir-m1 <self-test|prove|verify|defects|version> [options]");
         std::process::exit(2);
+    }
+
+    // WASI Preview 1 builds always speak the open-system JSON stdin/stdout protocol
+    // (also invokable on native with `--stdio` as arg 2 for local testing).
+    if cfg!(target_arch = "wasm32") || (args.len() == 3 && args[2] == "--stdio") {
+        if let Err(e) = run_wasi_cmd(&args[1]) {
+            eprintln!("error: {}", e);
+            std::process::exit(1);
+        }
+        return;
     }
     match args[1].as_str() {
         "self-test" => run_self_test(),

@@ -31,6 +31,18 @@ const Q0_SPLIT = 11; // 11 + 10 = 21
 const Q1_SPLIT = 8;  // 8 + 7 = 15
 const SHARED_PREF_LEN = 1160;
 
+// Exact constant-size checked zero-pad targets: SIBS.SIZE + PAD.SIZE == PAD_TARGETS[inIdx].
+// Every target strictly exceeds the mathematical maximum sibling bytes for h=21 by >= 256 B
+// (max sibs: 192*32=6144, 176*32=5632, 144*32=4608, 127*32=4064), so PAD is always >= 256 B,
+// uses a constant 3-byte OP_PUSHDATA2 header, guarantees <= 96.7% op-cost on every possible proof,
+// and is verified in Script via `0 (TARGET - SIBS.SIZE) NUM2BIN EQUALVERIFY` (0 B malleable!).
+export const PAD_TARGETS = {
+  2: 6400, // TREE-0p0 (11q)
+  3: 5888, // TREE-0p1 (10q)
+  4: 4864, // TREE-1p0 (8q)
+  5: 4480, // TREE-1p1 (7q)
+};
+
 const ROLE_HEAD = 60;
 const ROLE_CODE = 61;
 const ROLE_T0 = 62;
@@ -277,6 +289,7 @@ function buildRoleHead(rootLanes, cfg, codeLen, off) {
 // Role 61 (CODE): verifies AUX72 = F_FIN_V(24) || AIR_V(24) || W0_V(24)
 function buildRoleCode(off) {
   const ops = [
+    'DEPTH', 2, 'NUMEQUALVERIFY',
     'DEPTH', 2, 'SUB', 'PICK', 'SIZE', 72, 'NUMEQUALVERIFY',
     ...readHeadShared(off),                                // [..., AUX72(1), SHARED(0)]
     // 1. Check F_FIN_V (AUX72[0..24]) == EVAL_FINAL_MLE(finalPoly, alpha_fin):
@@ -313,6 +326,11 @@ function buildRoleTree0(off) {
   const splitBytes = 4 * Q0_SPLIT; // 44 B
   const t0Size = 1 << TREE0_H;     // 2097152
   const ops = [
+    // Entry stack: [PVPW(3), LEAVES(2), SIBS(1), PAD(0)]
+    'DEPTH', 4, 'NUMEQUALVERIFY',
+    0, 'INPUTINDEX', 3, 'NUMEQUAL', 'IF', PAD_TARGETS[3], 'ELSE', PAD_TARGETS[2], 'ENDIF',
+    3, 'PICK', 'SIZE', 'NIP', 'SUB', 'NUM2BIN', 'EQUALVERIFY',
+    // Remaining stack: [PVPW(2), LEAVES(1), SIBS(0)]
     'DEPTH', '1SUB', 'PICK', 'SIZE', 48, 'NUMEQUALVERIFY', // PVPW_48B (bottom[0])
     'DEPTH', 2, 'SUB', 'PICK',                             // LEAVES   (bottom[1])
     'DEPTH', 3, 'SUB', 'PICK',                             // SIBS     (bottom[2])
@@ -426,6 +444,11 @@ function buildRoleTree0(off) {
 function buildRoleTree1(off) {
   const splitBytes = 4 * Q1_SPLIT; // 32 B
   const ops = [
+    // Entry stack: [LEAVES(2), SIBS(1), PAD(0)]
+    'DEPTH', 3, 'NUMEQUALVERIFY',
+    0, 'INPUTINDEX', 5, 'NUMEQUAL', 'IF', PAD_TARGETS[5], 'ELSE', PAD_TARGETS[4], 'ENDIF',
+    3, 'PICK', 'SIZE', 'NIP', 'SUB', 'NUM2BIN', 'EQUALVERIFY',
+    // Remaining stack: [LEAVES(1), SIBS(0)]
     'DEPTH', '1SUB', 'PICK',                               // LEAVES (bottom[0])
     'DEPTH', 2, 'SUB', 'PICK',                             // SIBS   (bottom[1])
     ...readHeadShared(off),                                // [..., LEAVES(2), SIBS(1), SHARED(0)]
@@ -507,7 +530,7 @@ function buildRoleTree1(off) {
 /**
  * Compile the complete 6-input single-code-blob BCH-2026 P2S verifier program.
  */
-export function buildProgram(rootLanes, cfg, {compact = true, extraFrozen = [], hotMinBytes = 12, hotMinTokens = 5, maxCodeLen = 9900} = {}) {
+export function buildProgram(rootLanes, cfg, {compact = true, extraFrozen = [33, 34, 35, 36, 37, 38, 40, 53, 55], hotMinBytes = 12, hotMinTokens = 5, maxCodeLen = 9920} = {}) {
   const off = headOffsets(cfg.foldPow, cfg.queryPow);
   const coreDefs = buildCoreDefs();
   const headDefs = buildHeadDefs(rootLanes);
@@ -648,68 +671,52 @@ export function buildSpendTx(prog, proofBytes, pubIn, outputs, cfg) {
   const l1a = Buffer.concat(parsed.t1Leaves.slice(0, Q1_SPLIT).map((l) => l.raw));
   const l1b = Buffer.concat(parsed.t1Leaves.slice(Q1_SPLIT).map((l) => l.raw));
 
-  const baseItems = [
+  const s0aBytes = Buffer.concat(s0a.subSibs);
+  const s0bBytes = Buffer.concat(s0b.subSibs);
+  const s1aBytes = Buffer.concat(s1a.subSibs);
+  const s1bBytes = Buffer.concat(s1b.subSibs);
+
+  const pad2 = new Uint8Array(Math.max(0, PAD_TARGETS[2] - s0aBytes.length));
+  const pad3 = new Uint8Array(Math.max(0, PAD_TARGETS[3] - s0bBytes.length));
+  const pad4 = new Uint8Array(Math.max(0, PAD_TARGETS[4] - s1aBytes.length));
+  const pad5 = new Uint8Array(Math.max(0, PAD_TARGETS[5] - s1bBytes.length));
+
+  const itemsWithPad = [
     [nfBytes, parsed.proofHead, parsed.proofTail, shared], // 0: HEAD
     [prog.codeBlob, aux72],                                // 1: CODE
-    [pvpw0, l0a, Buffer.concat(s0a.subSibs)],              // 2: TREE-0p0
-    [pvpw1, l0b, Buffer.concat(s0b.subSibs)],              // 3: TREE-0p1
-    [l1a, Buffer.concat(s1a.subSibs)],                     // 4: TREE-1p0
-    [l1b, Buffer.concat(s1b.subSibs)],                     // 5: TREE-1p1
+    [pvpw0, l0a, s0aBytes, pad2],                          // 2: TREE-0p0
+    [pvpw1, l0b, s0bBytes, pad3],                          // 3: TREE-0p1
+    [l1a, s1aBytes, pad4],                                 // 4: TREE-1p0
+    [l1b, s1bBytes, pad5],                                 // 5: TREE-1p1
+  ];
+  const pads = [
+    0,
+    0,
+    pad2.length + pushPrefix(pad2.length).length,
+    pad3.length + pushPrefix(pad3.length).length,
+    pad4.length + pushPrefix(pad4.length).length,
+    pad5.length + pushPrefix(pad5.length).length,
   ];
 
-  const makeTx = (itemsList) => {
-    const unl = itemsList.map((its) => pushes(its));
-    const tokOut = outputs.find((o) => o.token);
-    const sourceOutputs = unl.map((_, i) => ({
-      lockingBytecode: prog.locking,
-      valueSatoshis: i === 0 ? 1_000_000n : 2_000n,
-      ...(i === 0 && tokOut ? {token: tokOut.token} : {}),
-    }));
-    const transaction = {
-      version: 2,
-      locktime: 0,
-      inputs: unl.map((u, i) => ({
-        outpointTransactionHash: new Uint8Array(32).fill(0x50 + i),
-        outpointIndex: i,
-        sequenceNumber: 0,
-        unlockingBytecode: u,
-      })),
-      outputs,
-    };
-    return {transaction, sourceOutputs, unl, txBytes: encodeTransaction(transaction).length};
+  const unl = itemsWithPad.map((its) => pushes(its));
+  const tokOut = outputs.find((o) => o.token);
+  const sourceOutputs = unl.map((_, i) => ({
+    lockingBytecode: prog.locking,
+    valueSatoshis: i === 0 ? 1_000_000n : 2_000n,
+    ...(i === 0 && tokOut ? {token: tokOut.token} : {}),
+  }));
+  const transaction = {
+    version: 2,
+    locktime: 0,
+    inputs: unl.map((u, i) => ({
+      outpointTransactionHash: new Uint8Array(32).fill(0x50 + i),
+      outpointIndex: i,
+      sequenceNumber: 0,
+      unlockingBytecode: u,
+    })),
+    outputs,
   };
-
-  // Size using stock BCHN op-cost (patched libauth when available!)
-  const sizingVm = hasPatchedLibauth ? 'looseStdPatched' : 'looseStd';
-  const pads = new Array(N_INPUTS).fill(0);
-  const itemsWithPad = baseItems.map((its) => [...its]);
-  let tx = makeTx(itemsWithPad);
-  for (let pass = 0; pass < 3; pass++) {
-    let changed = false;
-    for (let i = 0; i < N_INPUTS; i++) {
-      const r = evaluate(sizingVm, null, null, {inputIndex: i, sourceOutputs: tx.sourceOutputs, transaction: tx.transaction});
-      if (!r.accepted) {
-        throw new Error(`Input ${i} failed on ${sizingVm} during sizing: ${r.error} (op=${r.opCost}, stackLen=${r.stackLen})`);
-      }
-      const curUnlock = tx.unl[i].length;
-      const curBud = (41 + curUnlock) * 800;
-      if (r.opCost > curBud) {
-        const extra = Math.ceil((r.opCost - curBud + 1600) / 795);
-        const curPadRaw = itemsWithPad[i].length > baseItems[i].length ? itemsWithPad[i][itemsWithPad[i].length - 1].length : 0;
-        const newPadRaw = Math.max(1, curPadRaw + extra);
-        if (itemsWithPad[i].length > baseItems[i].length) {
-          itemsWithPad[i][itemsWithPad[i].length - 1] = new Uint8Array(newPadRaw);
-        } else {
-          if (i === 0) throw new Error(`HEAD (Input 0) exceeded budget: op=${r.opCost}, unlock=${curUnlock} B`);
-          itemsWithPad[i].push(new Uint8Array(newPadRaw));
-        }
-        pads[i] = newPadRaw + pushPrefix(newPadRaw).length;
-        changed = true;
-      }
-    }
-    tx = makeTx(itemsWithPad);
-    if (!changed) break;
-  }
+  const tx = {transaction, sourceOutputs, unl, txBytes: encodeTransaction(transaction).length};
   return {...tx, pads, items: itemsWithPad, parsed, shared};
 }
 
