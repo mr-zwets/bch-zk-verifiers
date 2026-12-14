@@ -1,0 +1,204 @@
+[
+  {
+    "group": "Baseline",
+    "name": "Goldilocks base MUL+MOD (64-bit)",
+    "kernelBytes": 12,
+    "netOp": 576,
+    "netArith": 241,
+    "netInstr": 5,
+    "netIters": 0,
+    "totalOp": 1002
+  },
+  {
+    "group": "Baseline",
+    "name": "Goldilocks^3 (Fp3) Kronecker MUL (whir-m1 MULE)",
+    "kernelBytes": 101,
+    "netOp": 9225,
+    "netArith": 1850,
+    "netInstr": 67,
+    "netIters": 0,
+    "totalOp": 10497
+  },
+  {
+    "group": "Baseline",
+    "name": "SHA-256 2-to-1 Merkle compression (64B)",
+    "kernelBytes": 2,
+    "netOp": 681,
+    "netArith": 0,
+    "netInstr": 4,
+    "netIters": 2,
+    "totalOp": 1177
+  },
+  {
+    "group": "Lattice",
+    "name": "Rq mul d=64 q~2^32 general (Kron B=10, 640B)",
+    "kernelBytes": 704,
+    "netOp": 607576,
+    "netArith": 408360,
+    "netInstr": 1500,
+    "netIters": 0,
+    "totalOp": 609501
+  },
+  {
+    "group": "Lattice",
+    "name": "Rq mul d=64 q~2^32 Ajtai A*z |z|<2^16 (B=8,512B)",
+    "kernelBytes": 576,
+    "netOp": 455202,
+    "netArith": 262183,
+    "netInstr": 1500,
+    "netIters": 0,
+    "totalOp": 456873
+  },
+  {
+    "group": "Lattice",
+    "name": "Rq mul d=64 q~2^32 chal c*t |c|<=2 (B=6, 384B)",
+    "kernelBytes": 449,
+    "netOp": 335456,
+    "netArith": 148575,
+    "netInstr": 1500,
+    "netIters": 0,
+    "totalOp": 336873
+  },
+  {
+    "group": "Lattice",
+    "name": "Rq dot16 d=64 q~2^32 Ajtai A*z (B=8, 1 unpack)",
+    "kernelBytes": 637,
+    "netOp": 4388347,
+    "netArith": 4158816,
+    "netInstr": 1560,
+    "netIters": 0,
+    "totalOp": 4408248
+  },
+  {
+    "group": "Lattice",
+    "name": "Rq dot16 d=64 q~2^32 chal c*t (B=6, 1 unpack)",
+    "kernelBytes": 509,
+    "netOp": 2544890,
+    "netArith": 2329229,
+    "netInstr": 1560,
+    "netIters": 0,
+    "totalOp": 2560686
+  },
+  {
+    "group": "Lattice",
+    "name": "Rq mul d=64 q=Goldilocks general (B=18, 1152B)",
+    "kernelBytes": 1221,
+    "netOp": 1561980,
+    "netArith": 1320284,
+    "netInstr": 1500,
+    "netIters": 0,
+    "totalOp": 1565177
+  },
+  {
+    "group": "Lattice",
+    "name": "Rq mul d=128 q~2^32 general (Kron B=10, 1280B)",
+    "kernelBytes": 1345,
+    "netOp": 2107127,
+    "netArith": 1637484,
+    "netInstr": 2972,
+    "netIters": 0,
+    "totalOp": 2110589
+  },
+  {
+    "group": "Lattice",
+    "name": "Rq NTT pointwise mul d=64 q~2^32 (64 muls)",
+    "kernelBytes": 52,
+    "netOp": 282667,
+    "netArith": 4790,
+    "netInstr": 2251,
+    "netIters": 0,
+    "totalOp": 283835
+  },
+  {
+    "group": "Lattice",
+    "name": "Rq Forward 64-pt NTT q~2^32 (192 butterflies)",
+    "kernelBytes": 558,
+    "netOp": 1487279,
+    "netArith": 27908,
+    "netInstr": 13548,
+    "netIters": 0,
+    "totalOp": 1488091
+  },
+  {
+    "group": "Lattice",
+    "name": "L2 norm^2 check (1 Rq elem, d=64, 3B sign-mag)",
+    "kernelBytes": 31,
+    "netOp": 105199,
+    "netArith": 880,
+    "netInstr": 970,
+    "netIters": 0,
+    "totalOp": 105491
+  },
+  {
+    "group": "Lattice",
+    "name": "Expand 1 Rq elem (d=64, 256B) via 8x SHA-256",
+    "kernelBytes": 20,
+    "netOp": 16473,
+    "netArith": 8,
+    "netInstr": 120,
+    "netIters": 8,
+    "totalOp": 17061
+  },
+  {
+    "group": "Binius",
+    "name": "GF(2^128) mul: bit-by-bit shift-XOR (128 iters)",
+    "kernelBytes": 142,
+    "netOp": 487633,
+    "netArith": 127,
+    "netInstr": 4618,
+    "netIters": 0,
+    "totalOp": 488081
+  },
+  {
+    "group": "Binius",
+    "name": "GF(2^128) mul: 4-bit nibble LUT (32 steps)",
+    "kernelBytes": 456,
+    "netOp": 191223,
+    "netArith": 59,
+    "netInstr": 1627,
+    "netIters": 0,
+    "totalOp": 191671
+  },
+  {
+    "group": "Binius",
+    "name": "GF(2^128) mul: Spaced OP_MUL (128B native rep)",
+    "kernelBytes": 489,
+    "netOp": 26101,
+    "netArith": 15736,
+    "netInstr": 68,
+    "netIters": 0,
+    "totalOp": 26885
+  },
+  {
+    "group": "Binius",
+    "name": "GF(2^128) mul: Spaced OP_MUL (16B full roundtrip)",
+    "kernelBytes": 892,
+    "netOp": 221231,
+    "netArith": 16994,
+    "netInstr": 1824,
+    "netIters": 0,
+    "totalOp": 221679
+  },
+  {
+    "group": "Binius",
+    "name": "GF(2^8) mul via log/exp LUT (tower base)",
+    "kernelBytes": 1072,
+    "netOp": 6601,
+    "netArith": 2,
+    "netInstr": 41,
+    "netIters": 0,
+    "totalOp": 7006
+  },
+  {
+    "group": "Binius",
+    "name": "GF(2^128) mul: Binius Tower Karatsuba (81x GF8)",
+    "kernelBytes": 2,
+    "netOp": 726997,
+    "netArith": 81,
+    "netInstr": 5607,
+    "netIters": 0,
+    "totalOp": 733228,
+    "defBytes": 1572,
+    "defOpCost": 5783
+  }
+]

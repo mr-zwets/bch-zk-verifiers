@@ -1,0 +1,248 @@
+[
+  {
+    "name": "STIR-ML (M0=16, K=(5,4), Q=(21,15), LB0=10)",
+    "mode": "ml_outer",
+    "m0": 16,
+    "fold_ks": [
+      5,
+      4
+    ],
+    "queries": [
+      21,
+      15
+    ],
+    "lam_iop": 128.45,
+    "binding": "r1_query",
+    "mus": [
+      6,
+      4
+    ],
+    "raw_proof_B": 36366,
+    "fill_B": 528,
+    "final_poly_B": 3072,
+    "total_op": 140441138,
+    "total_quot_op": 111344022,
+    "n_inputs": 19,
+    "pad_B": 120557,
+    "tx_B": 175862,
+    "score_B": 177382,
+    "fits_1tx": false,
+    "tree_ops": [
+      {
+        "tree": 0,
+        "op_merkle": 1834220,
+        "op_fold": 5914503,
+        "op_quot": 0,
+        "op_final": 0,
+        "total_op": 8520263
+      },
+      {
+        "tree": 1,
+        "op_merkle": 1359528,
+        "op_fold": 2945925,
+        "op_quot": 111344022,
+        "op_final": 2323500,
+        "total_op": 118720875
+      }
+    ]
+  },
+  {
+    "name": "STIR-ML 3-rd (M0=16, K=(5,2,2), Q=(21,15,13))",
+    "mode": "ml_outer",
+    "m0": 16,
+    "fold_ks": [
+      5,
+      2,
+      2
+    ],
+    "queries": [
+      21,
+      15,
+      13
+    ],
+    "lam_iop": 122.49,
+    "binding": "r2_query",
+    "mus": [
+      3,
+      3,
+      9
+    ],
+    "raw_proof_B": 42186,
+    "fill_B": 912,
+    "final_poly_B": 3072,
+    "total_op": 79033224,
+    "total_quot_op": 50917998,
+    "n_inputs": 11,
+    "pad_B": 41105,
+    "tx_B": 99102,
+    "score_B": 99982,
+    "fits_1tx": true,
+    "tree_ops": [
+      {
+        "tree": 0,
+        "op_merkle": 1834220,
+        "op_fold": 5914503,
+        "op_quot": 0,
+        "op_final": 0,
+        "total_op": 8520263
+      },
+      {
+        "tree": 1,
+        "op_merkle": 1481117,
+        "op_fold": 589185,
+        "op_quot": 31083822,
+        "op_final": 0,
+        "total_op": 33459224
+      },
+      {
+        "tree": 2,
+        "op_merkle": 1230814,
+        "op_fold": 510627,
+        "op_quot": 19834176,
+        "op_final": 2013700,
+        "total_op": 23853737
+      }
+    ]
+  },
+  {
+    "name": "STIR-ML 2-rd (M0=16, K=(5,2), fin=512)",
+    "mode": "ml_outer",
+    "m0": 16,
+    "fold_ks": [
+      5,
+      2
+    ],
+    "queries": [
+      21,
+      15
+    ],
+    "lam_iop": 128.45,
+    "binding": "r1_query",
+    "mus": [
+      6,
+      4
+    ],
+    "raw_proof_B": 42222,
+    "fill_B": 528,
+    "final_poly_B": 12288,
+    "total_op": 64473487,
+    "total_quot_op": 31083822,
+    "n_inputs": 9,
+    "pad_B": 23651,
+    "tx_B": 80902,
+    "score_B": 81622,
+    "fits_1tx": true,
+    "tree_ops": [
+      {
+        "tree": 0,
+        "op_merkle": 1834220,
+        "op_fold": 5914503,
+        "op_quot": 0,
+        "op_final": 0,
+        "total_op": 8520263
+      },
+      {
+        "tree": 1,
+        "op_merkle": 1481117,
+        "op_fold": 589185,
+        "op_quot": 31083822,
+        "op_final": 9294000,
+        "total_op": 42753224
+      }
+    ]
+  },
+  {
+    "name": "STIR-ML (M0=14 raw, K=(4,3), Q=(21,15), LB0=10)",
+    "mode": "ml_outer",
+    "m0": 14,
+    "fold_ks": [
+      4,
+      3
+    ],
+    "queries": [
+      21,
+      15
+    ],
+    "lam_iop": 122.74,
+    "binding": "r1_query",
+    "mus": [
+      3,
+      14
+    ],
+    "raw_proof_B": 29070,
+    "fill_B": 528,
+    "final_poly_B": 3072,
+    "total_op": 81477483,
+    "total_quot_op": 57837222,
+    "n_inputs": 11,
+    "pad_B": 57276,
+    "tx_B": 102157,
+    "score_B": 103037,
+    "fits_1tx": false,
+    "tree_ops": [
+      {
+        "tree": 0,
+        "op_merkle": 1709418,
+        "op_fold": 2819775,
+        "op_quot": 0,
+        "op_final": 0,
+        "total_op": 5025213
+      },
+      {
+        "tree": 1,
+        "op_merkle": 1264083,
+        "op_fold": 1374765,
+        "op_quot": 57837222,
+        "op_final": 2323500,
+        "total_op": 63252270
+      }
+    ]
+  },
+  {
+    "name": "STIR-UniAIR (M1 2^11 trace, K=(3,3), Q=(22,17))",
+    "mode": "uni_air",
+    "m0": 11,
+    "fold_ks": [
+      3,
+      3
+    ],
+    "queries": [
+      22,
+      17
+    ],
+    "lam_iop": 127.36,
+    "binding": "r1_query",
+    "mus": [
+      3,
+      19
+    ],
+    "raw_proof_B": 57835,
+    "fill_B": 552,
+    "final_poly_B": 768,
+    "total_op": 90808630,
+    "total_quot_op": 67841058,
+    "n_inputs": 13,
+    "pad_B": 39393,
+    "tx_B": 113821,
+    "score_B": 114861,
+    "fits_1tx": false,
+    "tree_ops": [
+      {
+        "tree": 0,
+        "op_merkle": 1568064,
+        "op_fold": 2016322,
+        "op_quot": 0,
+        "op_final": 0,
+        "total_op": 4248346
+      },
+      {
+        "tree": 1,
+        "op_merkle": 1156898,
+        "op_fold": 1558067,
+        "op_quot": 67841058,
+        "op_final": 658325,
+        "total_op": 71727408
+      }
+    ]
+  }
+]

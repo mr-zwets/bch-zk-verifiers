@@ -1,0 +1,34 @@
+[
+  {
+    "group": "Lattice",
+    "name": "NTT slot-major dot16 (16*64=1024 muls, 64 MOD)",
+    "netOp": 11530271,
+    "netArith": 42240,
+    "netInstr": 30283,
+    "codeB": 70
+  },
+  {
+    "group": "Lattice",
+    "name": "Rq mul d=64 Ajtai Karatsuba-2x32 Kron (B=8)",
+    "netOp": 397847,
+    "netArith": 197470,
+    "netInstr": 1528,
+    "codeB": 607
+  },
+  {
+    "group": "Binius",
+    "name": "GF(2^128) add: Spaced 128B OP_XOR",
+    "netOp": 229,
+    "netArith": 0,
+    "netInstr": 3,
+    "codeB": 1
+  },
+  {
+    "group": "Binius",
+    "name": "GF(2^128) unpack 16B->128B (256-entry byte LUT)",
+    "netOp": 129220,
+    "netArith": 15,
+    "netInstr": 429,
+    "codeB": 2088
+  }
+]

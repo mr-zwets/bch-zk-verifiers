@@ -1,0 +1,374 @@
+[
+  {
+    "name": "Ligerito-PaperDefault (rho=1/4, Unique, Gl3)",
+    "field": "gl3",
+    "regime": "unique",
+    "use_ood": false,
+    "lam_iop": 128.39,
+    "binding": "r0_query",
+    "mus": [
+      6,
+      6
+    ],
+    "raw_proof_B": 137914,
+    "final_poly_B": 3072,
+    "leaves_salts_sibs_B": 131374,
+    "total_op": 133664507,
+    "total_sha": 4780,
+    "n_inputs": 19,
+    "total_pad_B": 711,
+    "tx_B": 185229,
+    "score_B": 186749,
+    "fits_1tx": false,
+    "per_tree": [
+      {
+        "tree": 0,
+        "h": 13,
+        "q": 151,
+        "rows": 32,
+        "leaf_B": 256,
+        "sibs": 740.5,
+        "total_B": 64767
+      },
+      {
+        "tree": 1,
+        "h": 9,
+        "q": 151,
+        "rows": 16,
+        "leaf_B": 384,
+        "sibs": 194.0,
+        "total_B": 66608
+      }
+    ],
+    "tree_ops": [
+      {
+        "tree": 0,
+        "op_merkle": 4854070,
+        "op_parse": 3962240,
+        "op_dot": 21879296,
+        "op_glue_eval": 29474596,
+        "total_op": 60170202,
+        "sha": 2533
+      },
+      {
+        "tree": 1,
+        "op_merkle": 2096653,
+        "op_parse": 5943360,
+        "op_dot": 21939696,
+        "op_glue_eval": 29474596,
+        "total_op": 59454305,
+        "sha": 1705
+      }
+    ]
+  },
+  {
+    "name": "Ligerito-LowRate (Unique decoding, Gl3)",
+    "field": "gl3",
+    "regime": "unique",
+    "use_ood": false,
+    "lam_iop": 128.85,
+    "binding": "r0_query",
+    "mus": [
+      6,
+      6
+    ],
+    "raw_proof_B": 164290,
+    "final_poly_B": 3072,
+    "leaves_salts_sibs_B": 157750,
+    "total_op": 106575480,
+    "total_sha": 7720,
+    "n_inputs": 20,
+    "total_pad_B": 711,
+    "tx_B": 208309,
+    "score_B": 209909,
+    "fits_1tx": false,
+    "per_tree": [
+      {
+        "tree": 0,
+        "h": 21,
+        "q": 103,
+        "rows": 32,
+        "leaf_B": 256,
+        "sibs": 1383.3,
+        "total_B": 72283
+      },
+      {
+        "tree": 1,
+        "h": 21,
+        "q": 103,
+        "rows": 16,
+        "leaf_B": 384,
+        "sibs": 1383.3,
+        "total_B": 85467
+      }
+    ],
+    "tree_ops": [
+      {
+        "tree": 0,
+        "op_merkle": 7796004,
+        "op_parse": 2702720,
+        "op_dot": 14924288,
+        "op_glue_eval": 20105188,
+        "total_op": 45528200,
+        "sha": 3486
+      },
+      {
+        "tree": 1,
+        "op_merkle": 7882524,
+        "op_parse": 4054080,
+        "op_dot": 14965488,
+        "op_glue_eval": 20105188,
+        "total_op": 47007280,
+        "sha": 3692
+      }
+    ]
+  },
+  {
+    "name": "Ligerito-RS Vanilla (No OOD, Proven Johnson, Gl3)",
+    "field": "gl3",
+    "regime": "johnson",
+    "use_ood": false,
+    "lam_iop": 129.84,
+    "binding": "r1_fold_pg",
+    "mus": [
+      5,
+      10
+    ],
+    "raw_proof_B": 39537,
+    "final_poly_B": 3072,
+    "leaves_salts_sibs_B": 32997,
+    "total_op": 32407374,
+    "total_sha": 2111,
+    "n_inputs": 7,
+    "total_pad_B": 711,
+    "tx_B": 56292,
+    "score_B": 56852,
+    "fits_1tx": true,
+    "per_tree": [
+      {
+        "tree": 0,
+        "h": 21,
+        "q": 25,
+        "rows": 32,
+        "leaf_B": 256,
+        "sibs": 387.4,
+        "total_B": 19196
+      },
+      {
+        "tree": 1,
+        "h": 21,
+        "q": 15,
+        "rows": 16,
+        "leaf_B": 384,
+        "sibs": 243.8,
+        "total_B": 13801
+      }
+    ],
+    "tree_ops": [
+      {
+        "tree": 0,
+        "op_merkle": 2151766,
+        "op_parse": 656000,
+        "op_dot": 3622400,
+        "op_glue_eval": 4879900,
+        "total_op": 11310066,
+        "sha": 948
+      },
+      {
+        "tree": 1,
+        "op_merkle": 1359528,
+        "op_parse": 590400,
+        "op_dot": 2179440,
+        "op_glue_eval": 2927940,
+        "total_op": 7057308,
+        "sha": 621
+      }
+    ]
+  },
+  {
+    "name": "Ligerito-RS + OOD (Proven Johnson, Gl3, M0=16)",
+    "field": "gl3",
+    "regime": "johnson",
+    "use_ood": true,
+    "lam_iop": 129.84,
+    "binding": "r1_fold_pg",
+    "mus": [
+      13,
+      10
+    ],
+    "raw_proof_B": 36662,
+    "final_poly_B": 3072,
+    "leaves_salts_sibs_B": 30098,
+    "total_op": 30624500,
+    "total_sha": 1970,
+    "n_inputs": 6,
+    "total_pad_B": 687,
+    "tx_B": 51845,
+    "score_B": 52325,
+    "fits_1tx": true,
+    "per_tree": [
+      {
+        "tree": 0,
+        "h": 21,
+        "q": 21,
+        "rows": 32,
+        "leaf_B": 256,
+        "sibs": 330.8,
+        "total_B": 16298
+      },
+      {
+        "tree": 1,
+        "h": 21,
+        "q": 15,
+        "rows": 16,
+        "leaf_B": 384,
+        "sibs": 243.8,
+        "total_B": 13801
+      }
+    ],
+    "tree_ops": [
+      {
+        "tree": 0,
+        "op_merkle": 1834220,
+        "op_parse": 551040,
+        "op_dot": 3042816,
+        "op_glue_eval": 4099116,
+        "total_op": 9527192,
+        "sha": 807
+      },
+      {
+        "tree": 1,
+        "op_merkle": 1359528,
+        "op_parse": 590400,
+        "op_dot": 2179440,
+        "op_glue_eval": 2927940,
+        "total_op": 7057308,
+        "sha": 621
+      }
+    ]
+  },
+  {
+    "name": "Ligerito-RS + OOD (Proven Johnson, Gl3, M0=14)",
+    "field": "gl3",
+    "regime": "johnson",
+    "use_ood": true,
+    "lam_iop": 129.84,
+    "binding": "r1_fold_pg",
+    "mus": [
+      13,
+      10
+    ],
+    "raw_proof_B": 29734,
+    "final_poly_B": 3072,
+    "leaves_salts_sibs_B": 23282,
+    "total_op": 27298950,
+    "total_sha": 1841,
+    "n_inputs": 6,
+    "total_pad_B": 799,
+    "tx_B": 44997,
+    "score_B": 45477,
+    "fits_1tx": true,
+    "per_tree": [
+      {
+        "tree": 0,
+        "h": 20,
+        "q": 21,
+        "rows": 16,
+        "leaf_B": 128,
+        "sibs": 309.8,
+        "total_B": 12602
+      },
+      {
+        "tree": 1,
+        "h": 21,
+        "q": 15,
+        "rows": 8,
+        "leaf_B": 192,
+        "sibs": 243.8,
+        "total_B": 10681
+      }
+    ],
+    "tree_ops": [
+      {
+        "tree": 0,
+        "op_merkle": 1709418,
+        "op_parse": 275520,
+        "op_dot": 1521408,
+        "op_glue_eval": 4099116,
+        "total_op": 7605462,
+        "sha": 723
+      },
+      {
+        "tree": 1,
+        "op_merkle": 1340628,
+        "op_parse": 295200,
+        "op_dot": 1089720,
+        "op_glue_eval": 2927940,
+        "total_op": 5653488,
+        "sha": 576
+      }
+    ]
+  },
+  {
+    "name": "Ligerito-RS (Conjectured Capacity, rho=2^-6/2^-8)",
+    "field": "gl3",
+    "regime": "capacity",
+    "use_ood": true,
+    "lam_iop": 112.35,
+    "binding": "r1_query",
+    "mus": [
+      6,
+      6
+    ],
+    "raw_proof_B": 28600,
+    "final_poly_B": 3072,
+    "leaves_salts_sibs_B": 22036,
+    "total_op": 28024211,
+    "total_sha": 1511,
+    "n_inputs": 6,
+    "total_pad_B": 687,
+    "tx_B": 42665,
+    "score_B": 43145,
+    "fits_1tx": true,
+    "per_tree": [
+      {
+        "tree": 0,
+        "h": 17,
+        "q": 18,
+        "rows": 32,
+        "leaf_B": 256,
+        "sibs": 215.7,
+        "total_B": 11797
+      },
+      {
+        "tree": 1,
+        "h": 15,
+        "q": 14,
+        "rows": 16,
+        "leaf_B": 384,
+        "sibs": 145.0,
+        "total_B": 10239
+      }
+    ],
+    "tree_ops": [
+      {
+        "tree": 0,
+        "op_merkle": 1225017,
+        "op_parse": 472320,
+        "op_dot": 2608128,
+        "op_glue_eval": 3513528,
+        "total_op": 7818993,
+        "sha": 555
+      },
+      {
+        "tree": 1,
+        "op_merkle": 847290,
+        "op_parse": 551040,
+        "op_dot": 2034144,
+        "op_glue_eval": 2732744,
+        "total_op": 6165218,
+        "sha": 414
+      }
+    ]
+  }
+]
