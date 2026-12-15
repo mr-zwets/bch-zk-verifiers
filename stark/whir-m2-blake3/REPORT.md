@@ -25,7 +25,8 @@ A complete, end-to-end, zero-dependency Rust prover (native + `wasm32-wasip1` SI
 | **Prover Peak RSS** | **`700.7 MB`** (streaming Merkle Drop-Tree-0) | **`700.7 MB`** | `<= 3,000 MB` |
 | **WASM (`wasm32-wasip1` SIMD128)** | Binary **`1,227,606 B`** (`1.17 MB`), zero external crates | **`64.97 s`** prove / **`8.92 ms`** verify (`node:wasi`, **bit-exact match with native**) | Clean WASM build |
 | **All 4 BCH-2026 VMs** | **`bchStd`, `bchCons`, `bchStdPatched`, `bchConsPatched`: ALL PASS** | ALL PASS | 4/4 VMs |
-| **Adversarial Tamper Suites** | **12/12** Rust native rejections + **34/34** CashVM on-chain rejections | **100% REJECTED** | 0 false accepts |
+| **Unmodified BCHN v29.1.0 Regtest** | **PASS (`-acceptnonstdtxn=0`, `upgrade12=0`, `par=1`)** — mempool accepted, mined & block-connected; **median `40.91 ms`** single-thread verify (`min 28.44 ms`, `max 46.73 ms`, 5 reps); **5/5** tampers rejected | Verified via `--dry-run` | Real BCHN v29.1.0 |
+| **Adversarial Tamper Suites** | **12/12** Rust native + **34/34** CashVM + **5/5** real BCHN v29.1.0 (policy & consensus) | **100% REJECTED** | 0 false accepts |
 
 ---
 
@@ -117,6 +118,20 @@ Verified directly against [`zk-verifier-bench/stark/calc/whir_bits.py`](../../..
   - Tree 0/1/2 leaves, Merkle siblings, and `OUT48` (`S` and `W` partial sums)
   - Zero-pad byte flips (`0x00 -> 0x01`) on `IN 2`, `IN 3`, `IN 4`, and `IN 5` (proving **0 B malleability**)
 
+### 5.3 Unmodified BCHN v29.1.0 Regtest Smoke Check (`onchain/node-smoke.mjs`)
+Verified end-to-end against stock **`Bitcoin Cash Node Daemon version v29.1.0-b31ed10b4`** (`regtest=1`, `upgrade12activationheight=0`, `acceptnonstdtxn=0`, `maxscriptcachesize=0`, `maxsigcachesize=0`, `par=1`, `debug=bench`):
+- **Policy Sanity Probe:** `201 B` bare-P2S ALLOWED, `202 B` bare-P2S REJECTED (`64: scriptpubkey`), `minrelaytxfee = 1000 sat/kB` (`1.0 sat/B`).
+- **128-Bit Production Proof (`fold=27, query=28`, P2PKH output, `92,786 B` tx, `12` inputs, `R = 70 B`, fee `120,000 sats = 1.293 sat/B`, `maxOp = 98.61%`, `totalOp = 69,021,962`):**
+  - **Funding Tx (`1,133 B`, `12 × 70 B` bare-P2S UTXOs):** `testmempoolaccept` ALLOWED, `sendrawtransaction` OK, mined via `generatetoaddress`.
+  - **Relay Policy & Mining:** `testmempoolaccept` **ALLOWED** (`81.35 ms` RPC), `sendrawtransaction` **OK**, mined into block via `generatetoaddress` (mempool drained to 0).
+  - **Block-Connect Consensus (fresh UTXOs, never in mempool):** `submitblock` **ACCEPTED**; single-threaded BCHN `Verify 12 txins` (`debug=bench`, 5/5 reps of `validateblocktemplate`): **median `40.91 ms`** (`min = 28.44 ms`, `max = 46.73 ms`; wall-clock median `44.75 ms`).
+- **Adversarial Tampers on Live Unspent UTXOs (5/5 REJECTED by BOTH policy & consensus):**
+  1. Tampered `CTX` output value (`+1 sat` on output 0) -> policy `16: mandatory-script-verify-flag-failed`, consensus `blk-bad-inputs`
+  2. Tampered `NF` (`IN 0` push 0 bit flip) -> policy `16: mandatory-script-verify-flag-failed`, consensus `blk-bad-inputs`
+  3. Tampered `blob1` / `CODE_CORE` (`IN 1` push 0 bit flip) -> policy `16: mandatory-script-verify-flag-failed`, consensus `blk-bad-inputs`
+  4. Tampered Tree 0 Merkle sibling (`IN 6` push 2 bit flip) -> policy `16: mandatory-script-verify-flag-failed`, consensus `blk-bad-inputs`
+  5. Tampered zero-pad byte (`IN 3` `GKR-p0` pad, 0 B malleability) -> policy `16: mandatory-script-verify-flag-failed`, consensus `blk-bad-inputs`
+
 ---
 
 ## 6. Reproducing Everything
@@ -137,7 +152,11 @@ node whir-m2-blake3/onchain/encode.mjs --meta /tmp/m2-prod-00.json
 # 4. Run full end-to-end BCH-2026 CashVM test suite (3 real proofs x 4 VMs + 34 tampers)
 node whir-m2-blake3/onchain/test-tx.mjs
 
-# 5. Verify 128-bit conservative & standard soundness
+# 5. Run unmodified BCHN v29.1.0 regtest smoke check (128-bit prod PoW, mainnet policy -acceptnonstdtxn=0)
+BCHN_BIN=~/BCH-infra/bitcoin-cash-node-29.1.0/bin node whir-m2-blake3/onchain/node-smoke.mjs --prod
+# (Add --fast for ~4s dev proof, --token for real on-chain CashToken NFT+FT, or --dry-run without bitcoind)
+
+# 6. Verify 128-bit conservative & standard soundness
 python3 ../../zk-verifier-bench/stark/calc/whir_bits.py --system whir-m2-blake3/calc/m2-blake3-cons.system.json --text
 python3 ../../zk-verifier-bench/stark/calc/whir_bits.py --system whir-m2-blake3/calc/m2-blake3-std.system.json --text
 ```
