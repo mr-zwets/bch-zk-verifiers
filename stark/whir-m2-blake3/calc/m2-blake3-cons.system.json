@@ -16,9 +16,9 @@
     "caps": [0, 0, 0],
     "multifoldConservative": true,
     "powBits": {
-      "fold": [27, 27, 27],
+      "fold": [21, 27, 21],
       "ood": [0, 0],
-      "query": [28, 28, 28],
+      "query": [28, 28, 27],
       "combine": [0, 0]
     }
   },
@@ -38,7 +38,7 @@
     "constraints": 38,
     "maxDegree": 5,
     "hasShift": true,
-    "publicValues": 20,
+    "publicValues": 12,
     "zkMaskSumcheck": true
   }
 }

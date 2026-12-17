@@ -16,7 +16,7 @@ const Z9 = new Uint8Array(9);
 export const HFN = {
   UNPF_FAST: 35,
   GET_PK17: 36,
-  EQ_STEP: 37,
+  UNP_PK_CANON: 37,
   UNP_FWD_PK: 38,
   HORNER_PK: 39,
   RECON_NIB8: 40,
@@ -25,7 +25,7 @@ export const HFN = {
   ADD_PK: 46,
   ONE_M_PK: 47,
   EQ3_PK: 48,
-  ENC4_PK: 49, // repurposed as EVAL_EQ_POW_EF: [u_24B, z_blob_24mB] -> [eq0, eq1, eq2]
+  ENC4_PK: 49, // EVAL_EQ_POW_EF: [u_24B, z_blob_24mB] -> [eq0, eq1, eq2]
   PK17_TO_24: 51,
 };
 
@@ -69,15 +69,12 @@ export function buildM2CoreOpsDefs() {
   // 47. ONE_M_PK: [a_pk] -> [canon(1 - a)]
   def(HFN.ONE_M_PK, FN.P_PK, 'INVOKE', '1ADD', 'SWAP', 'SUB', FN.CANON17, 'INVOKE');
 
-  // 37. EQ_STEP: [a0, a1, a2, b0, b1, b2] -> [r0, r1, r2]
-  def(HFN.EQ_STEP,
-    5, 'PICK', 5, 'PICK', 5, 'PICK',
-    5, 'PICK', 5, 'PICK', 5, 'PICK',
-    FN.MULE, 'INVOKE',
-    'DUP', 'ADD', 3, 'ROLL', 'SUB', 5, 'ROLL', 'SUB', 2n * P, 'ADD', P, 'MOD', 'TOALTSTACK',
-    'DUP', 'ADD', 2, 'ROLL', 'SUB', 3, 'ROLL', 'SUB', 2n * P, 'ADD', P, 'MOD', 'TOALTSTACK',
-    'DUP', 'ADD', 'SWAP', 'SUB', 'SWAP', 'SUB', 2n * P + 1n, 'ADD', P, 'MOD',
-    'FROMALTSTACK', 'FROMALTSTACK',
+  // 37. UNP_PK_CANON: [24B] -> [ef_pk17] with canonical < P check on all 3 lanes!
+  def(HFN.UNP_PK_CANON,
+    8, 'SPLIT', 8, 'SPLIT',
+    B0, 'CAT', 'BIN2NUM', 'ROT', B0, 'CAT', 'BIN2NUM', 'ROT', B0, 'CAT', 'BIN2NUM', 'ROT',
+    '2DUP', 'MAX', 3, 'PICK', 'MAX', P, 'LESSTHAN', 'VERIFY',
+    ...pk17,
   );
 
   // 38. UNP_FWD_PK: [blob_24nB] -> [v_0_pk, ..., v_{n-1}_pk]
@@ -167,23 +164,21 @@ export function buildM2CoreOpsDefs() {
   );
 
   // 49. EVAL_EQ_POW_EF (stored at HFN.ENC4_PK): [u_24B, z_blob_24mB] -> [eq0, eq1, eq2]
-  //     Evaluates eq(pow_m(u_ef), z) = prod_{b=0}^{m-1} EQ_STEP(u^{2^b}, z_b)!
+  //     Evaluates eq(pow_m(u_ef), z) in 17B-slot packed MULE_PK (no CANON17 per step!).
   def(HFN.ENC4_PK,
-    'SWAP', HFN.UNPF_FAST, 'INVOKE', 3, 'ROLL',               // [u0(3), u1(2), u2(1), z_blob(0)]
-    1, 0, 0, 6, 'ROLL', 6, 'ROLL', 6, 'ROLL', 6, 'ROLL',      // [acc(3), u(3), z_blob(0)]
+    'SWAP', ...pk24To17, 'SWAP',                              // [u_pk(1), z_blob(0)]
+    1, 'ROT', 'ROT',                                          // [acc_pk=1(2), u_pk(1), z_blob(0)]
     'BEGIN',
-      24, 'SPLIT', 'TOALTSTACK',                              // alt: [z_rem] | [acc(3), u(3), zb_24B(0)]
-      3, 'PICK', 3, 'PICK', 3, 'PICK',                        // copy u
-      3, 'ROLL', HFN.UNPF_FAST, 'INVOKE',                     // [acc(3), u(3), u_copy(3), zb(3)]
-      HFN.EQ_STEP, 'INVOKE',                                  // [acc(3), u(3), term(3)]
-      // Save u' = u^2 on altstack, multiply acc * term
-      5, 'ROLL', 5, 'ROLL', 5, 'ROLL', FN.SQE, 'INVOKE',
-      'TOALTSTACK', 'TOALTSTACK', 'TOALTSTACK',               // alt: [z_rem, u2', u1', u0']
-      FN.MULE, 'INVOKE',                                      // [acc'(3)]
-      'FROMALTSTACK', 'FROMALTSTACK', 'FROMALTSTACK', 'FROMALTSTACK', // [acc'(3), u0', u1', u2', z_rem]
+      24, 'SPLIT', 'TOALTSTACK',                              // alt: [z_rem] | [acc(2), u(1), zb_24B(0)]
+      ...pk24To17,                                            // [acc(2), u(1), z_pk(0)]
+      'OVER', 'DUP', FN.MULE_PK, 'INVOKE', 'TOALTSTACK',      // alt: [z_rem, u^2]
+      '2DUP', FN.MULE_PK, 'INVOKE', 'DUP', 'ADD',
+      'SWAP', 'SUB', 'SWAP', 'SUB', FN.P_PK, 'INVOKE', 'DUP', 'ADD', 'ADD', '1ADD', // [acc(1), term(0)]
+      FN.MULE_PK, 'INVOKE',                                   // [acc'(0)]
+      'FROMALTSTACK', 'FROMALTSTACK',                         // [acc'(2), u'(1), z_rem(0)]
       'SIZE', 'NOT',
     'UNTIL',
-    '2DROP', '2DROP',                                         // [acc0, acc1, acc2]
+    '2DROP', FN.UNPK_SK, 'INVOKE',                            // [eq0, eq1, eq2]
   );
 
   // 26. SC_DEG2: [thresh, rounds, stream, st, cl0, cl1, cl2] -> [stream', st', cl0', cl1', cl2', chals_blob]
@@ -221,75 +216,78 @@ export function buildM2CoreOpsDefs() {
     6, 'ROLL', 'DROP', 5, 'ROLL', 'DROP', 'FROMALTSTACK',
   );
 
-  // 27. SC_DEG3_STEP (with canonical < P check on c0, c2, c3 via UNP_EF!):
-  //     [chunk(72kB), st(32B), claim_pk(17B)] -> [chunk', st', claim'_pk(17B), r_24B]
+  // 27. SC_DEG3_STEP (zero COLSK, zero MUL_COL17_PK, zero CANON17 inside loop; canonical < P checked on c0, c2, c3!):
+  //     [chunk(72kB), st(32B), claim_pk(<2*P)] -> [chunk', st', claim'_pk(<2*P), r_24B]
   def(FN.SC_DEG3_STEP,
     2, 'ROLL', 72, 'SPLIT',                                   // [st(3), cl(2), g72(1), chunk'(0)]
     'TOALTSTACK',                                             // alt: [chunk']
     'ROT', 'OVER', FN.OBS, 'INVOKE',                          // [cl(2), g72(1), st'(0)]
     FN.SQZ_EF, 'INVOKE',                                      // [cl(5), g72(4), st'(3), r0(2), r1(1), r2(0)]
     2, 'PICK', 2, 'PICK', 2, 'PICK', FN.PK_EF, 'INVOKE', 'TOALTSTACK', // alt: [chunk', r24]
-    FN.COLSK, 'INVOKE',                                       // [cl(5), g72(4), st'(3), R0(2), R1(1), R2(0)]
-    3, 'ROLL', 'TOALTSTACK',                                  // alt: [chunk', r24, st']
-    3, 'ROLL', 24, 'SPLIT', 24, 'SPLIT',                      // [cl(6), R0(5), R1(4), R2(3), c0B(2), c2B(1), c3B(0)]
-    FN.UNP_EF, 'INVOKE', ...pk17, 'TOALTSTACK',
-    FN.UNP_EF, 'INVOKE', ...pk17, 'TOALTSTACK',
-    FN.UNP_EF, 'INVOKE', ...pk17,
-    'FROMALTSTACK', 'FROMALTSTACK',                           // [cl(6), R0(5), R1(4), R2(3), c0(2), c2(1), c3(0)]
-    6, 'ROLL', FN.P_PK, 'INVOKE', 4, 'MUL', 'ADD',
+    ...pk17,                                                  // [cl(3), g72(2), st'(1), r_pk(0)]
+    'SWAP', 'TOALTSTACK',                                     // alt: [chunk', r24, st'] | [cl(2), g72(1), r_pk(0)]
+    'SWAP', 24, 'SPLIT', 24, 'SPLIT',                         // [cl(4), r_pk(3), c0B(2), c2B(1), c3B(0)]
+    HFN.UNP_PK_CANON, 'INVOKE', 'TOALTSTACK',                 // c3 -> alt
+    HFN.UNP_PK_CANON, 'INVOKE', 'TOALTSTACK',                 // c2 -> alt
+    HFN.UNP_PK_CANON, 'INVOKE',                               // c0 on stack
+    'FROMALTSTACK', 'FROMALTSTACK',                           // [cl(4), r_pk(3), c0(2), c2(1), c3(0)]
+    // c1 = cl + 4*P_PK - 2*c0 - c2 - c3 (lanes in [4, 6*P-2], no CANON17 needed!)
+    4, 'ROLL', FN.P_PK, 'INVOKE', 2, 'LSHIFTNUM', 'ADD',
     3, 'PICK', 'DUP', 'ADD', 'SUB',
     2, 'PICK', 'SUB',
-    1, 'PICK', 'SUB', FN.CANON17, 'INVOKE',                   // c1
-    'TOALTSTACK',
-    5, 'PICK', 5, 'PICK', 5, 'PICK', 3, 'ROLL', FN.MUL_COL17_PK, 'INVOKE',
-    'ADD',
-    4, 'PICK', 4, 'PICK', 4, 'PICK', 3, 'ROLL', FN.MUL_COL17_PK, 'INVOKE',
-    'FROMALTSTACK', 'ADD',
-    4, 'ROLL', 4, 'ROLL', 4, 'ROLL', 3, 'ROLL', FN.MUL_COL17_PK, 'INVOKE',
-    'ADD', FN.CANON17, 'INVOKE',                              // [claim'_pk]
-    'FROMALTSTACK', 'FROMALTSTACK', 'FROMALTSTACK',           // [claim'(3), st'(2), r24(1), chunk'(0)]
-    'ROT', 3, 'ROLL', 3, 'ROLL',                              // [chunk', st', claim', r24]
+    1, 'PICK', 'SUB', 'TOALTSTACK',                           // alt: [..., c1] | [r_pk(3), c0(2), c2(1), c3(0)]
+    // Horner via MULE_PK: t1 = c3*r + c2 (<2*P), t2 = t1*r + c1 (<7*P), cl' = t2*r + c0 (<2*P)
+    3, 'PICK', FN.MULE_PK, 'INVOKE', 'ADD',                   // [r_pk(2), c0(1), t1(0)]
+    2, 'PICK', FN.MULE_PK, 'INVOKE', 'FROMALTSTACK', 'ADD',   // [r_pk(2), c0(1), t2(0)]
+    'ROT', 'DUP', 'TOALTSTACK', FN.MULE_PK, 'INVOKE', 'ADD',  // alt: [chunk', r24, st', r_pk] | [cl'(0)]
+    'FROMALTSTACK', 'FROMALTSTACK', 'FROMALTSTACK', 'FROMALTSTACK', // [cl'(4), r_pk(3), st'(2), r24(1), chunk'(0)]
+    2, 'ROLL', 4, 'ROLL', 3, 'ROLL', 4, 'ROLL',               // [chunk'(4), st'(3), cl'(2), r24(1), r_pk(0)]
   );
 
-  // 28. GKR_LAYER_FULL:
+  // 28. GKR_LAYER_FULL (fused eq(r_cur, r_tail) inside loop + 2-MULE linear interp!):
   //     Stack in:  [layer_blob(72k+96B), st(32B), claim_pk(17B), mu_pk(17B), r_cur(24kB), want_next_mu(0|1)]
   //     Stack out: [st', out1_pk(claim' or P'), out2_pk(mu' or Q'), r_next(24*(k+1)B)]
   def(FN.GKR_LAYER_FULL,
     // Stack: [layer(5), st(4), cl(3), mu(2), r_cur(1), want_mu(0)]
-    'TOALTSTACK', 'TOALTSTACK', 'TOALTSTACK',                 // alt: [want_mu, r_cur, mu] | [layer(2), st(1), cl(0)]
-    2, 'ROLL', 'SIZE', 96, 'SUB', 'SPLIT',                    // [st(3), cl(2), sc(1), bnd96(0)]
-    'TOALTSTACK',                                             // alt: [want_mu, r_cur, mu, bnd96]
+    'TOALTSTACK', 'SWAP', 'TOALTSTACK', 'SWAP',               // alt: [want_mu, mu] | [layer(3), st(2), r_cur(1), cl(0)]
+    3, 'ROLL', 'SIZE', 96, 'SUB', 'SPLIT',                    // [st(4), r_cur(3), cl(2), sc(1), bnd96(0)]
+    'TOALTSTACK',                                             // alt: [want_mu, mu, bnd96] | [st(3), r_cur(2), cl(1), sc(0)]
+    'ROT', 'TOALTSTACK',                                      // alt: [want_mu, mu, bnd96, r_cur] | [st(2), cl(1), sc(0)]
     'ROT', 'ROT',                                             // [sc(2), st(1), cl(0)]
-    new Uint8Array(0), 'TOALTSTACK',                          // alt: [..., bnd96, r_tail=""]
+    1, 'TOALTSTACK',                                          // alt: [want_mu, mu, bnd96, r_cur, eq_acc=1]
+    new Uint8Array(0), 'TOALTSTACK',                          // alt: [want_mu, mu, bnd96, r_cur, eq_acc=1, r_tail=""]
     'BEGIN',
-      FN.SC_DEG3_STEP, 'INVOKE',                              // [sc'(3), st'(2), cl'(1), r24(0)]
-      'FROMALTSTACK', 'SWAP', 'CAT', 'TOALTSTACK',            // r_tail ||= r24
+      FN.SC_DEG3_STEP, 'INVOKE',                              // [sc'(4), st'(3), cl'(2), r24(1), r_pk(0)]
+      'SWAP', 'FROMALTSTACK', 'SWAP', 'CAT', 'TOALTSTACK',    // alt: [..., r_cur, eq_acc, r_tail'] | [sc'(3), st'(2), cl'(1), r_pk(0)]
+      'FROMALTSTACK', 'FROMALTSTACK', 'FROMALTSTACK',         // [..., r_pk(3), r_tail'(2), eq_acc(1), r_cur(0)]
+      24, 'SPLIT', 'TOALTSTACK',                              // alt: [..., r_cur'] | [..., r_pk(3), r_tail'(2), eq_acc(1), rc24(0)]
+      ...pk24To17,                                            // [..., r_pk(3), r_tail'(2), eq_acc(1), rc_pk(0)]
+      3, 'ROLL',                                              // [..., r_tail'(3), eq_acc(2), rc_pk(1), r_pk(0)]
+      '2DUP', FN.MULE_PK, 'INVOKE', 'DUP', 'ADD',
+      'SWAP', 'SUB', 'SWAP', 'SUB', FN.P_PK, 'INVOKE', 'DUP', 'ADD', 'ADD', '1ADD', // [..., r_tail'(2), eq_acc(1), term(0)]
+      FN.MULE_PK, 'INVOKE',                                   // [..., r_tail'(1), eq_acc'(0)]
+      'TOALTSTACK', 'TOALTSTACK',                             // alt: [want_mu, mu, bnd96, r_cur', eq_acc', r_tail']
       2, 'PICK', 'SIZE', 'NIP', 'NOT',
     'UNTIL',
     'ROT', 'DROP',                                            // [st'(1), cl'(0)]
-    // Pop r_tail, bnd96, mu, r_cur
-    'FROMALTSTACK', 'FROMALTSTACK', 'FROMALTSTACK', 'FROMALTSTACK', // [st'(5), cl'(4), r_tail(3), bnd96(2), mu(1), r_cur(0)]
-    // Compute eq_v = EVAL_EQ(r_cur, r_tail) -> pk17
-    3, 'PICK', FN.EVAL_EQ, 'INVOKE', ...pk17,                 // [st'(5), cl'(4), r_tail(3), bnd96(2), mu(1), eq_v(0)]
-    // Save r_tail and unpack bnd96 (canonical UNP_EF!)
-    3, 'ROLL', 'TOALTSTACK',                                  // alt: [want_mu, r_tail] | [st'(4), cl'(3), bnd96(2), mu(1), eq_v(0)]
-    // Absorb bnd96 into st' -> st'' (bnd96 is at depth 3 after 4 ROLL!)
-    4, 'ROLL', 3, 'PICK', FN.OBS, 'INVOKE',                   // [cl'(4), bnd96(3), mu(2), eq_v(1), st''(0)]
-    'TOALTSTACK',                                             // alt: [want_mu, r_tail, st'']
-    // Unpack bnd96 -> pL, qL, pR, qR
-    2, 'ROLL', 24, 'SPLIT', 24, 'SPLIT', 24, 'SPLIT',         // [cl'(6), mu(5), eq_v(4), pLB(3), qLB(2), pRB(1), qRB(0)]
-    FN.UNP_EF, 'INVOKE', ...pk17, 'TOALTSTACK',               // qR
-    FN.UNP_EF, 'INVOKE', ...pk17, 'TOALTSTACK',               // pR
-    FN.UNP_EF, 'INVOKE', ...pk17, 'TOALTSTACK',               // qL
-    FN.UNP_EF, 'INVOKE', ...pk17,                             // pL
-    'FROMALTSTACK', 'FROMALTSTACK', 'FROMALTSTACK',           // [cl'(6), mu(5), eq_v(4), pL(3), qL(2), pR(1), qR(0)]
-    // Check cl' == canon(eq_v * (pL*qR + pR*qL + mu * qL*qR))
+    // Pop r_tail, eq_acc, empty r_cur, bnd96, mu
+    'FROMALTSTACK', 'FROMALTSTACK', 'FROMALTSTACK', 'DROP', 'FROMALTSTACK', 'FROMALTSTACK',
+    // Stack: [st'(5), cl'(4), r_tail(3), eq_v(2), bnd96(1), mu(0)]
+    3, 'ROLL', 'TOALTSTACK',                                  // alt: [want_mu, r_tail] | [st'(4), cl'(3), eq_v(2), bnd96(1), mu(0)]
+    4, 'ROLL', 2, 'PICK', FN.OBS, 'INVOKE', 'TOALTSTACK',     // alt: [want_mu, r_tail, st''] | [cl'(3), eq_v(2), bnd96(1), mu(0)]
+    'SWAP', 24, 'SPLIT', 24, 'SPLIT', 24, 'SPLIT',            // [cl'(6), eq_v(5), mu(4), pLB(3), qLB(2), pRB(1), qRB(0)]
+    HFN.UNP_PK_CANON, 'INVOKE', 'TOALTSTACK',                 // qR
+    HFN.UNP_PK_CANON, 'INVOKE', 'TOALTSTACK',                 // pR
+    HFN.UNP_PK_CANON, 'INVOKE', 'TOALTSTACK',                 // qL
+    HFN.UNP_PK_CANON, 'INVOKE',                               // pL
+    'FROMALTSTACK', 'FROMALTSTACK', 'FROMALTSTACK',           // [cl'(6), eq_v(5), mu(4), pL(3), qL(2), pR(1), qR(0)]
+    // Check canon(cl') == eq_v * (pL*qR + pR*qL + mu * qL*qR) (sum < 3*P, no CANON17 needed before MULE_PK!)
     3, 'PICK', 1, 'PICK', FN.MULE_PK, 'INVOKE',               // pL*qR
     2, 'PICK', 4, 'PICK', FN.MULE_PK, 'INVOKE', 'ADD',        // + pR*qL
     3, 'PICK', 2, 'PICK', FN.MULE_PK, 'INVOKE',               // qL*qR
-    7, 'ROLL', FN.MULE_PK, 'INVOKE', 'ADD', FN.CANON17, 'INVOKE', // sum
-    5, 'ROLL', FN.MULE_PK, 'INVOKE',                          // eq_v * sum
-    5, 'ROLL', 'NUMEQUALVERIFY',                              // [pL(3), qL(2), pR(1), qR(0)]
+    6, 'ROLL', FN.MULE_PK, 'INVOKE', 'ADD',                   // sum (< 3*P!)
+    5, 'ROLL', FN.MULE_PK, 'INVOKE',                          // eq_v * sum (canonical!)
+    5, 'ROLL', FN.CANON17, 'INVOKE', 'NUMEQUALVERIFY',        // [pL(3), qL(2), pR(1), qR(0)]
     // Squeeze alpha_k from st'', prepend alpha_24B to r_tail -> r_next
     'FROMALTSTACK',                                           // st''
     FN.SQZ_EF, 'INVOKE',                                      // [pL..qR, st3(3), a0(2), a1(1), a2(0)]
@@ -298,13 +296,11 @@ export function buildM2CoreOpsDefs() {
     4, 'ROLL', 'TOALTSTACK',                                  // alt: [want_mu, st3] | [pL..qR, a0, a1, a2, r_next]
     'TOALTSTACK',                                             // alt: [want_mu, st3, r_next] | [pL(6), qL(5), pR(4), qR(3), a0(2), a1(1), a2(0)]
     ...pk17,                                                  // [pL(4), qL(3), pR(2), qR(1), ak(0)]
-    'DUP', HFN.ONE_M_PK, 'INVOKE',                            // [pL(5), qL(4), pR(3), qR(2), ak(1), om(0)]
-    // Q_next = om*qL + ak*qR
-    4, 'ROLL', 'OVER', FN.MULE_PK, 'INVOKE',                  // [pL(5), pR(4), qR(3), ak(2), om(1), om*qL(0)]
-    3, 'ROLL', 3, 'PICK', FN.MULE_PK, 'INVOKE', 'ADD', FN.CANON17, 'INVOKE', 'TOALTSTACK', // alt: [want_mu, st3, r_next, Q_next]
-    // P_next = om*pL + ak*pR | stack: [pL(3), pR(2), ak(1), om(0)]
-    3, 'ROLL', 'SWAP', FN.MULE_PK, 'INVOKE',                  // [pR(2), ak(1), om*pL(0)]
-    'ROT', 'ROT', FN.MULE_PK, 'INVOKE', 'ADD', FN.CANON17, 'INVOKE', // [P_next]
+    // Q_next = canon(qL + ak*(qR - qL + P_PK)), P_next = canon(pL + ak*(pR - pL + P_PK)) (2 MULE_PKs instead of 4!)
+    'SWAP', 3, 'PICK', 'SUB', FN.P_PK, 'INVOKE', 'ADD',       // [pL(4), qL(3), pR(2), ak(1), qR-qL+P(0)]
+    'OVER', FN.MULE_PK, 'INVOKE', 3, 'ROLL', 'ADD', FN.CANON17, 'INVOKE', 'TOALTSTACK', // alt: [..., Q_next] | [pL(2), pR(1), ak(0)]
+    'SWAP', 2, 'PICK', 'SUB', FN.P_PK, 'INVOKE', 'ADD',       // [pL(2), ak(1), pR-pL+P(0)]
+    FN.MULE_PK, 'INVOKE', 'ADD', FN.CANON17, 'INVOKE',        // [P_next]
     'FROMALTSTACK', 'FROMALTSTACK', 'FROMALTSTACK', 'FROMALTSTACK', // [P_next(4), Q_next(3), r_next(2), st3(1), want_mu(0)]
     'IF',
       // Squeeze mu_next from st3, compute next_claim = P_next + mu_next * Q_next
@@ -359,25 +355,26 @@ export function buildM2CoreOpsDefs() {
     5, 'ROLL', 'DROP', 'FROMALTSTACK',
   );
 
-  // 30. EVAL_EQ (handles ANY k >= 1!): [a_24kB, b_24kB] -> [eq0, eq1, eq2]
+  // 30. EVAL_EQ (handles ANY k >= 1, packed MULE_PK, zero CANON17 in loop!): [a_24kB, b_24kB] -> [eq_pk17]
   def(FN.EVAL_EQ,
-    1, 0, 0, 4, 'ROLL', 4, 'ROLL',                            // [acc(3), a(1), b(0)]
+    1, 'ROT', 'ROT',                                          // [acc_pk=1(2), a(1), b(0)]
     'BEGIN',
       24, 'SPLIT', 'TOALTSTACK', 'SWAP', 24, 'SPLIT', 'TOALTSTACK',
-      HFN.UNPF_FAST, 'INVOKE', 3, 'ROLL', HFN.UNPF_FAST, 'INVOKE',
-      HFN.EQ_STEP, 'INVOKE',
-      FN.MULE, 'INVOKE',
+      ...pk24To17, 'SWAP', ...pk24To17,                       // [acc(2), b_pk(1), a_pk(0)]
+      '2DUP', FN.MULE_PK, 'INVOKE', 'DUP', 'ADD',
+      'SWAP', 'SUB', 'SWAP', 'SUB', FN.P_PK, 'INVOKE', 'DUP', 'ADD', 'ADD', '1ADD',
+      FN.MULE_PK, 'INVOKE',
       'FROMALTSTACK', 'FROMALTSTACK',
       'SIZE', 'NOT',
     'UNTIL',
-    '2DROP',
+    '2DROP',                                                  // [eq_pk17]
   );
 
   // 31. EVAL_SHIFT_T_M2: [x_312B, y_312B] -> [t0, t1, t2]
   //     T(x, y) = (sum_{k=0}^7 eq3(x[0..3])[k] * eq3(y[0..3])[(k+1)&7]) * eq(x[3..13], y[3..13])
   def(FN.EVAL_SHIFT_T_M2,
     72, 'SPLIT', 'TOALTSTACK', 'SWAP', 72, 'SPLIT', 'TOALTSTACK', 'SWAP', // [x_lo(1), y_lo(0)] | alt: [y_hi, x_hi]
-    'FROMALTSTACK', 'FROMALTSTACK', FN.EVAL_EQ, 'INVOKE', ...pk17, 'TOALTSTACK', // alt: [eq_hi_pk]
+    'FROMALTSTACK', 'FROMALTSTACK', FN.EVAL_EQ, 'INVOKE', 'TOALTSTACK', // alt: [eq_hi_pk]
     // Unpack x_lo -> ex[7..0] (ex0 on top)
     'SWAP', 24, 'SPLIT', 24, 'SPLIT', ...pk24To17, 'TOALTSTACK', ...pk24To17, 'TOALTSTACK', ...pk24To17,
     'FROMALTSTACK', 'FROMALTSTACK', HFN.EQ3_PK, 'INVOKE',     // [y_lo(8), ex7(7)..ex0(0)]
@@ -436,9 +433,9 @@ export function buildM2CoreOpsDefs() {
     // 3. wit_part = (1 - z0) * (eq(r_zc, z[1..14]) * cwG + eta * eq(r_sh, z[1..14]) * cwB)
     ops.push(
       ...pk('rzc', 0), ...pk('z', 1), 24, 'SPLIT', 'NIP', 312, 'SPLIT', 'DROP',
-      FN.EVAL_EQ, 'INVOKE', ...pk17, ...pk('cwG', 1), ...mul,
+      FN.EVAL_EQ, 'INVOKE', ...pk('cwG', 1), ...mul,
       ...pk('rsh', 1), ...pk('z', 2), 24, 'SPLIT', 'NIP', 312, 'SPLIT', 'DROP',
-      FN.EVAL_EQ, 'INVOKE', ...pk17, ...pk('cwB', 2), ...mul,
+      FN.EVAL_EQ, 'INVOKE', ...pk('cwB', 2), ...mul,
       ...pk('eta', 2), ...pk24To17, ...mul,
       ...add,
       ...getZ(0, 1), ...om, ...mul,
@@ -641,12 +638,12 @@ export function buildM2AirLeafBody(rootWords) {
   pushVar('isC22', ...pk('o8'), ...pk('x9', 1), ...mul, ...pk('x10_o11_x12', 1), ...mul);
   pushVar('isFinMuxC', ...pk('ac'), ...pk('isC1', 1), ...sub, ...pk('isC21', 1), ...sub);
 
-  pushVar('isS0', ...pk('isQg'), ...pk('o0', 1), ...mul, ...pk('o1', 1), ...mul);
-  pushVar('isS1', ...pk('isQg'), ...pk('x0', 1), ...mul, ...pk('o1', 1), ...mul);
-  pushVar('isS2', ...pk('isQg'), ...pk('o0', 1), ...mul, ...pk('x1', 1), ...mul);
-  pushVar('isS3', ...pk('isQg'), ...pk('x0', 1), ...mul, ...pk('x1', 1), ...mul);
   pushVar('isS02', ...pk('isQg'), ...pk('o0', 1), ...mul);
   pushVar('isS13', ...pk('isQg'), ...pk('x0', 1), ...mul);
+  pushVar('isS0', ...pk('isS02'), ...pk('o1', 1), ...mul);
+  pushVar('isS1', ...pk('isS13'), ...pk('o1', 1), ...mul);
+  pushVar('isS2', ...pk('isS02'), ...pk('x1', 1), ...mul);
+  pushVar('isS3', ...pk('isS13'), ...pk('x1', 1), ...mul);
 
   pushVar('isFin', ...pk('r7'), ...pk('o3', 1), ...mul, ...pk('o4', 1), ...mul);
   pushVar('isIv', ...pk('r7'), ...pk('x3', 1), ...pk('x4', 2), ...add, ...pk('x3', 2), ...pk('x4', 3), ...mul, ...sc(2), ...sub, ...mul);
@@ -735,7 +732,7 @@ export function buildM2AirLeafBody(rootWords) {
 
   pushVar('alPk', ...pk('al'), ...pk24To17);
   ops.push(0);
-  const horner = (termOps) => [...pk('alPk', 1), ...mul, ...termOps, ...add];
+  const horner = (termOps, first = false) => (first ? [...termOps, 'NIP'] : [...pk('alPk', 1), ...mul, ...termOps, 'ADD']);
   const P1 = (name, extra = 0) => pk(name, 1 + extra);
   const N1 = (j, extra = 0) => getNxt(j, 1 + extra);
   const C1 = (c, extra = 0) => getCol(c, 1 + extra);
@@ -790,8 +787,8 @@ export function buildM2AirLeafBody(rootWords) {
     [...acS13, ...P1('c5', 1), 'DUP', 1, ...sub, ...mul, ...mul],
     [...acS02, ...P1('c5', 1), 'DUP', 1, ...sub, ...mul, ...P1('c5', 2), 2, ...sub, ...mul, ...mul],
   ];
-  for (const cOps of airRev) ops.push(...horner(cOps));
-  ops.push(HFN.PK17_TO_24, 'INVOKE', 'TOALTSTACK');
+  for (let idx = 0; idx < airRev.length; idx++) ops.push(...horner(airRev[idx], idx === 0));
+  ops.push(FN.CANON17, 'INVOKE', HFN.PK17_TO_24, 'INVOKE', 'TOALTSTACK');
 
   ops.push(...pk('x2'), ...pk('x3', 1), ...pk('x4', 2), HFN.EQ3_PK, 'INVOKE');
   for (let g = 7; g >= 0; g--) frame.push(`eqG${g}`);
@@ -890,12 +887,13 @@ export function buildM2AirLeafBody(rootWords) {
 
   pushVar('r7x4', ...pk('r7'), ...pk('x4', 1), ...mul);
   pushVar('ep8', ...pk('epBaseR'), ...pk('isQg', 1), ...pk('x0', 2), ...pk('x4', 3), ...add, ...mul, ...add, ...pk('r7x4', 1), ...add);
-  pushVar('s0mS3', ...pk('isQg'), 1, ...pk('x0', 2), ...sub, ...pk('x1', 2), ...sub, ...mul);
-  pushVar('n8', ...pk('ac'), ...pk('s0mS3', 1), ...pk('isFin', 2), ...add, ...mul, ...pk('isC1', 1), ...pk('is248', 2), ...mul, ...add);
+  pushVar('acS0mS3', ...pk('acS0'), ...pk('acS3', 1), ...sub);
+  pushVar('n8', ...pk('acS0mS3'), ...pk('acFin', 1), ...add, ...pk('isC1', 1), ...pk('is248', 2), ...mul, ...add);
+  pushVar('icSlot', ...pk('isQg'), ...pk('ic', 1), ...mul, ...pk('r7', 1), ...pk('iVal', 2), ...pk('x4', 3), ...sc(8), ...add, ...mul, ...add);
   ops.push(
     ...pk('n8', 0), ...pk('n8', 1),
-    ...pk('ac', 2), ...pk('s0mS3', 3), ...mul,
-    ...pk('ac', 3), ...pk('isS0', 4), ...mul, ...pk('isC0', 4), ...pk('isFin', 5), ...pk('is248', 6), ...add, ...mul, ...sub,
+    ...pk('acS0mS3', 2),
+    ...pk('acS0', 3), ...pk('isC0', 4), ...pk('isFin', 5), ...pk('is248', 6), ...add, ...mul, ...sub,
     ...emitEnc5(4, 2,
       [...pk('cVal', 5), ...pk('isC1', 6), ...pk('r7x4', 7), ...mul, ...sub],
       [...pk('ep8', 5)],
@@ -912,7 +910,7 @@ export function buildM2AirLeafBody(rootWords) {
     ...emitEnc5(7, 2,
       [...pk('cVal', 8), ...pk('isC0', 9), ...pk('r7x4', 10), ...mul, ...add],
       [...pk('epBaseR', 8), ...pk('isQg', 9), ...pk('x4', 10), ...mul, ...add, ...pk('r7', 9), ...add],
-      [...pk('isQg', 8), ...pk('ic', 9), ...mul, ...pk('r7', 9), ...pk('iVal', 10), ...pk('x4', 11), ...sc(8), ...add, ...mul, ...add],
+      [...pk('icSlot', 8)],
       [...pk('c2', 8)],
     ),
     HFN.COMBINE4_PK, 'INVOKE',
@@ -920,16 +918,16 @@ export function buildM2AirLeafBody(rootWords) {
   frame.push('P2', 'Q2');
 
   pushVar('c14', ...pk('cVal'), ...pk('r7', 1), ...pk('o4', 2), ...mul, 1, ...pk('isC0', 3), ...add, ...mul, ...add);
-  pushVar('msgWr', ...pk('isFinMuxC'), ...pk('isFin', 1), ...mul, ...pk('isC0', 1), ...pk('isC1', 2), ...add, ...pk('is248', 2), ...mul, ...add);
+  pushVar('msgWr7', ...pk('isFinMuxC'), ...pk('isFin', 1), ...mul, ...pk('isC0', 1), ...pk('isC1', 2), ...add, ...pk('is248', 2), ...mul, ...add, 7, 'MUL', FN.CANON17, 'INVOKE');
   ops.push(
-    0, ...pk('ac', 1), ...pk('isS3', 2), ...pk('isIv', 3), ...add, ...mul, ...sub,
-    ...pk('ac', 1), ...pk('isS3', 2), ...mul, ...pk('isC22', 2), ...pk('c7', 3), ...mul, ...sub,
-    ...pk('ac', 2), ...pk('isS02', 3), ...mul, ...pk('msgWr', 3), 7, 'MUL', FN.CANON17, 'INVOKE', ...sub,
-    0, ...pk('msgWr', 4), 7, 'MUL', FN.CANON17, 'INVOKE', ...sub,
+    0, ...pk('acS3', 1), ...pk('ac', 2), ...pk('isIv', 3), ...mul, ...add, ...sub,
+    ...pk('acS3', 1), ...pk('isC22', 2), ...pk('c7', 3), ...mul, ...sub,
+    ...pk('acS02', 2), ...pk('msgWr7', 3), ...sub,
+    0, ...pk('msgWr7', 4), ...sub,
     ...emitEnc5(4, 2,
       [...pk('cVal', 5)],
       [...pk('isQg', 5), ...pk('epochIn', 6), 1, ...add, ...mul],
-      [...pk('isQg', 5), ...pk('ic', 6), ...mul, ...pk('r7', 6), ...pk('iVal', 7), ...pk('x4', 8), ...sc(8), ...add, ...mul, ...add],
+      [...pk('icSlot', 5)],
       [...pk('yRec', 5)],
     ),
     ...emitEnc4(5, [1], [...pk('uR7', 6)], [8, ...pk('isC22', 7), ...pk('b4Val', 8), 8, ...sub, ...mul, ...add], [...pk('c4', 6)]),
@@ -947,7 +945,7 @@ export function buildM2AirLeafBody(rootWords) {
 
   const groupTerm = (g, ex, wA, wB) => [
     ...pk(wA, ex), ...pk(wB, ex + 1), ...mul,
-    ...pk(`P${g}`, ex + 1), ...pk(`Q${g}`, ex + 2), ...pk('lamPk', ex + 3), ...mul, ...add,
+    ...pk(`P${g}`, ex + 1), ...pk(`Q${g}`, ex + 2), ...pk('lamPk', ex + 3), ...mul, 'ADD',
     ...mul,
   ];
   ops.push(

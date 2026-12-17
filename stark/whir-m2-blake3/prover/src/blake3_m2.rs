@@ -177,6 +177,38 @@ impl PublicInputs {
         }
         out
     }
+
+    /// 12 canonical M2 public values: ROOT[4 x u64le] || NF[4 x u64le] || CTX[4 x u56le].
+    pub fn to_u64_lanes(&self) -> [u64; 12] {
+        let rb = words_to_bytes32(&self.root);
+        let nb = words_to_bytes32(&self.nf);
+        let mut out = [0u64; 12];
+        for k in 0..4 {
+            out[k] = u64::from_le_bytes(rb[8 * k..8 * k + 8].try_into().unwrap());
+            out[4 + k] = u64::from_le_bytes(nb[8 * k..8 * k + 8].try_into().unwrap());
+            out[8 + k] = self.ctx[k].0;
+        }
+        out
+    }
+
+    pub fn from_u64_lanes(lanes: &[u64; 12]) -> Result<Self, String> {
+        let mut rb = [0u8; 32];
+        let mut nb = [0u8; 32];
+        let mut ctx = [F::ZERO; 4];
+        for k in 0..4 {
+            rb[8 * k..8 * k + 8].copy_from_slice(&lanes[k].to_le_bytes());
+            nb[8 * k..8 * k + 8].copy_from_slice(&lanes[4 + k].to_le_bytes());
+            if lanes[8 + k] >= (1u64 << 56) {
+                return Err(format!("CTX[{}] >= 2^56", k));
+            }
+            ctx[k] = F(lanes[8 + k]);
+        }
+        Ok(Self {
+            root: bytes32_to_words(&rb),
+            nf: bytes32_to_words(&nb),
+            ctx,
+        })
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -192,44 +224,113 @@ pub struct M2Witness {
     pub outputs: [[u32; 8]; N_COMPS],
 }
 
-fn hash_tag_words(tag: &[u8], a: u64, b: u64) -> [u32; 8] {
-    let mut buf = Vec::with_capacity(tag.len() + 16);
+pub const M2_TREE_SEED_DOMAIN: &[u8] = b"verifier.cash/stark/private-spend-blake3/tree/v1";
+pub const M2_NOTE_COUNT: usize = 1024;
+pub const M2_TREE_DEPTH: usize = 20;
+pub const M2_SUBTREE_DEPTH: usize = 10;
+
+fn sha256_tagged(seed: &[u8; 32], tag: &[u8], idx: u32) -> [u8; 32] {
+    let mut buf = Vec::with_capacity(32 + tag.len() + 4);
+    buf.extend_from_slice(seed);
     buf.extend_from_slice(tag);
-    buf.extend_from_slice(&a.to_le_bytes());
-    buf.extend_from_slice(&b.to_le_bytes());
-    bytes32_to_words(&sha256(&buf))
+    buf.extend_from_slice(&idx.to_le_bytes());
+    sha256(&buf)
 }
 
-/// Deterministic depth-20 Merkle private-spend witness generator (matches M1 tree/note pattern).
+#[inline(always)]
+fn blake3_pair(left: &[u32; 8], right: &[u32; 8], flags: u32) -> [u32; 8] {
+    let mut blk = [0u32; 16];
+    blk[0..8].copy_from_slice(left);
+    blk[8..16].copy_from_slice(right);
+    blake3_compress(&BLAKE3_IV, &blk, 0, 64, flags)
+}
+
+/// Deterministic depth-20 sparse BLAKE3 benchmark Merkle tree T_t (1,024 notes).
+/// Matches `zk-verifier-bench/src/stark/m2.ts` bit-for-bit: every note 0..1023 of tree `tree_id`
+/// proves membership against the EXACT SAME Merkle root `ROOT_{tree_id}`!
 pub fn build_m2_witness(tree_id: u64, note_idx: u64) -> M2Witness {
-    let sk = hash_tag_words(b"m2-blake3-sk", tree_id, note_idx);
-    let note_rand = hash_tag_words(b"m2-blake3-rand", tree_id, note_idx);
-    let mut sibs = [[0u32; 8]; 20];
-    let mut dirs = [0u8; 20];
-    for d in 0..20 {
-        dirs[d] = ((note_idx >> d) & 1) as u8;
-        sibs[d] = hash_tag_words(b"m2-blake3-sib", tree_id * 32 + (d as u64), note_idx ^ (1u64 << d));
+    assert!((note_idx as usize) < M2_NOTE_COUNT, "note_idx {} >= {}", note_idx, M2_NOTE_COUNT);
+    let mut seed_in = Vec::with_capacity(M2_TREE_SEED_DOMAIN.len() + 4);
+    seed_in.extend_from_slice(M2_TREE_SEED_DOMAIN);
+    seed_in.extend_from_slice(&(tree_id as u32).to_le_bytes());
+    let seed = sha256(&seed_in);
+
+    let mut empty_subtrees = [[0u32; 8]; M2_TREE_DEPTH + 1];
+    for d in 0..M2_TREE_DEPTH {
+        empty_subtrees[d + 1] = blake3_pair(&empty_subtrees[d], &empty_subtrees[d], comp_flags(2));
+    }
+
+    let mut sub_roots = vec![[0u32; 8]; M2_NOTE_COUNT];
+    let mut target_sk = [0u32; 8];
+    let mut target_rand = [0u32; 8];
+    let mut target_cm = [0u32; 8];
+    let mut target_nf = [0u32; 8];
+    let mut target_low = 0u32;
+
+    for i in 0..M2_NOTE_COUNT {
+        let sk = bytes32_to_words(&sha256_tagged(&seed, b"sk", i as u32));
+        let note_rand = bytes32_to_words(&sha256_tagged(&seed, b"rand", i as u32));
+        let pos_h = sha256_tagged(&seed, b"pos", i as u32);
+        let low = u32::from_le_bytes(pos_h[0..4].try_into().unwrap()) & ((1u32 << M2_SUBTREE_DEPTH) - 1);
+        let cm = blake3_pair(&sk, &note_rand, comp_flags(0));
+        if i == note_idx as usize {
+            target_sk = sk;
+            target_rand = note_rand;
+            target_cm = cm;
+            target_nf = blake3_pair(&sk, &cm, comp_flags(1));
+            target_low = low;
+        }
+        let mut cur = cm;
+        for d in 0..M2_SUBTREE_DEPTH {
+            cur = if ((low >> d) & 1) == 0 {
+                blake3_pair(&cur, &empty_subtrees[d], comp_flags(2))
+            } else {
+                blake3_pair(&empty_subtrees[d], &cur, comp_flags(2))
+            };
+        }
+        sub_roots[i] = cur;
+    }
+
+    let mut top_levels: Vec<Vec<[u32; 8]>> = Vec::with_capacity(M2_TREE_DEPTH - M2_SUBTREE_DEPTH + 1);
+    top_levels.push(sub_roots);
+    for d in 0..(M2_TREE_DEPTH - M2_SUBTREE_DEPTH) {
+        let prev = &top_levels[d];
+        let mut next = Vec::with_capacity(prev.len() / 2);
+        for j in (0..prev.len()).step_by(2) {
+            next.push(blake3_pair(&prev[j], &prev[j + 1], comp_flags(2)));
+        }
+        top_levels.push(next);
+    }
+
+    let mut sibs = [[0u32; 8]; M2_TREE_DEPTH];
+    let mut dirs = [0u8; M2_TREE_DEPTH];
+    for d in 0..M2_SUBTREE_DEPTH {
+        dirs[d] = ((target_low >> d) & 1) as u8;
+        sibs[d] = empty_subtrees[d];
+    }
+    let mut top_idx = note_idx as usize;
+    for d in 0..(M2_TREE_DEPTH - M2_SUBTREE_DEPTH) {
+        dirs[M2_SUBTREE_DEPTH + d] = (top_idx & 1) as u8;
+        sibs[M2_SUBTREE_DEPTH + d] = top_levels[d][top_idx ^ 1];
+        top_idx >>= 1;
     }
 
     let mut blk0 = [0u32; 16];
-    blk0[0..8].copy_from_slice(&sk);
-    blk0[8..16].copy_from_slice(&note_rand);
-    let cm = blake3_compress(&BLAKE3_IV, &blk0, 0, 64, comp_flags(0));
-
+    blk0[0..8].copy_from_slice(&target_sk);
+    blk0[8..16].copy_from_slice(&target_rand);
     let mut blk1 = [0u32; 16];
-    blk1[0..8].copy_from_slice(&sk);
-    blk1[8..16].copy_from_slice(&cm);
-    let nf = blake3_compress(&BLAKE3_IV, &blk1, 0, 64, comp_flags(1));
+    blk1[0..8].copy_from_slice(&target_sk);
+    blk1[8..16].copy_from_slice(&target_cm);
 
     let mut blocks = [[0u32; 16]; N_COMPS];
     let mut outputs = [[0u32; 8]; N_COMPS];
     blocks[0] = blk0;
-    outputs[0] = cm;
+    outputs[0] = target_cm;
     blocks[1] = blk1;
-    outputs[1] = nf;
+    outputs[1] = target_nf;
 
-    let mut cur = cm;
-    for d in 0..20 {
+    let mut cur = target_cm;
+    for d in 0..M2_TREE_DEPTH {
         let mut blk = [0u32; 16];
         if dirs[d] == 0 {
             blk[0..8].copy_from_slice(&cur);
@@ -243,8 +344,19 @@ pub fn build_m2_witness(tree_id: u64, note_idx: u64) -> M2Witness {
         outputs[2 + d] = cur;
     }
     let root = cur;
+    assert_eq!(root, top_levels[M2_TREE_DEPTH - M2_SUBTREE_DEPTH][0], "Merkle path root mismatch!");
 
-    M2Witness { sk, note_rand, sibs, dirs, cm, nf, root, blocks, outputs }
+    M2Witness {
+        sk: target_sk,
+        note_rand: target_rand,
+        sibs,
+        dirs,
+        cm: target_cm,
+        nf: target_nf,
+        root,
+        blocks,
+        outputs,
+    }
 }
 
 /// Shift bijection: cyclic +1 mod 8 on bits 0..2, identity on bits 3..12.

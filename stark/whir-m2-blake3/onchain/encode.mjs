@@ -18,7 +18,7 @@ const arg = (flag, def) => {
 const metaPath = arg('--meta', null);
 const outDir = arg('--out-dir', path.join(__dirname, 'out'));
 let rootWords = [0x11111111, 0x22222222, 0x33333333, 0x44444444, 0x55555555, 0x66666666, 0x77777777, 0x88888888];
-let cfg = {foldPow: 27, queryPow: 28};
+let cfg = {foldPow: [21, 27, 21], queryPow: [28, 28, 27]};
 
 if (metaPath) {
   const meta = JSON.parse(fs.readFileSync(metaPath, 'utf8'));

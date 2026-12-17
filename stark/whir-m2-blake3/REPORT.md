@@ -1,32 +1,27 @@
 # `whir-m2-blake3`: 100% Hash-Only (Zero Poseidon2) Post-Quantum Private-Spend STARK on BCH-2026
 
-A complete, end-to-end, zero-dependency Rust prover (native + `wasm32-wasip1` SIMD128) and BCH-2026 CashVM on-chain verifier for a **100% standard unmodified BLAKE3** depth-20 Merkle private-spend statement (`M2-BLAKE3`) — **zero Poseidon2, zero algebraic hash assumptions, full B1–B3 zero-knowledge, 128-bit conservative & standard Johnson soundness**, verifying inside **ONE single standard BCH-2026 transaction (`93,362 B <= 100,000 B`)**.
+A complete, end-to-end, zero-dependency Rust prover (native + `wasm32-wasip1` 4-way SIMD128) and BCH-2026 CashVM on-chain verifier for a **100% standard unmodified BLAKE3** depth-20 Merkle private-spend statement (`private-spend-blake3/M2`) — **zero Poseidon2, zero algebraic hash assumptions, full B1–B3 zero-knowledge, 128-bit conservative & standard Johnson soundness**, verifying inside **ONE single 11-input standard BCH-2026 transaction (`88,166–88,391 B <= 100,000 B`, `89,161 B` benchmark score, `sizeConstant: true`, `0 B` malleability)**.
 
 ---
 
 ## 1. Executive Summary (Verified Measurements)
 
-| Metric | 128-Bit Production (`fold=27, query=28`) | Fast Dev (`pow=8`) | BCH-2026 Limit / Target |
-|---|---|---|---|
-| **Statement** | Depth-20 standard 64-byte **BLAKE3** private-spend (`22` compressions: note commitment + nullifier `NF` + 20-level Merkle path to `ROOT`, bound to CashToken `CTX`) | Same | Zero Poseidon2 |
-| **Soundness (`whir_bits.py`)** | **`128.31` bits** conservative / **`128.80` bits** standard (`129.41` DKT26; `meetsFloor: True`) | Dev mode (`pow=8`) | `>= 128.0` bits both |
-| **Zero-Knowledge** | Full **B1–B3** (16 B leaf salts, independent AIR/Shift & unforgeable `TAG_BLIND=4` GKR-LogUp row blinding, Libra fold masks) | Same | Full B1–B3 ZK |
-| **Total BCH-2026 Transaction** | **`93,362 B`** (`91.17 KB`) | `92,827 B` (`90.65 KB`) | `<= 100,000 B` (1 std tx) |
-| **Benchmark Score (`tx + 12·|R|`)** | **`94,202 B`** | `93,667 B` | 1 standard BCH tx |
-| **Inputs** | **`12`** (all sharing identical `70 B` P2S locking bytecode `R`) | `12` | Standard P2S |
-| **Locking Bytecode `R`** | **`70 B`** | `70 B` | `<= 201 B` |
-| **Code Blobs (`IN 1` / `IN 2`)** | `CODE_CORE = 9,259 B` (raw `11,390 B`) / `CODE_AIR = 5,516 B` | `9,268 B` / `5,516 B` | `<= 10,000 B` each |
-| **Max Input Unlocking Size** | **`9,551 B`** (`IN 0 HEAD`) | `9,551 B` | `<= 10,000 B` |
-| **Max Op-Cost (`bchStdPatched`)** | **`98.64%`** (`IN 0 HEAD`; BCHN 29.1.0 `OP_DEFINE` billing) | `98.60%` | `<= 100.00%` |
-| **Max Hash Iterations** | **`15.9%`** (`IN 10 TREE-2p0`, `429 / 2,703`) | `16.0%` | `<= 100.0%` |
-| **Transaction Malleability** | **`0 B`** (every zero-pad & stack item exact-checked) | `0 B` | `0 B` |
-| **Proof Size (raw binary)** | **`64,846 B`** (`gkr=9,000`, `outer=3,480`, `whir_meta=1,144`, `fp=3,072`, `trees=48,150`) | `64,142 B` | — |
-| **Native Rust Prover (1-thread / 8-core PoW)** | **`45.08 s`** (incl. 12×27b + 3×28b PoW); **`0.80 ms`** native verify | **`3.70–5.05 s`** prove; **`0.74–1.28 ms`** verify | — |
-| **Prover Peak RSS** | **`700.7 MB`** (streaming Merkle Drop-Tree-0) | **`700.7 MB`** | `<= 3,000 MB` |
-| **WASM (`wasm32-wasip1` SIMD128)** | Binary **`1,227,606 B`** (`1.17 MB`), zero external crates | **`64.97 s`** prove / **`8.92 ms`** verify (`node:wasi`, **bit-exact match with native**) | Clean WASM build |
-| **All 4 BCH-2026 VMs** | **`bchStd`, `bchCons`, `bchStdPatched`, `bchConsPatched`: ALL PASS** | ALL PASS | 4/4 VMs |
-| **Unmodified BCHN v29.1.0 Regtest** | **PASS (`-acceptnonstdtxn=0`, `upgrade12=0`, `par=1`)** — mempool accepted, mined & block-connected; **median `40.91 ms`** single-thread verify (`min 28.44 ms`, `max 46.73 ms`, 5 reps); **5/5** tampers rejected | Verified via `--dry-run` | Real BCHN v29.1.0 |
-| **Adversarial Tamper Suites** | **12/12** Rust native + **34/34** CashVM + **5/5** real BCHN v29.1.0 (policy & consensus) | **100% REJECTED** | 0 false accepts |
+| Metric | 128-Bit Production (`fold=[21,27,21], query=[28,28,27]`) | BCH-2026 Limit / Target |
+|---|---|---|
+| **Statement** | `private-spend-blake3/M2`: Depth-20 unmodified 64-byte **BLAKE3** private-spend (`22` compressions: note commitment + nullifier `NF` + 20-level Merkle path to `ROOT`, bound to CashToken `CTX`) | Zero Poseidon2 |
+| **Soundness (`whir_bits.py 0.4.0-draft`)** | **`128.31` bits** conservative / **`128.42` bits** standard (`129.00` DKT26; `128.00` overall; `meetsFloor: True`) | `>= 128.0` bits both |
+| **Zero-Knowledge** | Full **B1–B3** (16 B leaf salts, independent AIR/Shift & unforgeable `TAG_BLIND=4` GKR-LogUp row blinding, Libra fold masks) | Full B1–B3 ZK |
+| **Benchmark Score (`tx + 11·\|R\|`, worst of 40 runs)** | **`89,161 B`** (`87.07 KB`, CashToken statement `public/03`; non-token `89,035–89,079 B`; **`sizeConstant: true`**) | `<= 100,000 B` (1 std tx) |
+| **Inputs** | **`11`** (all sharing identical `70 B` P2S locking bytecode `R`) | Standard P2S |
+| **Locking Bytecode `R`** | **`70 B`** | `<= 201 B` |
+| **Code Blobs (`IN 1` / `IN 2`)** | `CODE_CORE = 9,399 B` (raw `11,710 B`) / `CODE_AIR = 5,329 B` | `<= 10,000 B` each |
+| **Max Input Unlocking Size** | **`9,551 B`** (`IN 0 HEAD`, constant across all 40 runs) | `<= 10,000 B` |
+| **Max Op-Cost (`bchStdPatched`, 40 runs)** | **`98.72%`** (BCHN 29.1.0 `OP_DEFINE` billing) | `<= 100.00%` |
+| **Max Hash Iterations (40 runs)** | **`580`** (`15.2%` of budget) | `<= 100.0%` |
+| **Transaction Malleability** | **`0 B`** (all pads & constant-width sibling buffers exact-checked) | `0 B` |
+| **WASM Prover (`prover.wasm`)** | **`1,198,420 B`** (`1.14 MiB`, `wasm32-wasip1` `+simd128` for PoW & Merkle SHA-256) | `<= 8,000,000 B` |
+| **6-Gate `zk-verifier-bench` Pre-Check (40 runs)** | **`G-accept` (40/40), `G-standard`, `G-opcost`, `G-chain` (1,744/1,744), `G-reject` (67,745/67,745 incl. 10/10 defects), `G-security`: ALL PASS** | 6/6 gates PASS |
+| **All 4 BCH-2026 VMs (`test-tx.mjs`)** | **`bchStd`, `bchCons`, `bchStdPatched`, `bchConsPatched`: 3/3 honest (11/11 inputs × 4 VMs) PASS, 34/34 tampers REJECTED** | 4/4 VMs |
 
 ---
 

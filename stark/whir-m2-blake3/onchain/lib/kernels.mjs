@@ -517,25 +517,25 @@ export function buildCoreDefs() {
     'FROMALTSTACK',                                         // [9_h, final_pk, u]
   );
 
-  // 25. EVAL_EQ_POW_BASE (1-OP_MUL packed MULE_PK): [u_base, z_blob_24mB] -> [eq_pk17]
-  //     Evaluates prod_{b=0}^{m-1} ((1 - u^{2^b}) + (2*u^{2^b} - 1) * z_b) in packed 17B-slot F_{p^3}!
+  // 25. EVAL_EQ_POW_BASE (hoisted z_0..z_{m-1}, 1-OP_MUL packed MULE_PK, skips b=0 MULE_PK):
+  //     Stack in:  [z_0_pk(m+1), ..., z_{m-1}_pk(2), m(1), u_base(0)] (m >= 2)
+  //     Stack out: [z_0_pk(m), ..., z_{m-1}_pk(1), eq_pk17(0)]
   def(FN.EVAL_EQ_POW_BASE,
-    1, 'ROT', 'ROT',                                         // [acc_pk=1(2), u(1), z_blob(0)]
+    'DUP', 'DUP', 'ADD', P - 1n, 'ADD', P, 'MOD',             // [z.., m(2), u(1), s(0)]
+    2, 'PICK', 2, 'ADD', 'PICK', 'MUL',                       // s * z_0_pk
+    'OVER', P + 1n, 'SWAP', 'SUB', 'ADD', FN.CANON17, 'INVOKE', // [z.., m(2), u(1), acc(0)]
+    'SWAP', 'DUP', 'MUL', P, 'MOD',                           // [z.., m(2), acc(1), u'(0)]
+    'ROT', '1SUB',                                            // [z.., acc(2), u'(1), k=m-1(0)]
     'BEGIN',
-      24, 'SPLIT', 'TOALTSTACK',                             // alt: [z_rem] | [acc_pk(2), u(1), zb_24B(0)]
-      8, 'SPLIT', 8, 'SPLIT',
-      B0, 'CAT', 'SWAP', Z9, 'CAT', 'SWAP', 'CAT',
-      'SWAP', Z9, 'CAT', 'SWAP', 'CAT', 'BIN2NUM',           // [acc_pk(2), u(1), z_pk(0)]
-      'OVER', 'DUP', 'ADD', P - 1n, 'ADD', P, 'MOD',         // [acc_pk(3), u(2), z_pk(1), s(0)]
-      'MUL',                                                 // [acc_pk(2), u(1), s*z_pk(0)]
-      'OVER', P + 1n, 'SWAP', 'SUB', 'ADD',                  // [acc_pk(2), u(1), s*z_pk+(P+1-u)(0)]
-      FN.CANON17, 'INVOKE',                                  // [acc_pk(2), u(1), t_pk(0)]
-      'SWAP', 'DUP', 'MUL', P, 'MOD', 'TOALTSTACK',          // alt: [z_rem, u'] | [acc_pk(1), t_pk(0)]
-      FN.MULE_PK, 'INVOKE',                                  // [acc_pk'(0)]
-      'FROMALTSTACK', 'FROMALTSTACK',                        // [acc_pk'(2), u'(1), z_rem(0)]
-      'SIZE', 'NOT',
+      'OVER', 'DUP', 'ADD', P - 1n, 'ADD', P, 'MOD',          // [z.., acc(3), u(2), k(1), s(0)]
+      'OVER', 3, 'ADD', 'PICK', 'MUL',                        // s * z_{m-k}_pk
+      2, 'PICK', P + 1n, 'SWAP', 'SUB', 'ADD', FN.CANON17, 'INVOKE', // [z.., acc(3), u(2), k(1), t(0)]
+      'SWAP', 'TOALTSTACK',                                   // alt: [k] | [z.., acc(2), u(1), t(0)]
+      'SWAP', 'DUP', 'MUL', P, 'MOD', 'TOALTSTACK',           // alt: [k, u'] | [z.., acc(1), t(0)]
+      FN.MULE_PK, 'INVOKE',                                   // [z.., acc'(0)]
+      'FROMALTSTACK', 'FROMALTSTACK', '1SUB', 'DUP', 'NOT',   // [z.., acc'(2), u'(1), k-1(0), done]
     'UNTIL',
-    '2DROP',                                                 // [acc_pk]
+    '2DROP',                                                  // [z.., acc_pk]
   );
 
   // 19. PACK_FP: [a_final_3072B] -> [c0_pk, ..., c127_pk]

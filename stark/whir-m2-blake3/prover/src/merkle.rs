@@ -43,8 +43,27 @@ impl MerkleTree {
                     });
                 }
             } else {
-                for idx in 0..next_len {
-                    next[idx] = sha256_pair(&prev[2 * idx], &prev[2 * idx + 1]);
+                #[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
+                {
+                    let mut idx = 0;
+                    while idx + 4 <= next_len {
+                        let out4 = crate::sha256::sha256_pair_4x(&prev[2 * idx..2 * idx + 8]);
+                        next[idx] = out4[0];
+                        next[idx + 1] = out4[1];
+                        next[idx + 2] = out4[2];
+                        next[idx + 3] = out4[3];
+                        idx += 4;
+                    }
+                    while idx < next_len {
+                        next[idx] = sha256_pair(&prev[2 * idx], &prev[2 * idx + 1]);
+                        idx += 1;
+                    }
+                }
+                #[cfg(not(all(target_arch = "wasm32", target_feature = "simd128")))]
+                {
+                    for idx in 0..next_len {
+                        next[idx] = sha256_pair(&prev[2 * idx], &prev[2 * idx + 1]);
+                    }
                 }
             }
             layers.push(next);

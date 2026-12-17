@@ -140,24 +140,36 @@ export function bitrev(x, bits) {
   return r;
 }
 
+export function normPow3(v) {
+  return Array.isArray(v) ? v : [v, v, v];
+}
+
 export function domainHeader(cfg) {
+  const fp = normPow3(cfg.foldPow);
+  const qp = normPow3(cfg.queryPow);
   const h = new Uint8Array(32);
-  h.set(Buffer.from('whir-m2-blake3v1'), 0);
-  h[16] = M0;
-  h[17] = LB0;
-  h[18] = K0;
-  h[19] = K1;
-  h[20] = K2;
-  h[21] = Q0;
-  h[22] = Q1;
-  h[23] = Q2;
-  h[24] = M_FINAL;
-  h[25] = GKR_DEPTH;
-  h[26] = DEG_ZC;
-  h[27] = SALT_BYTES;
-  h[28] = ZK_FLAGS;
-  h[29] = cfg.foldPow;
-  h[30] = cfg.queryPow;
+  h.set(Buffer.from('whir-m2-b3'), 0);
+  h[10] = M0;
+  h[11] = LB0;
+  h[12] = K0;
+  h[13] = K1;
+  h[14] = K2;
+  h[15] = Q0;
+  h[16] = Q1;
+  h[17] = Q2;
+  h[18] = M_FINAL;
+  h[19] = GKR_DEPTH;
+  h[20] = DEG_ZC;
+  h[21] = SALT_BYTES;
+  h[22] = ZK_FLAGS;
+  h[23] = fp[0];
+  h[24] = fp[1];
+  h[25] = fp[2];
+  h[26] = qp[0];
+  h[27] = qp[1];
+  h[28] = qp[2];
+  h[29] = 0x02;
+  h[30] = 0x00;
   h[31] = 0x01;
   return h;
 }
@@ -736,7 +748,7 @@ export function parseM2Proof(proofBytes, pubIn, cfg) {
   let qCur = efAdd(efMul(efSub(efOne(), alpha0), ql0), efMul(alpha0, qr0));
   let gkrClaim = efAdd(pCur, efMul(mu, qCur));
 
-  let handoff0 = null; // state right after layer 10 (before layer 11!)
+  let handoff0 = null; // state right after layer 11 (before layer 12!)
   for (let k = 1; k < GKR_DEPTH; k++) {
     const layerStart = pos;
     const rTail = [];
@@ -764,7 +776,7 @@ export function parseM2Proof(proofBytes, pubIn, cfg) {
       mu = tr.squeezeEF();
       gkrClaim = efAdd(pCur, efMul(mu, qCur));
     }
-    if (k === 10) {
+    if (k === 11) {
       handoff0 = {
         st: Uint8Array.from(tr.st),
         claim: gkrClaim,
@@ -810,16 +822,18 @@ export function parseM2Proof(proofBytes, pubIn, cfg) {
   const eta = tr.squeezeEF();
 
   // R0
+  const fp = normPow3(cfg.foldPow);
+  const qp = normPow3(cfg.queryPow);
   const alphas0 = [];
   for (let j = 0; j < K0; j++) {
     tr.observe(take(48));
-    if (cfg.foldPow > 0 && !tr.verifyPow(cfg.foldPow, take(8))) throw new Error(`R0 fold PoW ${j} failed`);
+    if (fp[0] > 0 && !tr.verifyPow(fp[0], take(8))) throw new Error(`R0 fold PoW ${j} failed`);
     alphas0.push(tr.squeezeEF());
   }
   const rt1 = take(32); tr.observe(rt1);
   const zOod0 = tr.squeezeEF();
   const yOod0 = readEF(take(24), 0); tr.observe(encodeEF(yOod0));
-  if (cfg.queryPow > 0 && !tr.verifyPow(cfg.queryPow, take(8))) throw new Error('R0 query PoW failed');
+  if (qp[0] > 0 && !tr.verifyPow(qp[0], take(8))) throw new Error('R0 query PoW failed');
   const q0Raw = tr.squeezeQueries(Q0, (1 << TREE_H) - 1);
   const q0Unique = [...new Set(q0Raw)].sort((a, b) => a - b);
   const gamma0 = tr.squeezeEF();
@@ -828,13 +842,13 @@ export function parseM2Proof(proofBytes, pubIn, cfg) {
   const alphas1 = [];
   for (let j = 0; j < K1; j++) {
     tr.observe(take(48));
-    if (cfg.foldPow > 0 && !tr.verifyPow(cfg.foldPow, take(8))) throw new Error(`R1 fold PoW ${j} failed`);
+    if (fp[1] > 0 && !tr.verifyPow(fp[1], take(8))) throw new Error(`R1 fold PoW ${j} failed`);
     alphas1.push(tr.squeezeEF());
   }
   const rt2 = take(32); tr.observe(rt2);
   const zOod1 = tr.squeezeEF();
   const yOod1 = readEF(take(24), 0); tr.observe(encodeEF(yOod1));
-  if (cfg.queryPow > 0 && !tr.verifyPow(cfg.queryPow, take(8))) throw new Error('R1 query PoW failed');
+  if (qp[1] > 0 && !tr.verifyPow(qp[1], take(8))) throw new Error('R1 query PoW failed');
   const q1Raw = tr.squeezeQueries(Q1, (1 << TREE_H) - 1);
   const q1Unique = [...new Set(q1Raw)].sort((a, b) => a - b);
   const gamma1 = tr.squeezeEF();
@@ -843,14 +857,14 @@ export function parseM2Proof(proofBytes, pubIn, cfg) {
   const alphas2 = [];
   for (let j = 0; j < K2; j++) {
     tr.observe(take(48));
-    if (cfg.foldPow > 0 && !tr.verifyPow(cfg.foldPow, take(8))) throw new Error(`R2 fold PoW ${j} failed`);
+    if (fp[2] > 0 && !tr.verifyPow(fp[2], take(8))) throw new Error(`R2 fold PoW ${j} failed`);
     alphas2.push(tr.squeezeEF());
   }
   const fpOffInPostGkr = pos - postGkrStart;
   const fpoly = take(FINAL_LEN * 24); tr.observe(fpoly);
   const alphaFin = [];
   for (let j = 0; j < M_FINAL; j++) { tr.observe(take(48)); alphaFin.push(tr.squeezeEF()); }
-  if (cfg.queryPow > 0 && !tr.verifyPow(cfg.queryPow, take(8))) throw new Error('R2 query PoW failed');
+  if (qp[2] > 0 && !tr.verifyPow(qp[2], take(8))) throw new Error('R2 query PoW failed');
   const q2Raw = tr.squeezeQueries(Q2, (1 << TREE_H) - 1);
   const q2Unique = [...new Set(q2Raw)].sort((a, b) => a - b);
 

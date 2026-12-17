@@ -13,44 +13,51 @@ import {
 import {buildM2CoreOpsDefs, buildM2AirLeafBody, HFN} from './lib/m2_ops.mjs';
 import {compactProgram} from './lib/compact.mjs';
 import {
-  P, sha256, u32le, encodeEF, efAdd, efMul, efSq, efZero,
+  P, sha256, u32le, encodeEF, efAdd, efMul, efSq, efZero, normPow3,
   fPow, evalEqJS, evalFinalMleJS, powVecBase, parseM2Proof, shardPrunedMultiproof, domainHeader,
   LOG_ROWS, K0, K1, K2, Q0, Q1, Q2, TREE_H, M1, M2, M_FINAL, DEG_ZC, N_COLS, N_NEXT,
 } from './lib/js_ref.mjs';
 
 const B0 = Uint8Array.of(0);
-export const N_INPUTS = 12;
+export const N_INPUTS = 11;
 export const SHARED_PREF_LEN = 1496;
-export const HANDOFF0_LEN = 344;
-export const HANDOFF1_LEN = 440;
+export const HANDOFF0_LEN = 368; // after GKR layer 11: st(32) || claim(24) || mu(24) || r(12*24)
+export const HANDOFF1_LEN = 440; // after GKR layer 14: st(32) || r_leaf(15*24) || P_leaf(24) || Q_leaf(24)
 
-export const Q0_SHARDS = [9, 9]; // IN 5, 6, 7
-export const Q1_SHARDS = [9];    // IN 8, 9
-export const Q2_SHARDS = [7];    // IN 10, 11
+export const Q0_SHARDS = [9, 9]; // IN 4, 5, 6 (9, 9, 8 leaves)
+export const Q1_SHARDS = [9];    // IN 7, 8    (9, 8 leaves)
+export const Q2_SHARDS = [7];    // IN 9, 10   (7, 7 leaves; IN 10 also runs GKR L12..14!)
 
-export const DEFAULT_GKR_PADS = [3250, 2450];
-export const DEFAULT_AIR_PAD = 250;
-export const DEFAULT_T0_PAD = 1250;
+// Exact mathematical worst-case pruned Merkle sibling byte lengths in height-22 binary trees:
+//   9 leaves -> max 169 sibs = 5,408 B; 8 leaves -> max 152 sibs = 4,864 B; 7 leaves -> max 134 sibs = 4,288 B.
+// Guarantees 100% mathematical sizeConstant: true and 0 B malleability across every possible proof!
+export const T0_SIB_PAD_TARGETS = [5408, 5408, 4864];
+export const T1_SIB_PAD_TARGETS = [5408, 4864];
+export const T2_SIB_PAD_TARGET = 4288;
+
+export const DEFAULT_GKR_PAD = 1750;
+export const DEFAULT_AIR_PAD = 60;
 
 const ROLE_HEAD     = 60;
 const ROLE_CODE_W0  = 61;
 const ROLE_CODE_AIR = 62;
 const ROLE_GKR0     = 63;
-const ROLE_GKR1     = 64;
 const ROLE_T0       = 65;
 const ROLE_T1       = 66;
 const ROLE_T2       = 67;
 
-export function headOffsets(foldPow, queryPow) {
-  const fp = foldPow > 0 ? 8 : 0;
-  const qp = queryPow > 0 ? 8 : 0;
+export function headOffsets(foldPowIn, queryPowIn) {
+  const fpArr = normPow3(foldPowIn);
+  const qpArr = normPow3(queryPowIn);
+  const fp = (i) => (fpArr[i] > 0 ? 8 : 0);
+  const qp = (i) => (qpArr[i] > 0 ? 8 : 0);
   const rt0Len = 32;
   const outerLen = 24 + LOG_ROWS * DEG_ZC * 24 + (N_COLS + N_NEXT + 1) * 24 + 24 + LOG_ROWS * 48 + 48; // 3480
-  const r0Len = K0 * (48 + fp) + 32 + 24 + qp; // 344
-  const r1Len = K1 * (48 + fp) + 32 + 24 + qp; // 288
-  const r2PreLen = K2 * (48 + fp);             // 168
+  const r0Len = K0 * (48 + fp(0)) + 32 + 24 + qp(0);
+  const r1Len = K1 * (48 + fp(1)) + 32 + 24 + qp(1);
+  const r2PreLen = K2 * (48 + fp(2));
   const fpLen = 3072;
-  const finLen = M_FINAL * 48 + qp;            // 344
+  const finLen = M_FINAL * 48 + qp(2);
   const pheadLen = rt0Len + outerLen + r0Len + r1Len + r2PreLen + fpLen + finLen; // 7728
   const phHdr = pushPrefix(pheadLen);
   const phOff = 33 + phHdr.length; // 36
@@ -90,7 +97,8 @@ const pk17 = [SHL, 'LSHIFTNUM', 'ADD', SHL, 'LSHIFTNUM', 'ADD'];
 
 // ===================================================================== ROLE 60: HEAD (IN 0)
 function buildRoleHead(rootWords, cfg, codeCoreLen, codeAirLen, off) {
-  const {foldPow, queryPow} = cfg;
+  const foldPow = normPow3(cfg.foldPow);
+  const queryPow = normPow3(cfg.queryPow);
   const th = (bits) => (bits > 0 ? (1 << (32 - bits)) >>> 0 : 0);
   const ROOT_BYTES = Buffer.concat(rootWords.map(u32le));
   const INIT_ST = sha256(domainHeader(cfg));
@@ -121,9 +129,9 @@ function buildRoleHead(rootWords, cfg, codeCoreLen, codeAirLen, off) {
     'NIP',
   );
 
-  // 2. Read HANDOFF_1(440B) from IN 4: st_after_gkr(32) || r_leaf(360) || P_leaf(24) || Q_leaf(24)
+  // 2. Read HANDOFF_1(440B) from IN 10: st_after_gkr(32) || r_leaf(360) || P_leaf(24) || Q_leaf(24)
   ops.push(
-    ...readFirstPush(4, HANDOFF1_LEN),
+    ...readFirstPush(10, HANDOFF1_LEN),
     32, 'SPLIT', 360, 'SPLIT', 24, 'SPLIT',
     'TOALTSTACK', 'TOALTSTACK',
     48, 'SPLIT', 'NIP',
@@ -164,13 +172,13 @@ function buildRoleHead(rootWords, cfg, codeCoreLen, codeAirLen, off) {
     5, 'ROLL', 'OVER', FN.OBS, 'INVOKE', 'TOALTSTACK',
     'DUP', 'BEGIN', 24, 'SPLIT', 'SWAP', FN.UNP_EF, 'INVOKE', '2DROP', 'DROP', 'SIZE', 'NOT', 'UNTIL', 'DROP',
     'TOALTSTACK',
-    4, 'ROLL', 'OVER', FN.EVAL_EQ, 'INVOKE',
+    4, 'ROLL', 'OVER', FN.EVAL_EQ, 'INVOKE', FN.UNPK_SK, 'INVOKE',
     // Read AUX48_AL = AIR_V(24) || LEAF_V(24) from IN 2 second push!
     ...readSecondPush(2, codeAirLen, 48), 24, 'SPLIT',
     'SWAP', 'TOALTSTACK',
     FN.UNP_EF, 'INVOKE', FN.MULE, 'INVOKE',
     'FROMALTSTACK', 'FROMALTSTACK', 'FROMALTSTACK', 'FROMALTSTACK', 'FROMALTSTACK', 'FROMALTSTACK', 'FROMALTSTACK',
-    10, 'PICK', FN.EVAL_EQ, 'INVOKE',
+    10, 'PICK', FN.EVAL_EQ, 'INVOKE', FN.UNPK_SK, 'INVOKE',
     8, 'ROLL', FN.UNP_EF, 'INVOKE', FN.MULE, 'INVOKE',
     3, 'ROLL', FN.UNP_EF, 'INVOKE',
     12, 'ROLL', 12, 'ROLL', 12, 'ROLL', FN.MULE, 'INVOKE',
@@ -252,9 +260,9 @@ function buildRoleHead(rootWords, cfg, codeCoreLen, codeAirLen, off) {
     FN.SQZ_Q_VERIFY, 'INVOKE',
   ];
 
-  // 6. WHIR ROUND 0 (Tree 0 shards = IN 5, 6, 7)
+  // 6. WHIR ROUND 0 (Tree 0 shards = IN 4, 5, 6)
   ops.push(
-    th(foldPow), K0, 6, 'ROLL', 6, 'ROLL', 6, 'ROLL', 6, 'ROLL', 6, 'ROLL',
+    th(foldPow[0]), K0, 6, 'ROLL', 6, 'ROLL', 6, 'ROLL', 6, 'ROLL', 6, 'ROLL',
     FN.SC_DEG2, 'INVOKE',
     ...chkSh(6, 176, 120),
     4, 'ROLL', 32, 'SPLIT', 'TOALTSTACK',
@@ -263,21 +271,21 @@ function buildRoleHead(rootWords, cfg, codeCoreLen, codeAirLen, off) {
     FN.SQZ_EF, 'INVOKE', FN.PK_EF, 'INVOKE', ...chkSh(5, 1400, 24),
     'FROMALTSTACK', 24, 'SPLIT', 'TOALTSTACK',
     'SWAP', 'OVER', FN.OBS, 'INVOKE',
-    ...(queryPow > 0 ? ['FROMALTSTACK', 8, 'SPLIT', 'TOALTSTACK', th(queryPow), FN.CHK_POW, 'INVOKE'] : []),
+    ...(queryPow[0] > 0 ? ['FROMALTSTACK', 8, 'SPLIT', 'TOALTSTACK', th(queryPow[0]), FN.CHK_POW, 'INVOKE'] : []),
     'FROMALTSTACK', 'SWAP',
     ...verifyNextQ(Q0),
     FN.SQZ_EF, 'INVOKE',
     2, 'PICK', 2, 'PICK', 2, 'PICK', FN.PK_EF, 'INVOKE', ...chkSh(10, 1424, 24),
     3, 'ROLL', 'TOALTSTACK', 3, 'ROLL', 'TOALTSTACK',
     3, 'ROLL', FN.UNP_EF, 'INVOKE', FN.MULE, 'INVOKE', FN.ADDE, 'INVOKE',
-    ...addShardS(5), ...addShardS(6), ...addShardS(7),
+    ...addShardS(4), ...addShardS(5), ...addShardS(6),
     'FROMALTSTACK', 'FROMALTSTACK',
     4, 'ROLL', 4, 'ROLL', 4, 'ROLL',
   );
 
-  // 7. WHIR ROUND 1 (Tree 1 shards = IN 8, 9)
+  // 7. WHIR ROUND 1 (Tree 1 shards = IN 7, 8)
   ops.push(
-    th(foldPow), K1, 6, 'ROLL', 6, 'ROLL', 6, 'ROLL', 6, 'ROLL', 6, 'ROLL',
+    th(foldPow[1]), K1, 6, 'ROLL', 6, 'ROLL', 6, 'ROLL', 6, 'ROLL', 6, 'ROLL',
     FN.SC_DEG2, 'INVOKE',
     ...chkSh(6, 296, 96),
     4, 'ROLL', 32, 'SPLIT', 'TOALTSTACK',
@@ -286,21 +294,21 @@ function buildRoleHead(rootWords, cfg, codeCoreLen, codeAirLen, off) {
     FN.SQZ_EF, 'INVOKE', FN.PK_EF, 'INVOKE', ...chkSh(5, 1448, 24),
     'FROMALTSTACK', 24, 'SPLIT', 'TOALTSTACK',
     'SWAP', 'OVER', FN.OBS, 'INVOKE',
-    ...(queryPow > 0 ? ['FROMALTSTACK', 8, 'SPLIT', 'TOALTSTACK', th(queryPow), FN.CHK_POW, 'INVOKE'] : []),
+    ...(queryPow[1] > 0 ? ['FROMALTSTACK', 8, 'SPLIT', 'TOALTSTACK', th(queryPow[1]), FN.CHK_POW, 'INVOKE'] : []),
     'FROMALTSTACK', 'SWAP',
     ...verifyNextQ(Q1),
     FN.SQZ_EF, 'INVOKE',
     2, 'PICK', 2, 'PICK', 2, 'PICK', FN.PK_EF, 'INVOKE', ...chkSh(10, 1472, 24),
     3, 'ROLL', 'TOALTSTACK', 3, 'ROLL', 'TOALTSTACK',
     3, 'ROLL', FN.UNP_EF, 'INVOKE', FN.MULE, 'INVOKE', FN.ADDE, 'INVOKE',
-    ...addShardS(8), ...addShardS(9),
+    ...addShardS(7), ...addShardS(8),
     'FROMALTSTACK', 'FROMALTSTACK',
     4, 'ROLL', 4, 'ROLL', 4, 'ROLL',
   );
 
   // 8. WHIR ROUND 2 + Explicit a_final + Final 7-rd SC + R2 Queries + Terminal Check!
   ops.push(
-    th(foldPow), K2, 6, 'ROLL', 6, 'ROLL', 6, 'ROLL', 6, 'ROLL', 6, 'ROLL',
+    th(foldPow[2]), K2, 6, 'ROLL', 6, 'ROLL', 6, 'ROLL', 6, 'ROLL', 6, 'ROLL',
     FN.SC_DEG2, 'INVOKE',
     ...chkSh(6, 392, 72),
     4, 'ROLL', 3072, 'SPLIT', 'TOALTSTACK',
@@ -309,9 +317,9 @@ function buildRoleHead(rootWords, cfg, codeCoreLen, codeAirLen, off) {
     0, M_FINAL, 3, 'ROLL', 3, 'ROLL', 6, 'ROLL', 6, 'ROLL', 6, 'ROLL',
     FN.SC_DEG2, 'INVOKE',
     ...chkSh(6, 464, 168),
-    ...(queryPow > 0 ? [
+    ...(queryPow[2] > 0 ? [
       4, 'ROLL', 8, 'SPLIT', 'SIZE', 'NIP', 'NOT', 'VERIFY',
-      4, 'ROLL', 'SWAP', th(queryPow), FN.CHK_POW, 'INVOKE',
+      4, 'ROLL', 'SWAP', th(queryPow[2]), FN.CHK_POW, 'INVOKE',
     ] : [
       4, 'ROLL', 'SIZE', 'NIP', 'NOT', 'VERIFY',
       3, 'ROLL',
@@ -345,7 +353,7 @@ function buildRoleCodeW0(off) {
     HFN.ENC4_PK, 'INVOKE',
     6, 'PICK', 1424, 'SPLIT', 'NIP', 24, 'SPLIT', 'DROP', HFN.UNPF_FAST, 'INVOKE',
     FN.MULE, 'INVOKE', FN.ADDE, 'INVOKE',
-    ...[5, 6, 7].flatMap((idx) => [
+    ...[4, 5, 6].flatMap((idx) => [
       ...readFirstPush(idx, 48), 24, 'SPLIT', 'NIP', FN.UNP_EF, 'INVOKE', FN.ADDE, 'INVOKE',
     ]),
     3, 'PICK', 1448, 'SPLIT', 'NIP', 24, 'SPLIT', 'DROP',
@@ -353,7 +361,7 @@ function buildRoleCodeW0(off) {
     HFN.ENC4_PK, 'INVOKE',
     6, 'PICK', 1472, 'SPLIT', 'NIP', 24, 'SPLIT', 'DROP', HFN.UNPF_FAST, 'INVOKE',
     FN.MULE, 'INVOKE', FN.ADDE, 'INVOKE',
-    ...[8, 9].flatMap((idx) => [
+    ...[7, 8].flatMap((idx) => [
       ...readFirstPush(idx, 48), 24, 'SPLIT', 'NIP', FN.UNP_EF, 'INVOKE', FN.ADDE, 'INVOKE',
     ]),
     // Multiply W_FINAL_V by a_final(r_fin) so IN 0 skips EVAL_FINAL_MLE!
@@ -381,25 +389,25 @@ function buildCodeAirBlob(rootWords, off) {
     4, 'PICK', 1256, 'SPLIT', 'NIP', 24, 'SPLIT', 'DROP',
     5, 'PICK', 128, 'SPLIT', 'NIP', 24, 'SPLIT', 'DROP',
     6, 'PICK', 152, 'SPLIT', 'NIP', 24, 'SPLIT', 'DROP',
-    ...readFirstPush(4, HANDOFF1_LEN), 32, 'SPLIT', 'NIP', 48, 'SPLIT', 'DROP',
+    ...readFirstPush(10, HANDOFF1_LEN), 32, 'SPLIT', 'NIP', 48, 'SPLIT', 'DROP',
     8, 'PICK', 1280, 'SPLIT', 'NIP', 24, 'SPLIT', 'DROP',
     {raw: airLeafBody},
     'CAT', 'NIP', 'EQUALVERIFY', 1,
   );
 }
 
-// ===================================================================== ROLE 63: GKR-p0 (IN 3, Layers 0..10)
+// ===================================================================== ROLE 63: GKR-p0 (IN 3, Layers 0..11)
 function buildRoleGkr0(off, padLen) {
   const ops = [
-    'DEPTH', 13, 'NUMEQUALVERIFY',
-    ...(padLen > 0 ? [0, padLen, 'NUM2BIN', 'EQUALVERIFY'] : ['SIZE', 'NIP', 'NOT', 'VERIFY']),
+    'DEPTH', padLen > 0 ? 14 : 13, 'NUMEQUALVERIFY',
+    ...(padLen > 0 ? [0, padLen, 'NUM2BIN', 'EQUALVERIFY'] : []),
     ...readHeadShared(off), 96, 'SPLIT', 'NIP', 32, 'SPLIT', 'DROP',
     'OVER', FN.OBS, 'INVOKE', 'TOALTSTACK',
     24, 'SPLIT', 24, 'SPLIT', 24, 'SPLIT',
-    FN.UNP_EF, 'INVOKE', ...pk17, 'TOALTSTACK',
-    FN.UNP_EF, 'INVOKE', ...pk17, 'TOALTSTACK',
-    FN.UNP_EF, 'INVOKE', ...pk17, 'TOALTSTACK',
-    FN.UNP_EF, 'INVOKE', ...pk17,
+    HFN.UNP_PK_CANON, 'INVOKE', 'TOALTSTACK',
+    HFN.UNP_PK_CANON, 'INVOKE', 'TOALTSTACK',
+    HFN.UNP_PK_CANON, 'INVOKE', 'TOALTSTACK',
+    HFN.UNP_PK_CANON, 'INVOKE',
     'FROMALTSTACK', 'FROMALTSTACK', 'FROMALTSTACK',
     3, 'PICK', 1, 'PICK', FN.MULE_PK, 'INVOKE',
     2, 'PICK', 4, 'PICK', FN.MULE_PK, 'INVOKE', 'ADD', FN.CANON17, 'INVOKE', 0, 'NUMEQUALVERIFY',
@@ -417,7 +425,7 @@ function buildRoleGkr0(off, padLen) {
     FN.MULE_PK, 'INVOKE', 'ADD', FN.CANON17, 'INVOKE',
     'FROMALTSTACK', 'FROMALTSTACK', 'FROMALTSTACK',
     'SWAP', 3, 'ROLL', 3, 'ROLL', 3, 'ROLL',
-    10, 'TOALTSTACK',
+    11, 'TOALTSTACK',
     'BEGIN',
       1, FN.GKR_LAYER_FULL, 'INVOKE',
       'FROMALTSTACK', '1SUB', 'DUP', 'TOALTSTACK', 'NOT',
@@ -429,53 +437,43 @@ function buildRoleGkr0(off, padLen) {
   return asm(...ops);
 }
 
-// ===================================================================== ROLE 64: GKR-p1 (IN 4, Layers 11..14)
-function buildRoleGkr1(padLen) {
-  const ops = [
-    'DEPTH', 6, 'NUMEQUALVERIFY',
-    ...(padLen > 0 ? [0, padLen, 'NUM2BIN', 'EQUALVERIFY'] : ['SIZE', 'NIP', 'NOT', 'VERIFY']),
-    ...readFirstPush(3, HANDOFF0_LEN),
-    32, 'SPLIT', 24, 'SPLIT', 24, 'SPLIT',
-    'TOALTSTACK',
-    HFN.UNPF_FAST, 'INVOKE', ...pk17, 'TOALTSTACK',
-    HFN.UNPF_FAST, 'INVOKE', ...pk17,
-    'FROMALTSTACK', 'FROMALTSTACK',
-    1, FN.GKR_LAYER_FULL, 'INVOKE',
-    1, FN.GKR_LAYER_FULL, 'INVOKE',
-    1, FN.GKR_LAYER_FULL, 'INVOKE',
-    0, FN.GKR_LAYER_FULL, 'INVOKE',
-    'TOALTSTACK', HFN.PK17_TO_24, 'INVOKE', 'TOALTSTACK', HFN.PK17_TO_24, 'INVOKE',
-    'FROMALTSTACK', 'CAT', 'FROMALTSTACK', 'SWAP', 'CAT', 'CAT',
-    'EQUALVERIFY', 1,
+// ===================================================================== SHARED QUERY EXTRACTOR & PADDED SIBS UNPACKER
+function unpackSibsPadded(targetOps) {
+  // Stack in:  [..., sibCount2B(1), sibsPadded(0)]
+  // Stack out: [..., sibs(0)] (exact constant size targetOps verified, 0 B malleability!)
+  return [
+    'DUP', 'SIZE', 'NIP', ...targetOps, 'DUP', 'TOALTSTACK', 'NUMEQUALVERIFY',
+    'SWAP', 'DUP', 'SIZE', 'NIP', 2, 'NUMEQUALVERIFY', B0, 'CAT', 'BIN2NUM', 5, 'LSHIFTNUM',
+    'DUP', 'FROMALTSTACK', 'LESSTHANOREQUAL', 'VERIFY',
+    'SPLIT',
+    'DUP', 'SIZE', 'NIP', 'DUP', 'IF', 0, 'SWAP', 'NUM2BIN', 'EQUALVERIFY', 'ELSE', '2DROP', 'ENDIF',
   ];
-  return asm(...ops);
 }
 
-// ===================================================================== SHARED QUERY EXTRACTOR
 function extractTreeQSlice(treeIdx) {
   const ops = ['DUP', SHARED_PREF_LEN, 'SPLIT', 'NIP'];
   if (treeIdx >= 1) ops.push(1, 'SPLIT', 'SWAP', B0, 'CAT', 'BIN2NUM', 2, 'LSHIFTNUM', Q0, 'ADD', 'SPLIT', 'NIP');
   if (treeIdx >= 2) ops.push(1, 'SPLIT', 'SWAP', B0, 'CAT', 'BIN2NUM', 2, 'LSHIFTNUM', Q1, 'ADD', 'SPLIT', 'NIP');
   ops.push(1, 'SPLIT', 'SWAP', B0, 'CAT', 'BIN2NUM', 2, 'LSHIFTNUM', 'SPLIT', 'DROP');
   if (treeIdx === 0) {
-    // IN 5, 6, 7
+    // IN 4, 5, 6
     ops.push(
-      'INPUTINDEX', 5, 'NUMEQUAL', 'IF', 36, 'SPLIT', 'DROP', 0,
-      'ELSE', 'INPUTINDEX', 6, 'NUMEQUAL', 'IF', 36, 'SPLIT', 'NIP', 36, 'SPLIT', 'DROP', 9,
+      'INPUTINDEX', 4, 'NUMEQUAL', 'IF', 36, 'SPLIT', 'DROP', 0,
+      'ELSE', 'INPUTINDEX', 5, 'NUMEQUAL', 'IF', 36, 'SPLIT', 'NIP', 36, 'SPLIT', 'DROP', 9,
       'ELSE', 72, 'SPLIT', 'NIP', 18,
       'ENDIF', 'ENDIF',
     );
   } else if (treeIdx === 1) {
-    // IN 8, 9
+    // IN 7, 8
     ops.push(
-      'INPUTINDEX', 8, 'NUMEQUAL', 'IF', 36, 'SPLIT', 'DROP', 0,
+      'INPUTINDEX', 7, 'NUMEQUAL', 'IF', 36, 'SPLIT', 'DROP', 0,
       'ELSE', 36, 'SPLIT', 'NIP', 9,
       'ENDIF',
     );
   } else {
-    // IN 10, 11
+    // IN 9, 10
     ops.push(
-      'INPUTINDEX', 10, 'NUMEQUAL', 'IF', 28, 'SPLIT', 'DROP', 0,
+      'INPUTINDEX', 9, 'NUMEQUAL', 'IF', 28, 'SPLIT', 'DROP', 0,
       'ELSE', 28, 'SPLIT', 'NIP', 7,
       'ENDIF',
     );
@@ -483,8 +481,8 @@ function extractTreeQSlice(treeIdx) {
   return ops;
 }
 
-// ===================================================================== ROLE 65 (TREE-0, IN 5..7) & ROLE 66 (TREE-1, IN 8..9)
-function buildRoleTree01(off, treeIdx, padLen = 0) {
+// ===================================================================== ROLE 65 (TREE-0, IN 4..6) & ROLE 66 (TREE-1, IN 7..8)
+function buildRoleTree01(off, treeIdx) {
   const isT0 = treeIdx === 0;
   const leafBytes = isT0 ? 272 : 400;
   const dataBytes = leafBytes - 16;
@@ -494,15 +492,20 @@ function buildRoleTree01(off, treeIdx, padLen = 0) {
   const gammaOff = isT0 ? 1424 : 1472;
   const zNextOff = isT0 ? 296 : 392;
   const zNextLen = isT0 ? 336 : 240;
+  const mNext = isT0 ? M1 : M2;
   const wInvDom = isT0 ? W27_INV : W26_INV;
+  const sqCnt = isT0 ? 5 : 4;
   const invScale = isT0 ? INV_32 : INV_16;
   const foldFn = isT0 ? FN.FOLD_T0_BASE_K5 : FN.FOLD_EXT_K4;
   const hoistedCnt = isT0 ? 11 : 12;
+  const targetOps = isT0
+    ? ['INPUTINDEX', 6, 'NUMEQUAL', 'IF', T0_SIB_PAD_TARGETS[2], 'ELSE', T0_SIB_PAD_TARGETS[0], 'ENDIF']
+    : ['INPUTINDEX', 8, 'NUMEQUAL', 'IF', T1_SIB_PAD_TARGETS[1], 'ELSE', T1_SIB_PAD_TARGETS[0], 'ENDIF'];
 
   const ops = [
-    'DEPTH', padLen > 0 ? 4 : 3, 'NUMEQUALVERIFY',
-    ...(padLen > 0 ? [0, padLen, 'NUM2BIN', 'EQUALVERIFY'] : []),
-    2, 'PICK', 'SIZE', 'NIP', 48, 'NUMEQUALVERIFY',
+    'DEPTH', 4, 'NUMEQUALVERIFY',
+    3, 'PICK', 'SIZE', 'NIP', 48, 'NUMEQUALVERIFY',
+    ...unpackSibsPadded(targetOps),
     ...readHeadShared(off),
     ...extractTreeQSlice(treeIdx),
     'TOALTSTACK',
@@ -521,21 +524,44 @@ function buildRoleTree01(off, treeIdx, padLen = 0) {
     FN.MERKLE_PRUNED, 'INVOKE',
     2, 'ROLL', 'DROP',
 
+    // Compute gamma and gp = gamma^(lo + 2); save [gp_S, gamma_S] onto altstack; keep [gamma_W, gp_W] on main
     1, 'PICK', gammaOff, 'SPLIT', 'NIP', 24, 'SPLIT', 'DROP', HFN.UNPF_FAST, 'INVOKE', ...pk17,
     'DUP', 'DUP', FN.MULE_PK, 'INVOKE',
     'FROMALTSTACK', 'DUP', 'IF',
       'BEGIN', 'TOALTSTACK', 'OVER', FN.MULE_PK, 'INVOKE', 'FROMALTSTACK', '1SUB', 'DUP', 'NOT', 'UNTIL',
     'ENDIF', 'DROP',
-    '2DUP', 'TOALTSTACK', 'TOALTSTACK',
-    'SWAP', 'TOALTSTACK', 'TOALTSTACK',
-    0, 'TOALTSTACK',
-    'DUP', 'TOALTSTACK',
+    '2DUP', 'TOALTSTACK', 'TOALTSTACK',                       // alt: [gp_S, gamma_S] | stack: [OUT48, leaves, SH, q_slice, gamma_W, gp_W]
 
-    W22, 6, FN.MK_POW, 'INVOKE',
+    // Build SINGLE MK_POW(wInvDom, 6) table -> Pass 1 (ybi -> alt), Pass 2 (u = POW6(2^22-idx)^(32|16) -> u_blob)!
+    wInvDom, 6, FN.MK_POW, 'INVOKE',
+    -1, 'TOALTSTACK',
+    8, 'PICK',
     'BEGIN',
-      'FROMALTSTACK', 4, 'SPLIT', 'TOALTSTACK',
+      4, 'SPLIT', 'TOALTSTACK',
       B0, 'CAT', 'BIN2NUM', FN.POW6, 'INVOKE',
-      8, 'PICK', zNextOff, 'SPLIT', 'NIP', zNextLen, 'SPLIT', 'DROP',
+      'FROMALTSTACK', 'SWAP', 'TOALTSTACK',
+      'SIZE', 'NOT',
+    'UNTIL', 'DROP',
+    new Uint8Array(0), 'TOALTSTACK',
+    8, 'PICK',
+    'BEGIN',
+      4, 'SPLIT', 'TOALTSTACK',
+      B0, 'CAT', 'BIN2NUM', 4194304, 'SWAP', 'SUB', FN.POW6, 'INVOKE',
+      ...Array.from({length: sqCnt}, () => ['DUP', 'MUL', P, 'MOD']).flat(),
+      9, 'NUM2BIN',
+      'FROMALTSTACK', 'FROMALTSTACK', 'ROT', 'CAT', 'TOALTSTACK',
+      'SIZE', 'NOT',
+    'UNTIL', 'DROP',
+    '2DROP', '2DROP', '2DROP',
+    'FROMALTSTACK',                                           // [OUT48, leaves, SH, q_slice, gamma_W, gp_W, u_blob]
+
+    // Save [gamma_W, gp_W, sumW=0, u_blob] onto altstack (above ybi!), unpack zNext ONCE, evaluate sumW!
+    'ROT', 'TOALTSTACK', 'SWAP', 'TOALTSTACK', 0, 'TOALTSTACK', 'TOALTSTACK',
+    1, 'PICK', zNextOff, 'SPLIT', 'NIP', zNextLen, 'SPLIT', 'DROP',
+    HFN.UNP_FWD_PK, 'INVOKE',                                 // [OUT48, leaves, SH, q_slice, z_0..z_{m-1}]
+    'BEGIN',
+      'FROMALTSTACK', 9, 'SPLIT', 'TOALTSTACK',
+      'BIN2NUM', mNext, 'SWAP',
       FN.EVAL_EQ_POW_BASE, 'INVOKE',
       'FROMALTSTACK', 'FROMALTSTACK', 'FROMALTSTACK', 'FROMALTSTACK',
       'DUP', 'TOALTSTACK',
@@ -543,23 +569,15 @@ function buildRoleTree01(off, treeIdx, padLen = 0) {
       3, 'ROLL', FN.MULE_PK, 'INVOKE', 'ADD', FN.CANON17, 'INVOKE', 'TOALTSTACK',
       'DUP', 'SIZE', 'NIP', 'NOT', 'SWAP', 'TOALTSTACK',
     'UNTIL',
-    '2DROP', '2DROP', '2DROP',
     'FROMALTSTACK', 'DROP',
     'FROMALTSTACK',
     'FROMALTSTACK', 'DROP', 'FROMALTSTACK', 'DROP',
+    'TOALTSTACK',
+    ...Array.from({length: mNext / 2}, () => '2DROP'),
+    'FROMALTSTACK',
     HFN.PK17_TO_24, 'INVOKE', 4, 'PICK', 24, 'SPLIT', 'NIP', 'EQUALVERIFY',
 
-    -1, 'TOALTSTACK',
-    wInvDom, 6, FN.MK_POW, 'INVOKE',
-    6, 'PICK',
-    'BEGIN',
-      4, 'SPLIT', 'TOALTSTACK',
-      B0, 'CAT', 'BIN2NUM', FN.POW6, 'INVOKE',
-      'FROMALTSTACK', 'SWAP', 'TOALTSTACK',
-      'SIZE', 'NOT',
-    'UNTIL',
-    'DROP', '2DROP', '2DROP', '2DROP',
-
+    // Pair leaves with ybi (already on altstack right below!) & fold -> check sumS!
     new Uint8Array(0), 3, 'PICK',
     'BEGIN',
       'SIZE', leafBytes, 'SUB', 'SPLIT', dataBytes, 'SPLIT', 'DROP',
@@ -598,12 +616,13 @@ function buildRoleTree01(off, treeIdx, padLen = 0) {
   return asm(...ops);
 }
 
-// ===================================================================== ROLE 67: TREE-2 (IN 10, 11)
+// ===================================================================== ROLE 67: TREE-2 (IN 9) & TREE-2p1 + GKR L12..14 (IN 10)
 function buildRoleTree2(off) {
   const leafBytes = 208;
   const dataBytes = 192;
   const ops = [
-    'DEPTH', 2, 'NUMEQUALVERIFY',
+    'DEPTH', 'INPUTINDEX', 10, 'NUMEQUAL', 'IF', 7, 'ELSE', 3, 'ENDIF', 'NUMEQUALVERIFY',
+    ...unpackSibsPadded([T2_SIB_PAD_TARGET]),
     ...readHeadShared(off),
     ...extractTreeQSlice(2), 'DROP',
     'SIZE', 0, 'GREATERTHAN', 'VERIFY',
@@ -651,6 +670,7 @@ function buildRoleTree2(off) {
       9, 'PICK', 'SIZE', 'NIP', 'NOT',
     'UNTIL',
     '2DROP', '2DROP', '2DROP', '2DROP', '2DROP',
+    '2DROP', '2DROP',                                         // drop leaves, sibs, SH, q_slice -> leaves underlying stack intact!
     0, 'INPUTBYTECODE', off.phOff + off.fpOffInHead, 'SPLIT', 'NIP', 3072, 'SPLIT', 'DROP',
     FN.PACK_FP, 'INVOKE',
     'BEGIN',
@@ -664,20 +684,36 @@ function buildRoleTree2(off) {
       'FROMALTSTACK', 'DUP', 0, 'LESSTHAN', 'SWAP', 'TOALTSTACK',
     'UNTIL',
     'FROMALTSTACK', 'DROP',
-    'BEGIN', 'DROP', 'DEPTH', 'NOT', 'UNTIL', 1,
+    128, 'BEGIN', 'SWAP', 'DROP', '1SUB', 'DUP', 'NOT', 'UNTIL', 'DROP',
+    'INPUTINDEX', 10, 'NUMEQUAL', 'IF',
+      // Piggybacked GKR-p1 (Layers 12, 13, 14) on IN 10! Stack: [HANDOFF_1(440B)(3), L14(2), L13(1), L12(0)]
+      ...readFirstPush(3, HANDOFF0_LEN),
+      32, 'SPLIT', 24, 'SPLIT', 24, 'SPLIT',
+      'TOALTSTACK',
+      HFN.UNPF_FAST, 'INVOKE', ...pk17, 'TOALTSTACK',
+      HFN.UNPF_FAST, 'INVOKE', ...pk17,
+      'FROMALTSTACK', 'FROMALTSTACK',
+      1, FN.GKR_LAYER_FULL, 'INVOKE',
+      1, FN.GKR_LAYER_FULL, 'INVOKE',
+      0, FN.GKR_LAYER_FULL, 'INVOKE',
+      'TOALTSTACK', HFN.PK17_TO_24, 'INVOKE', 'TOALTSTACK', HFN.PK17_TO_24, 'INVOKE',
+      'FROMALTSTACK', 'CAT', 'FROMALTSTACK', 'SWAP', 'CAT', 'CAT',
+      'EQUALVERIFY',
+    'ENDIF',
+    'DEPTH', 'NOT', 'VERIFY', 1,
   ];
   return asm(...ops);
 }
 
 /**
- * Compile the complete 12-input BCH-2026 P2S verifier program for whir-m2-blake3!
+ * Compile the complete 11-input BCH-2026 P2S verifier program for whir-m2-blake3!
  */
-export function buildProgram(rootWords, cfg, {compact = true, gkrPads = DEFAULT_GKR_PADS, airPad = DEFAULT_AIR_PAD, t0Pad = DEFAULT_T0_PAD, maxCodeLen = 9920} = {}) {
+export function buildProgram(rootWords, cfg, {compact = true, gkrPad = DEFAULT_GKR_PAD, airPad = DEFAULT_AIR_PAD, maxCodeLen = 9920} = {}) {
   const off = headOffsets(cfg.foldPow, cfg.queryPow);
   const coreDefs = buildCoreDefs();
   const m2CoreDefs = buildM2CoreOpsDefs();
 
-  // Build CODE_AIR (IN 2) and compact it independently if desired!
+  // Build CODE_AIR (IN 2)
   const codeAirBlob = buildCodeAirBlob(rootWords, off);
   const hAir = sha256(codeAirBlob);
   if (codeAirBlob.length > maxCodeLen) {
@@ -691,23 +727,22 @@ export function buildProgram(rootWords, cfg, {compact = true, gkrPads = DEFAULT_
     'OVER', 'SHA256', hAir, 'EQUALVERIFY',
     'SWAP', 99, 'DEFINE', 99, 'INVOKE',
   );
-  const rGkr0 = buildRoleGkr0(off, gkrPads[0]);
-  const rGkr1 = buildRoleGkr1(gkrPads[1]);
-  const rT0 = buildRoleTree01(off, 0, t0Pad);
-  const rT1 = buildRoleTree01(off, 1, 0);
+  const rGkr0 = buildRoleGkr0(off, gkrPad);
+  const rT0 = buildRoleTree01(off, 0);
+  const rT1 = buildRoleTree01(off, 1);
   const rT2 = buildRoleTree2(off);
 
-  // Dispatch: 0..4 -> 60..64, 5..7 -> 65, 8..9 -> 66, 10..11 -> 67
+  // Dispatch: 0..3 -> 60..63, 4..6 -> 65, 7..8 -> 66, 9..10 -> 67
   const dispatch = asm(
     'INPUTINDEX',
-    'DUP', 5, 'LESSTHAN', 'IF', 60, 'ADD',
-    'ELSE', 'DUP', 8, 'LESSTHAN', 'IF', 'DROP', 65,
-    'ELSE', 10, 'LESSTHAN', 'IF', 66, 'ELSE', 67, 'ENDIF', 'ENDIF', 'ENDIF',
+    'DUP', 4, 'LESSTHAN', 'IF', 60, 'ADD',
+    'ELSE', 'DUP', 7, 'LESSTHAN', 'IF', 'DROP', 65,
+    'ELSE', 9, 'LESSTHAN', 'IF', 66, 'ELSE', 67, 'ENDIF', 'ENDIF', 'ENDIF',
     'INVOKE',
   );
 
   const pinnedIds = new Set([
-    ROLE_HEAD, ROLE_CODE_W0, ROLE_CODE_AIR, ROLE_GKR0, ROLE_GKR1, ROLE_T0, ROLE_T1, ROLE_T2, 99,
+    ROLE_HEAD, ROLE_CODE_W0, ROLE_CODE_AIR, ROLE_GKR0, ROLE_T0, ROLE_T1, ROLE_T2, 99,
     // Functions invoked by independently-compiled IN 2 (CODE_AIR) blob:
     FN.CANON17, FN.MULE_PK, HFN.ADD_PK, HFN.COMBINE4_PK, HFN.EQ3_PK,
     HFN.GET_PK17, HFN.ONE_M_PK, HFN.PK17_TO_24, HFN.RECON_NIB8, HFN.SUB_PK,
@@ -717,7 +752,7 @@ export function buildProgram(rootWords, cfg, {compact = true, gkrPads = DEFAULT_
     FN.PAIRK, FN.QUAD_STEP, FN.UNPK_SK, FN.MUL_COL17_PK, FN.CANON17, FN.MUL_COL17_CANON,
     FN.MERKLE_PRUNED, FN.SC_DEG2, FN.SC_DEG3_STEP, FN.SC_DEG6, FN.SQZ_Q_VERIFY, FN.P_PK,
     FN.POW6, FN.FOLD_T0_BASE_K5, FN.FOLD_EXT_K4, FN.FOLD_EXT_K3, FN.EVAL_EQ_POW_BASE,
-    HFN.SUB_PK, HFN.ADD_PK, HFN.ONE_M_PK, HFN.GET_PK17, HFN.EQ_STEP,
+    HFN.SUB_PK, HFN.ADD_PK, HFN.ONE_M_PK, HFN.GET_PK17, HFN.UNP_PK_CANON,
   ]);
   const hotOrigIds = new Set([FN.MK_POW, FN.EVAL_FINAL_MLE, FN.FINAL_EVAL, FN.PACK_FP]);
 
@@ -730,7 +765,6 @@ export function buildProgram(rootWords, cfg, {compact = true, gkrPads = DEFAULT_
       asm(rCodeW0, ROLE_CODE_W0, 'DEFINE'),
       asm(rCodeAir, ROLE_CODE_AIR, 'DEFINE'),
       asm(rGkr0, ROLE_GKR0, 'DEFINE'),
-      asm(rGkr1, ROLE_GKR1, 'DEFINE'),
       asm(rT0, ROLE_T0, 'DEFINE'),
       asm(rT1, ROLE_T1, 'DEFINE'),
       asm(rT2, ROLE_T2, 'DEFINE'),
@@ -761,7 +795,7 @@ export function buildProgram(rootWords, cfg, {compact = true, gkrPads = DEFAULT_
   const h0 = sha256(codeCoreBlob);
   const p0 = pushPrefix(codeCoreBlob.length);
 
-  // Single ~70 B P2S locking bytecode R shared by ALL 12 inputs!
+  // Single ~70 B P2S locking bytecode R shared by ALL 11 inputs!
   const locking = asm(
     'TXINPUTCOUNT', N_INPUTS, 'NUMEQUALVERIFY',
     0,
@@ -777,11 +811,23 @@ export function buildProgram(rootWords, cfg, {compact = true, gkrPads = DEFAULT_
   if (locking.length > 201) {
     throw new Error(`P2S locking bytecode ${locking.length} B > 201 B!`);
   }
-  return {locking, codeCoreBlob, codeAirBlob, rawCoreLen, compactStats, off, h0, hAir, gkrPads, airPad, t0Pad};
+  return {locking, codeCoreBlob, codeAirBlob, rawCoreLen, compactStats, off, h0, hAir, gkrPad, airPad};
+}
+
+function u16le(v) {
+  return Uint8Array.of(v & 0xff, (v >> 8) & 0xff);
+}
+function padSibs(sibsBuf, targetLen) {
+  if (sibsBuf.length > targetLen) {
+    throw new Error(`sibs length ${sibsBuf.length} exceeds PAD_TARGET ${targetLen}`);
+  }
+  const out = new Uint8Array(targetLen);
+  out.set(sibsBuf, 0);
+  return [u16le(sibsBuf.length / 32), out];
 }
 
 /**
- * Build the complete 12-input BCH-2026 spending transaction for whir-m2-blake3!
+ * Build the complete 11-input BCH-2026 spending transaction for whir-m2-blake3!
  */
 export function buildSpendTx(prog, proofBytes, pubIn, outputs, cfg) {
   const parsed = parseM2Proof(proofBytes, pubIn, cfg);
@@ -812,17 +858,12 @@ export function buildSpendTx(prog, proofBytes, pubIn, outputs, cfg) {
 
   const gkr0Items = [
     parsed.handoff0.bytes,
-    ...parsed.gkrLayers.slice(1, 11).reverse(),
+    ...parsed.gkrLayers.slice(1, 12).reverse(),
     parsed.gkrLayers[0],
-    new Uint8Array(prog.gkrPads[0]),
-  ];
-  const gkr1Items = [
-    parsed.handoff1Bytes,
-    ...parsed.gkrLayers.slice(11, 15).reverse(),
-    new Uint8Array(prog.gkrPads[1]),
+    ...(prog.gkrPad > 0 ? [new Uint8Array(prog.gkrPad)] : []),
   ];
 
-  const makeT01Shard = (leavesAll, sibAll, qUnique, gamma, zNext, mNext, lo, hi, padLen = 0) => {
+  const makeT01Shard = (leavesAll, sibAll, qUnique, gamma, zNext, mNext, lo, hi, sibTarget) => {
     const subIdx = qUnique.slice(lo, hi);
     const allPairs = leavesAll.map((l) => [l.idx, l.hash]);
     const s = shardPrunedMultiproof(TREE_H, allPairs, sibAll, subIdx);
@@ -837,15 +878,15 @@ export function buildSpendTx(prog, proofBytes, pubIn, outputs, cfg) {
       sumW = efAdd(sumW, efMul(gp, eqV));
       gp = efMul(gp, gamma);
     }
-    return [Buffer.concat([encodeEF(sumS), encodeEF(sumW)]), leaves, sibs, ...(padLen > 0 ? [new Uint8Array(padLen)] : [])];
+    return [Buffer.concat([encodeEF(sumS), encodeEF(sumW)]), leaves, ...padSibs(sibs, sibTarget)];
   };
 
-  const t0_0 = makeT01Shard(parsed.t0Leaves, parsed.sib0, parsed.q0Unique, parsed.gamma0, parsed.z1, M1, 0, Q0_SHARDS[0], prog.t0Pad);
-  const t0_1 = makeT01Shard(parsed.t0Leaves, parsed.sib0, parsed.q0Unique, parsed.gamma0, parsed.z1, M1, Q0_SHARDS[0], Q0_SHARDS[0] + Q0_SHARDS[1], prog.t0Pad);
-  const t0_2 = makeT01Shard(parsed.t0Leaves, parsed.sib0, parsed.q0Unique, parsed.gamma0, parsed.z1, M1, Q0_SHARDS[0] + Q0_SHARDS[1], parsed.q0Unique.length, prog.t0Pad);
+  const t0_0 = makeT01Shard(parsed.t0Leaves, parsed.sib0, parsed.q0Unique, parsed.gamma0, parsed.z1, M1, 0, Q0_SHARDS[0], T0_SIB_PAD_TARGETS[0]);
+  const t0_1 = makeT01Shard(parsed.t0Leaves, parsed.sib0, parsed.q0Unique, parsed.gamma0, parsed.z1, M1, Q0_SHARDS[0], Q0_SHARDS[0] + Q0_SHARDS[1], T0_SIB_PAD_TARGETS[1]);
+  const t0_2 = makeT01Shard(parsed.t0Leaves, parsed.sib0, parsed.q0Unique, parsed.gamma0, parsed.z1, M1, Q0_SHARDS[0] + Q0_SHARDS[1], parsed.q0Unique.length, T0_SIB_PAD_TARGETS[2]);
 
-  const t1_0 = makeT01Shard(parsed.t1Leaves, parsed.sib1, parsed.q1Unique, parsed.gamma1, parsed.z2, M2, 0, Q1_SHARDS[0]);
-  const t1_1 = makeT01Shard(parsed.t1Leaves, parsed.sib1, parsed.q1Unique, parsed.gamma1, parsed.z2, M2, Q1_SHARDS[0], parsed.q1Unique.length);
+  const t1_0 = makeT01Shard(parsed.t1Leaves, parsed.sib1, parsed.q1Unique, parsed.gamma1, parsed.z2, M2, 0, Q1_SHARDS[0], T1_SIB_PAD_TARGETS[0]);
+  const t1_1 = makeT01Shard(parsed.t1Leaves, parsed.sib1, parsed.q1Unique, parsed.gamma1, parsed.z2, M2, Q1_SHARDS[0], parsed.q1Unique.length, T1_SIB_PAD_TARGETS[1]);
 
   const makeT2Shard = (lo, hi) => {
     const subIdx = parsed.q2Unique.slice(lo, hi);
@@ -853,20 +894,24 @@ export function buildSpendTx(prog, proofBytes, pubIn, outputs, cfg) {
     const s = shardPrunedMultiproof(TREE_H, allPairs, parsed.sib2, subIdx);
     const leaves = Buffer.concat(parsed.t2Leaves.slice(lo, hi).map((l) => l.raw));
     const sibs = Buffer.concat(s.subSibs);
-    return [leaves, sibs];
+    return [leaves, ...padSibs(sibs, T2_SIB_PAD_TARGET)];
   };
   const t2_0 = makeT2Shard(0, Q2_SHARDS[0]);
-  const t2_1 = makeT2Shard(Q2_SHARDS[0], parsed.q2Unique.length);
+  const t2_1 = [
+    parsed.handoff1Bytes,
+    ...parsed.gkrLayers.slice(12, 15).reverse(),
+    ...makeT2Shard(Q2_SHARDS[0], parsed.q2Unique.length),
+  ];
 
   const items = [
     [nfBytes, parsed.proofHead, shared], // 0: HEAD
     [prog.codeCoreBlob, aux24W],         // 1: CODE_CORE + W_FINAL_V
-    [prog.codeAirBlob, aux48AL, ...(prog.airPad > 0 ? [new Uint8Array(prog.airPad)] : [])], // 2: CODE_AIR + (AIR_V||LEAF_V) + pad
-    gkr0Items,                           // 3: GKR-p0 (layers 0..10)
-    gkr1Items,                           // 4: GKR-p1 (layers 11..14)
-    t0_0, t0_1, t0_2,                    // 5, 6, 7: TREE-0p0/1/2
-    t1_0, t1_1,                          // 8, 9: TREE-1p0/1
-    t2_0, t2_1,                          // 10, 11: TREE-2p0/1
+    [prog.codeAirBlob, aux48AL, ...(prog.airPad > 0 ? [new Uint8Array(prog.airPad)] : [])], // 2: CODE_AIR + (AIR_V||LEAF_V)
+    gkr0Items,                           // 3: GKR-p0 (layers 0..11)
+    t0_0, t0_1, t0_2,                    // 4, 5, 6: TREE-0p0/1/2
+    t1_0, t1_1,                          // 7, 8: TREE-1p0/1
+    t2_0,                                // 9: TREE-2p0
+    t2_1,                                // 10: TREE-2p1 + GKR-p1 (layers 12..14)
   ];
 
   const unl = items.map((its) => pushes(its));

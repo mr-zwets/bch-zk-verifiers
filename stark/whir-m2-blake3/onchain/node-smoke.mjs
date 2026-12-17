@@ -46,9 +46,9 @@ const PROVER_DIR = path.resolve(__dirname, '../prover');
 const PROVER_BIN = path.join(PROVER_DIR, 'target/release/whir-m2-blake3-prover');
 
 const LABELS = [
-  'HEAD', 'CODE_W0', 'CODE_AIR', 'GKR-p0', 'GKR-p1',
+  'HEAD', 'CODE_W0', 'CODE_AIR', 'GKR-p0',
   'TREE-0p0', 'TREE-0p1', 'TREE-0p2',
-  'TREE-1p0', 'TREE-1p1', 'TREE-2p0', 'TREE-2p1',
+  'TREE-1p0', 'TREE-1p1', 'TREE-2p0', 'T2p1+GKR',
 ];
 
 // -----------------------------------------------------------------------------
@@ -746,12 +746,12 @@ function buildTamperCases(rebased) {
       tx: mutateItem(rebased, 1, 0, (b) => flipBit(b, 10)),
     },
     {
-      name: '4. Tampered Tree 0 Merkle sibling (IN 6 push 2 bit flip)',
-      tx: mutateItem(rebased, 6, 2, (b) => flipBit(b, 0)),
+      name: '4. Tampered Tree 0 Merkle sibling (IN 5 push 3 bit flip)',
+      tx: mutateItem(rebased, 5, 3, (b) => flipBit(b, 0)),
     },
     {
       name: '5. Tampered zero-pad byte (IN 3 GKR-p0 pad, 0 B malleability)',
-      tx: mutateItem(rebased, 3, 12, (b) => flipBit(b, 100)),
+      tx: mutateItem(rebased, 3, 13, (b) => flipBit(b, 100)),
     },
   ];
 }

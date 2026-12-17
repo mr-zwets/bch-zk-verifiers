@@ -362,6 +362,176 @@ pub fn sha256_pair(left: &[u8; 32], right: &[u8; 32]) -> [u8; 32] {
     out
 }
 
+/// 4-way WASM SIMD128 SHA-256 compression & helpers for fast Merkle trees and leaf salts in WASI.
+#[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
+#[inline(always)]
+fn compress_4x(st: &mut [std::arch::wasm32::v128; 8], mut w: [std::arch::wasm32::v128; 16]) {
+    use std::arch::wasm32::*;
+    #[inline(always)]
+    fn rotr4(x: v128, n: u32) -> v128 {
+        v128_or(u32x4_shr(x, n), i32x4_shl(x, 32 - n))
+    }
+    #[inline(always)]
+    fn round4(a: v128, b: v128, c: v128, d: &mut v128, e: v128, f: v128, g: v128, h: &mut v128, wi: v128, ki: u32) {
+        let s1 = v128_xor(v128_xor(rotr4(e, 6), rotr4(e, 11)), rotr4(e, 25));
+        let ch = v128_bitselect(f, g, e);
+        let t1 = i32x4_add(i32x4_add(i32x4_add(*h, s1), i32x4_add(ch, u32x4_splat(ki))), wi);
+        let s0 = v128_xor(v128_xor(rotr4(a, 2), rotr4(a, 13)), rotr4(a, 22));
+        let maj = v128_or(v128_and(a, b), v128_and(c, v128_or(a, b)));
+        let t2 = i32x4_add(s0, maj);
+        *d = i32x4_add(*d, t1);
+        *h = i32x4_add(t1, t2);
+    }
+    #[inline(always)]
+    fn sched4(w: &mut [v128; 16], i: usize) -> v128 {
+        let w15 = w[(i + 1) & 15];
+        let s0 = v128_xor(v128_xor(rotr4(w15, 7), rotr4(w15, 18)), u32x4_shr(w15, 3));
+        let w2 = w[(i + 14) & 15];
+        let s1 = v128_xor(v128_xor(rotr4(w2, 17), rotr4(w2, 19)), u32x4_shr(w2, 10));
+        let val = i32x4_add(i32x4_add(w[i & 15], s0), i32x4_add(w[(i + 9) & 15], s1));
+        w[i & 15] = val;
+        val
+    }
+    let [mut a, mut b, mut c, mut d, mut e, mut f, mut g, mut h] = *st;
+    round4(a, b, c, &mut d, e, f, g, &mut h, w[0],  K[0]);
+    round4(h, a, b, &mut c, d, e, f, &mut g, w[1],  K[1]);
+    round4(g, h, a, &mut b, c, d, e, &mut f, w[2],  K[2]);
+    round4(f, g, h, &mut a, b, c, d, &mut e, w[3],  K[3]);
+    round4(e, f, g, &mut h, a, b, c, &mut d, w[4],  K[4]);
+    round4(d, e, f, &mut g, h, a, b, &mut c, w[5],  K[5]);
+    round4(c, d, e, &mut f, g, h, a, &mut b, w[6],  K[6]);
+    round4(b, c, d, &mut e, f, g, h, &mut a, w[7],  K[7]);
+    round4(a, b, c, &mut d, e, f, g, &mut h, w[8],  K[8]);
+    round4(h, a, b, &mut c, d, e, f, &mut g, w[9],  K[9]);
+    round4(g, h, a, &mut b, c, d, e, &mut f, w[10], K[10]);
+    round4(f, g, h, &mut a, b, c, d, &mut e, w[11], K[11]);
+    round4(e, f, g, &mut h, a, b, c, &mut d, w[12], K[12]);
+    round4(d, e, f, &mut g, h, a, b, &mut c, w[13], K[13]);
+    round4(c, d, e, &mut f, g, h, a, &mut b, w[14], K[14]);
+    round4(b, c, d, &mut e, f, g, h, &mut a, w[15], K[15]);
+    let mut base = 16;
+    while base < 64 {
+        let wi = sched4(&mut w, base);     round4(a, b, c, &mut d, e, f, g, &mut h, wi, K[base]);
+        let wi = sched4(&mut w, base + 1); round4(h, a, b, &mut c, d, e, f, &mut g, wi, K[base + 1]);
+        let wi = sched4(&mut w, base + 2); round4(g, h, a, &mut b, c, d, e, &mut f, wi, K[base + 2]);
+        let wi = sched4(&mut w, base + 3); round4(f, g, h, &mut a, b, c, d, &mut e, wi, K[base + 3]);
+        let wi = sched4(&mut w, base + 4); round4(e, f, g, &mut h, a, b, c, &mut d, wi, K[base + 4]);
+        let wi = sched4(&mut w, base + 5); round4(d, e, f, &mut g, h, a, b, &mut c, wi, K[base + 5]);
+        let wi = sched4(&mut w, base + 6); round4(c, d, e, &mut f, g, h, a, &mut b, wi, K[base + 6]);
+        let wi = sched4(&mut w, base + 7); round4(b, c, d, &mut e, f, g, h, &mut a, wi, K[base + 7]);
+        base += 8;
+    }
+    st[0] = i32x4_add(st[0], a);
+    st[1] = i32x4_add(st[1], b);
+    st[2] = i32x4_add(st[2], c);
+    st[3] = i32x4_add(st[3], d);
+    st[4] = i32x4_add(st[4], e);
+    st[5] = i32x4_add(st[5], f);
+    st[6] = i32x4_add(st[6], g);
+    st[7] = i32x4_add(st[7], h);
+}
+
+#[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
+#[inline(always)]
+fn finalize_4x(st: &[std::arch::wasm32::v128; 8]) -> [[u8; 32]; 4] {
+    use std::arch::wasm32::*;
+    let mut out = [[0u8; 32]; 4];
+    for j in 0..8 {
+        out[0][4 * j..4 * j + 4].copy_from_slice(&u32x4_extract_lane::<0>(st[j]).to_be_bytes());
+        out[1][4 * j..4 * j + 4].copy_from_slice(&u32x4_extract_lane::<1>(st[j]).to_be_bytes());
+        out[2][4 * j..4 * j + 4].copy_from_slice(&u32x4_extract_lane::<2>(st[j]).to_be_bytes());
+        out[3][4 * j..4 * j + 4].copy_from_slice(&u32x4_extract_lane::<3>(st[j]).to_be_bytes());
+    }
+    out
+}
+
+#[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
+#[inline]
+pub fn sha256_pair_4x(prev: &[[u8; 32]]) -> [[u8; 32]; 4] {
+    use std::arch::wasm32::*;
+    let mut st = [
+        u32x4_splat(H0[0]), u32x4_splat(H0[1]), u32x4_splat(H0[2]), u32x4_splat(H0[3]),
+        u32x4_splat(H0[4]), u32x4_splat(H0[5]), u32x4_splat(H0[6]), u32x4_splat(H0[7]),
+    ];
+    let z = u32x4_splat(0);
+    let mut w0 = [z; 16];
+    for j in 0..8 {
+        let o = 4 * j;
+        w0[j] = u32x4(
+            u32::from_be_bytes([prev[0][o], prev[0][o+1], prev[0][o+2], prev[0][o+3]]),
+            u32::from_be_bytes([prev[2][o], prev[2][o+1], prev[2][o+2], prev[2][o+3]]),
+            u32::from_be_bytes([prev[4][o], prev[4][o+1], prev[4][o+2], prev[4][o+3]]),
+            u32::from_be_bytes([prev[6][o], prev[6][o+1], prev[6][o+2], prev[6][o+3]]),
+        );
+        w0[8 + j] = u32x4(
+            u32::from_be_bytes([prev[1][o], prev[1][o+1], prev[1][o+2], prev[1][o+3]]),
+            u32::from_be_bytes([prev[3][o], prev[3][o+1], prev[3][o+2], prev[3][o+3]]),
+            u32::from_be_bytes([prev[5][o], prev[5][o+1], prev[5][o+2], prev[5][o+3]]),
+            u32::from_be_bytes([prev[7][o], prev[7][o+1], prev[7][o+2], prev[7][o+3]]),
+        );
+    }
+    compress_4x(&mut st, w0);
+    let mut w1 = [z; 16];
+    w1[0] = u32x4_splat(0x8000_0000);
+    w1[15] = u32x4_splat(0x0000_0200);
+    compress_4x(&mut st, w1);
+    finalize_4x(&st)
+}
+
+#[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
+#[inline]
+pub fn sha256_fixed_4x(msgs: [&[u8]; 4]) -> [[u8; 32]; 4] {
+    use std::arch::wasm32::*;
+    let len = msgs[0].len();
+    let mut st = [
+        u32x4_splat(H0[0]), u32x4_splat(H0[1]), u32x4_splat(H0[2]), u32x4_splat(H0[3]),
+        u32x4_splat(H0[4]), u32x4_splat(H0[5]), u32x4_splat(H0[6]), u32x4_splat(H0[7]),
+    ];
+    let z = u32x4_splat(0);
+    let mut off = 0usize;
+    while off + 64 <= len {
+        let mut w = [z; 16];
+        for j in 0..16 {
+            let o = off + 4 * j;
+            w[j] = u32x4(
+                u32::from_be_bytes([msgs[0][o], msgs[0][o+1], msgs[0][o+2], msgs[0][o+3]]),
+                u32::from_be_bytes([msgs[1][o], msgs[1][o+1], msgs[1][o+2], msgs[1][o+3]]),
+                u32::from_be_bytes([msgs[2][o], msgs[2][o+1], msgs[2][o+2], msgs[2][o+3]]),
+                u32::from_be_bytes([msgs[3][o], msgs[3][o+1], msgs[3][o+2], msgs[3][o+3]]),
+            );
+        }
+        compress_4x(&mut st, w);
+        off += 64;
+    }
+    let rem = len - off;
+    let mut tail = [[0u8; 128]; 4];
+    for lane in 0..4 {
+        tail[lane][..rem].copy_from_slice(&msgs[lane][off..]);
+        tail[lane][rem] = 0x80;
+    }
+    let bit_len = (len as u64) * 8;
+    let n_tail_blocks = if rem < 56 { 1 } else { 2 };
+    let len_off = n_tail_blocks * 64 - 8;
+    let bl = bit_len.to_be_bytes();
+    for lane in 0..4 {
+        tail[lane][len_off..len_off + 8].copy_from_slice(&bl);
+    }
+    for b in 0..n_tail_blocks {
+        let mut w = [z; 16];
+        for j in 0..16 {
+            let o = b * 64 + 4 * j;
+            w[j] = u32x4(
+                u32::from_be_bytes([tail[0][o], tail[0][o+1], tail[0][o+2], tail[0][o+3]]),
+                u32::from_be_bytes([tail[1][o], tail[1][o+1], tail[1][o+2], tail[1][o+3]]),
+                u32::from_be_bytes([tail[2][o], tail[2][o+1], tail[2][o+2], tail[2][o+3]]),
+                u32::from_be_bytes([tail[3][o], tail[3][o+1], tail[3][o+2], tail[3][o+3]]),
+            );
+        }
+        compress_4x(&mut st, w);
+    }
+    finalize_4x(&st)
+}
+
 /// CashVM-aligned SHA-256 Fiat-Shamir Transcript (whir-m1-v2, domain-separated + bias-free rejection sampling).
 /// Every operation uses an explicit 1-byte domain-separation tag:
 ///   - init(header): st = SHA256(header)  (binds "whir-m1-v2" + full geometry/ZK/PoW WhirConfig)
