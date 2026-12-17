@@ -1,0 +1,9 @@
+name = "bls12381_foundation"
+version = "0.1.0"
+defaultTargets = ["Bls12381Foundation", "VerifyAxioms"]
+
+[[lean_lib]]
+name = "Bls12381Foundation"
+
+[[lean_lib]]
+name = "VerifyAxioms"

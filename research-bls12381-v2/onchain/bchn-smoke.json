@@ -1,0 +1,18 @@
+{
+  "bchnVersion": "Bitcoin Cash Node Daemon version v29.1.0-b31ed10b4",
+  "lockingBytes": 68,
+  "committedRawBytes": 32719,
+  "committedConnectMedianMs": 0.01,
+  "committedConnectRunsMs": [
+    0.01,
+    0.01,
+    0.01,
+    0.01,
+    0.01
+  ],
+  "committedWallMedianMs": 0.84,
+  "all15RawBytes": 36127,
+  "all15ConnectMs": 0.01,
+  "all15WallMs": 0.95,
+  "tamperRejected": "6/6"
+}
