@@ -1,8 +1,8 @@
 # Gate 2a Report — Native 128-Bit Post-Quantum Recursive STARK on Bitcoin Cash (BCH-2026)
 
-**Status:** **PASSED — 100% Verified End-to-End Across All 4 Strict `libauth` BCH-2026 VMs**
+**Status:** **PASSED — 100% Verified End-to-End on Live Unmodified Bitcoin Cash Node `v29.1.0` + All 4 Strict `libauth` BCH-2026 VMs**
 
-This report records the first real **128-bit provably sound post-quantum recursive STARK proof** (an outer Non-ZK WHIR STARK proving full verification of an inner MiniVM WHIR STARK) verified natively in **one standard Bitcoin Cash (BCH-2026) transaction** (`99,918 B <= 100,000 B`), with **zero dummy padding**, **zero dropped constraints**, and **zero malleability**.
+This report records the first real **128-bit provably sound post-quantum recursive STARK proof** (an outer Non-ZK WHIR STARK proving full verification of an inner MiniVM WHIR STARK) verified natively in **one standard Bitcoin Cash (BCH-2026) transaction** (`99,884 B` single CashToken output / `99,918 B` two outputs, both `<= 100,000 B`), accepted by mempool policy, mined, and block-connected on unmodified **Bitcoin Cash Node `v29.1.0-b31ed10b4`** in **~24 ms** single-threaded, with **zero dummy padding**, **zero dropped constraints**, and **zero malleability**.
 
 ---
 
@@ -23,8 +23,18 @@ This report records the first real **128-bit provably sound post-quantum recursi
 | **End-to-End Prover (`rollup_transfer`)** | **`10.27 s`** (`1,652.7 MB` peak RSS, `54,702 B` proof) | — | `0.36 ms` Rust verify |
 | **End-to-End Prover (`fibonacci_loop`)** | **`12.60 s`** (`1,652.5 MB` peak RSS, `54,958 B` proof) | — | `0.37 ms` Rust verify |
 | **Real-Proof 4-VM Matrix** | **`192 / 192` input executions PASS** | 100% | 4 proofs × 4 VMs × 12 in |
-| **Adversarial Tamper Suite (PROD Tx)** | **`36 / 36` REJECTED** | 100% | Zero bypasses |
+| **Adversarial Tamper Suite (PROD Tx)** | **`36 / 36` REJECTED** (`test-tx.mjs`) + **`6 / 6` BCHN live** | 100% | Zero bypasses |
+| **Live Unmodified BCHN `v29.1.0` (`--prod --token`)** | **`99,884 B` ACCEPTED & MINED**, **`24.10 ms`** (rollup) / **`23.85 ms`** (fib) | `<= 100,000 B` | `par=1`, `6/6` tampers rejected |
 | **Rust Prover & AIR Mutation Suite** | **`9 / 9` PASS** (52/52 defects rejected) | 100% | Bit-exact `air_v` |
+
+### Live Unmodified Bitcoin Cash Node `v29.1.0` Regtest Verification
+
+Verified on stock `Bitcoin Cash Node Daemon version v29.1.0-b31ed10b4` with mainnet relay policy (`-acceptnonstdtxn=0`, `upgrade12activationheight=0`, `par=1`, `maxscriptcachesize=0`, CashToken NFT+FT output):
+
+| Program (`--prod --token`) | E2E Prove | Spending Tx | Mempool & Mining | Block Connect (`par=1`, 5 reps) | Live Tampers (Policy + Consensus) |
+|---|---:|---:|---|---|---|
+| `rollup_transfer` | `9.89 s` (`1,652 MB`) | `99,884 B` (`1.20 sat/B`, `txid=2d6dadf1...`) | `ALLOWED` & `MINED` | **`24.10 ms`** median (`23.69–26.34 ms`) | **`6 / 6` REJECTED** (`OP_EQUALVERIFY` / `blk-bad-inputs`) |
+| `fibonacci_loop` | `9.61 s` (`1,641 MB`) | `99,884 B` (`1.20 sat/B`, `txid=343ada4b...`) | `ALLOWED` & `MINED` | **`23.85 ms`** median (`23.17–24.28 ms`) | **`6 / 6` REJECTED** (`OP_EQUALVERIFY` / `blk-bad-inputs`) |
 
 ---
 
@@ -117,6 +127,11 @@ cargo test --release --manifest-path bch-zk-verifiers/stark/recursive-whir/prove
 
 # 2. CashVM 7 kernel unit tests + 4-VM real-proof E2E suite (192/192 PASS) + 36 adversarial tampers (36/36 REJECTED)
 node bch-zk-verifiers/stark/recursive-whir/onchain/test-tx.mjs
+
+# 3. Live unmodified Bitcoin Cash Node v29.1.0 regtest smoke check (mempool + mining + par=1 block connect + 6/6 live tampers)
+cd bch-zk-verifiers/stark/recursive-whir
+BCHN_BIN=~/BCH-infra/bitcoin-cash-node-29.1.0/bin node onchain/node-smoke.mjs --program rollup --prod --token
+BCHN_BIN=~/BCH-infra/bitcoin-cash-node-29.1.0/bin node onchain/node-smoke.mjs --program fib --prod --token
 ```
 
 - **Kernel Unit Tests (`7 / 7` PASS):** `FOLD_T0_BASE_K5`, `FOLD_EXT_K4`, `PACK_FP + FINAL_EVAL`, `EVAL_FINAL_MLE`, `EVAL_W0_REC`, `EVAL_SHIFT_T_13`, `HORNER_BLOB_CANON` verified against full-entropy Goldilocks EF reference outputs.
