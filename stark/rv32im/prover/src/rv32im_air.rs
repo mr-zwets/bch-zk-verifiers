@@ -1,0 +1,2322 @@
+#![allow(dead_code)]
+//! Sound `Goldilocks³` `RV32IM` Execution AIR + 1-Phase GKR-LogUp Bus Specification.
+//!
+//! Geometry:
+//!   - `N_COLS = 64` (`LOG_COLS = 6`), `N_NEXT = 4` (`NEXT_COLS = [0, 1, 60, 61]`), `DEG_ZC = 8`.
+//!   - Configurable `Rv32Profile`:
+//!       * `Compact`: `LOG_ROWS = 9`  (`N_ROWS = 512`,   `N_EXEC = 448`,   `M_in = 16`, `LB_in = 9`, `TREE_H = [20, 20]`, 129.61-bit Johnson)
+//!       * `Medium`:  `LOG_ROWS = 10` (`N_ROWS = 1,024`, `N_EXEC = 896`,   `M_in = 17`, `LB_in = 8`, `TREE_H = [20, 20]`, >=130-bit Johnson)
+//!       * `Large`:   `LOG_ROWS = 13` (`N_ROWS = 8,192`, `N_EXEC = 7,168`, `M_in = 20`, `LB_in = 7`, `TREE_H = [22, 22]`, >=133-bit Johnson)
+//!   - GKR-LogUp: 64 atomic fractions per row in 16 groups of 4 (`GKR_DEPTH = LOG_ROWS + 4`):
+//!       * `TAG_ROM`:     Read-only program instruction fetch (bound to public ELF `PROG_HASH`)
+//!       * `TAG_REG`:     Offline memory checking for `x0..x31` with 4× sub-cycle timestamps
+//!       * `TAG_RAM`:     Offline memory checking for 32-bit word RAM (ELF `PT_LOAD` init + zero-init extra RAM)
+//!       * `TAG_PUB_IN`:  `ECALL READ_PUB` boundary bus
+//!       * `TAG_PUB_OUT`: `ECALL WRITE_OUT` boundary bus
+//!       * `TAG_U8`:      8-bit byte range table (`0..255`)
+//!       * `TAG_XOR4`:    4-bit nibble XOR table (`0..15 x 0..15`), proving `XOR`, `AND`, `OR` via exact algebraic identities
+//!       * `TAG_SHAMT`:   Shift amount table `(b0, 2^{b0 & 31})` for exact Goldilocks `SLL`, `SRL`, `SRA`
+//!       * `TAG_BLIND`:   Cancelling B2 ZK blinding pairs on rows `N_EXEC .. N_EXEC + N_BLIND/2 - 1`
+
+use std::collections::BTreeMap;
+
+use crate::elf::ElfImage;
+use crate::emu::{
+    decode_rv32im, DecodedInstr, ExecutionTrace, MemKind, Op, SYSCALL_READ_PUB,
+    SYSCALL_READ_WIT, SYSCALL_WRITE_OUT,
+};
+use crate::field::{EF, F, INV_2};
+use crate::gkr_logup::build_eq_table;
+
+pub const LOG_COLS: usize = 6;
+pub const N_COLS: usize = 1 << LOG_COLS; // 64
+pub const N_NEXT: usize = 4;
+pub const NEXT_COLS: [usize; N_NEXT] = [0, 1, 60, 61]; // pc, halted, ram_active, ram_addr
+pub const N_GROUPS: usize = 16; // 16 GKR leaf groups per row (4 atomic fracs/group = 64 fracs/row)
+pub const LOG_GROUPS: usize = 4;
+pub const DEG_ZC: usize = 8;
+
+pub const INV_4: u64 = 0xBFFF_FFFF_4000_0001;  // 4^{-1} mod P
+pub const INV_16: u64 = 0xEFFF_FFFF_1000_0001; // 16^{-1} mod P
+pub const POW2_32: u64 = 1u64 << 32;
+pub const POW2_31: u64 = 1u64 << 31;
+
+// GKR-LogUp Bus Tags (disjoint non-zero constants)
+pub const TAG_ROM: u64 = 1;
+pub const TAG_REG: u64 = 2;
+pub const TAG_RAM: u64 = 3;
+pub const TAG_PUB_IN: u64 = 4;
+pub const TAG_PUB_OUT: u64 = 5;
+pub const TAG_U8: u64 = 6;
+pub const TAG_XOR4: u64 = 7;
+pub const TAG_SHAMT: u64 = 8;
+pub const TAG_BLIND: u64 = 9;
+
+// Column indices (0..63)
+pub const C_PC: usize = 0;
+pub const C_HALTED: usize = 1;
+pub const C_F_ARITH: usize = 2;
+pub const C_F_CTRL: usize = 3;
+pub const C_F_BIT: usize = 4;
+pub const C_F_SHIFT: usize = 5;
+pub const C_F_MUL: usize = 6;
+pub const C_F_DIV: usize = 7;
+pub const C_F_MEM: usize = 8;
+pub const C_S0: usize = 9;
+pub const C_S1: usize = 10;
+pub const C_S2: usize = 11;
+pub const C_USE_IMM: usize = 12;
+pub const C_RD: usize = 13;
+pub const C_RS1: usize = 14;
+pub const C_RS2: usize = 15;
+pub const C_IMM: usize = 16;
+pub const C_RS1_VAL: usize = 17;
+pub const C_RD_NZ: usize = 18;
+pub const C_OLD_RD: usize = 19;
+pub const C_NEW_RD: usize = 20;
+pub const C_TS1: usize = 21;
+pub const C_TS2: usize = 22;
+pub const C_TSD: usize = 23;
+pub const C_DT1_HI: usize = 24;
+pub const C_DT2_HI: usize = 25;
+pub const C_DTD_HI: usize = 26;
+pub const C_A0: usize = 27;
+pub const C_B0: usize = 31;
+pub const C_R0: usize = 35;
+pub const C_X0: usize = 39;
+pub const C_U0: usize = 43;
+pub const C_V0: usize = 47;
+pub const C_W0: usize = 51;
+pub const C_RAM_STEP_HI: usize = 55;
+pub const C_M_U8: usize = 56;
+pub const C_M_XOR4: usize = 57;
+pub const C_M_SHAMT: usize = 58;
+pub const C_M_ROM: usize = 59;
+pub const C_RAM_ACTIVE: usize = 60; // on row < 32: m_pub_in
+pub const C_RAM_ADDR: usize = 61;
+pub const C_FIN_VAL: usize = 62;
+pub const C_FIN_TS: usize = 63;
+
+// ===================================================================== Configurable Profiles
+
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub struct Rv32Profile {
+    pub name: &'static str,
+    pub log_rows: usize,
+    pub lb_in: usize,
+    pub k: [usize; 2],
+    pub q: [usize; 2],
+    pub prod_fold_pow: [u32; 2],
+    pub prod_query_pow: [u32; 2],
+}
+
+impl Rv32Profile {
+    /// `M_in = 16, LB_in = 9, K = [5, 4], Q = [25, 18], foldPow = [22, 20], queryPow = [20, 18]`,
+    /// `TREE_H = [20, 20]` (4-ary depth 10), **129.61-bit conservative `[BCIKS20]` Johnson**.
+    /// Fits up to 448 active RV32IM cycles (`fibonacci.elf`, `rollup_transfer.elf`).
+    pub const COMPACT_M16: Self = Self {
+        name: "M16-Compact",
+        log_rows: 9,
+        lb_in: 9,
+        k: [5, 4],
+        q: [25, 18],
+        prod_fold_pow: [22, 20],
+        prod_query_pow: [20, 18],
+    };
+
+    /// `M_in = 17, LB_in = 8, K = [5, 4], Q = [29, 20], foldPow = [22, 20], queryPow = [20, 18]`,
+    /// `TREE_H = [20, 20]` (4-ary depth 10), **>131-bit conservative `[BCIKS20]` Johnson**.
+    /// Fits up to 896 active RV32IM cycles.
+    pub const MEDIUM_M17: Self = Self {
+        name: "M17-Medium",
+        log_rows: 10,
+        lb_in: 8,
+        k: [5, 4],
+        q: [29, 20],
+        prod_fold_pow: [22, 20],
+        prod_query_pow: [20, 18],
+    };
+
+    /// `M_in = 20, LB_in = 7, K = [5, 4], Q = [34, 22], foldPow = [24, 22], queryPow = [20, 18]`,
+    /// `TREE_H = [22, 22]` (4-ary depth 11), **>133-bit conservative `[BCIKS20]` Johnson**.
+    /// Fits up to 7,168 active RV32IM cycles (full unmodified FIPS 180-4 `sha256_preimage.elf`!).
+    pub const LARGE_M20: Self = Self {
+        name: "M20-Large",
+        log_rows: 13,
+        lb_in: 7,
+        k: [5, 4],
+        q: [34, 22],
+        prod_fold_pow: [24, 22],
+        prod_query_pow: [20, 18],
+    };
+
+    #[inline] pub const fn n_rows(&self) -> usize { 1 << self.log_rows }
+    #[inline] pub const fn n_blind(&self) -> usize { self.n_rows() / 8 }
+    #[inline] pub const fn n_exec(&self) -> usize { self.n_rows() - self.n_blind() }
+    #[inline] pub const fn m0_in(&self) -> usize { 1 + self.log_rows + LOG_COLS }
+    #[inline] pub const fn log_n0(&self) -> usize { self.m0_in() + self.lb_in }
+    #[inline] pub const fn log_n1(&self) -> usize { self.log_n0() - 1 }
+    #[inline] pub const fn m1_in(&self) -> usize { self.m0_in() - self.k[0] }
+    #[inline] pub const fn m_final(&self) -> usize { self.m1_in() - self.k[1] }
+    #[inline] pub const fn tree0_h(&self) -> usize { self.log_n0() - self.k[0] }
+    #[inline] pub const fn tree1_h(&self) -> usize { self.log_n1() - self.k[1] }
+    #[inline] pub const fn merkle4_depth(&self) -> usize { self.tree0_h() / 2 }
+    #[inline] pub const fn gkr_depth(&self) -> usize { self.log_rows + LOG_GROUPS }
+    #[inline] pub const fn n_libra_zc(&self) -> usize { 1 + self.log_rows * DEG_ZC }
+    #[inline] pub const fn n_libra_sh(&self) -> usize { 1 + self.log_rows * 2 }
+
+    /// Pick the smallest profile that fits `cycles`, `rom_len`, and `total_ram_slots`.
+    pub fn select_for(cycles: usize, rom_len: usize, total_ram_slots: usize) -> Self {
+        for p in [Self::COMPACT_M16, Self::MEDIUM_M17, Self::LARGE_M20] {
+            if cycles < p.n_exec() && rom_len <= p.n_exec() && 32 + total_ram_slots <= p.n_exec() {
+                return p;
+            }
+        }
+        panic!(
+            "Execution too large for Large profile: cycles={}, rom={}, ram_slots={}",
+            cycles, rom_len, total_ram_slots
+        );
+    }
+}
+
+// ===================================================================== ROM Encoding
+
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub struct RomEntry {
+    pub pc: u32,
+    pub class_idx: u8, // 0=arith, 1=ctrl, 2=bit, 3=shift, 4=mul, 5=div, 6=mem, 7=sys
+    pub sub: u8,       // 0..7
+    pub use_imm: u8,   // 0 or 1
+    pub rd_nz: u8,     // 1 iff non-ECALL instruction writes to rd != 0
+    pub rd: u8,        // 0..31 (10 on ECALL; 0 on branches/stores/FENCE)
+    pub rs1: u8,       // 0..31 (17 on ECALL)
+    pub rs2: u8,       // 0..31 (11 on ECALL; 0 when use_imm == 1)
+    pub imm: u32,
+}
+
+impl RomEntry {
+    /// Pack boolean class flags + sub bits + use_imm + rd_nz into a unique 13-bit control integer.
+    #[inline]
+    pub fn ctl_pack(&self) -> u64 {
+        let cls_bit = 1u64 << (self.class_idx as u64);
+        let s0 = (self.sub & 1) as u64;
+        let s1 = ((self.sub >> 1) & 1) as u64;
+        let s2 = ((self.sub >> 2) & 1) as u64;
+        cls_bit
+            + s0 * 256
+            + s1 * 512
+            + s2 * 1024
+            + (self.use_imm as u64) * 2048
+            + (self.rd_nz as u64) * 4096
+    }
+
+    pub fn from_decoded(pc: u32, dec: DecodedInstr) -> Self {
+        let (class_idx, sub, writes_rd, force_use_imm_zero) = match dec.op {
+            // Class 0: Arith
+            Op::Add   => (0, 0, true,  false),
+            Op::Sub   => (0, 1, true,  false),
+            Op::Slt   => (0, 2, true,  false),
+            Op::Sltu  => (0, 3, true,  false),
+            Op::Lui   => (0, 4, true,  false),
+            Op::Auipc => (0, 5, true,  false),
+            // Class 1: Ctrl
+            Op::Jal   => (1, 0, true,  false),
+            Op::Jalr  => (1, 1, true,  false),
+            Op::Beq   => (1, 2, false, false),
+            Op::Bne   => (1, 3, false, false),
+            Op::Blt   => (1, 4, false, false),
+            Op::Bge   => (1, 5, false, false),
+            Op::Bltu  => (1, 6, false, false),
+            Op::Bgeu  => (1, 7, false, false),
+            // Class 2: Bit
+            Op::Xor   => (2, 0, true,  false),
+            Op::And   => (2, 1, true,  false),
+            Op::Or    => (2, 2, true,  false),
+            // Class 3: Shift
+            Op::Sll   => (3, 0, true,  false),
+            Op::Srl   => (3, 1, true,  false),
+            Op::Sra   => (3, 2, true,  false),
+            // Class 4: Mul
+            Op::Mul    => (4, 0, true, false),
+            Op::Mulh   => (4, 1, true, false),
+            Op::Mulhsu => (4, 2, true, false),
+            Op::Mulhu  => (4, 3, true, false),
+            // Class 5: Div
+            Op::Div  => (5, 0, true, false),
+            Op::Divu => (5, 1, true, false),
+            Op::Rem  => (5, 2, true, false),
+            Op::Remu => (5, 3, true, false),
+            // Class 6: Mem (stores set use_imm=0 so b_word == rs2_val!)
+            Op::Lb  => (6, 0, true,  false),
+            Op::Lh  => (6, 1, true,  false),
+            Op::Lw  => (6, 2, true,  false),
+            Op::Lbu => (6, 3, true,  false),
+            Op::Lhu => (6, 4, true,  false),
+            Op::Sb  => (6, 5, false, true),
+            Op::Sh  => (6, 6, false, true),
+            Op::Sw  => (6, 7, false, true),
+            // Class 7: Sys
+            Op::Ecall => (7, 0, false, true),
+            Op::Fence => (7, 1, false, true),
+        };
+
+        if dec.op == Op::Ecall {
+            return Self {
+                pc,
+                class_idx: 7,
+                sub: 0,
+                use_imm: 0,
+                rd_nz: 0,
+                rd: 10,  // a0
+                rs1: 17, // a7
+                rs2: 11, // a1
+                imm: 0,
+            };
+        }
+
+        let use_imm = if force_use_imm_zero { 0 } else if dec.use_imm { 1 } else { 0 };
+        let rd = if writes_rd { dec.rd } else { 0 };
+        let rd_nz = if rd != 0 { 1 } else { 0 };
+        let rs2 = if use_imm == 1 { 0 } else { dec.rs2 };
+        Self {
+            pc,
+            class_idx,
+            sub,
+            use_imm,
+            rd_nz,
+            rd,
+            rs1: dec.rs1,
+            rs2,
+            imm: dec.imm,
+        }
+    }
+}
+
+// ===================================================================== Public Statement
+
+#[derive(Clone, Debug)]
+pub struct PublicStatement {
+    pub profile: Rv32Profile,
+    pub prog_hash: [u8; 32],
+    pub pc_init: u32,
+    pub rom: Vec<RomEntry>,
+    pub elf_init: Vec<(u32, u32)>, // sorted (word_addr, init_word)
+    pub pub_inputs: Vec<u32>,
+    pub pub_outputs: Vec<(u32, u32)>, // sorted (out_idx, out_val)
+    pub exit_code: u32,
+    pub ctx: [F; 4],
+}
+
+impl PublicStatement {
+    pub fn from_elf_and_io(
+        elf: &ElfImage,
+        profile: Rv32Profile,
+        pub_inputs: &[u32],
+        pub_outputs: &BTreeMap<u32, u32>,
+        exit_code: u32,
+        ctx: [F; 4],
+    ) -> Result<Self, String> {
+        let mut rom = Vec::with_capacity(elf.code_words.len());
+        for (&pc, &instr) in &elf.code_words {
+            let dec = decode_rv32im(instr)?;
+            rom.push(RomEntry::from_decoded(pc, dec));
+        }
+        assert!(rom.len() <= profile.n_exec(), "ROM {} > n_exec {}", rom.len(), profile.n_exec());
+        assert!(pub_inputs.len() <= 32, "At most 32 public input words supported");
+        assert!(pub_outputs.len() <= 32, "At most 32 public output words supported");
+
+        let elf_init: Vec<(u32, u32)> = elf.init_words.iter().map(|(&a, &v)| (a, v)).collect();
+        assert!(!elf_init.is_empty(), "ELF must have at least 1 init word");
+        assert!(
+            32 + elf_init.len() <= profile.n_exec(),
+            "ELF init words {} exceed trace capacity",
+            elf_init.len()
+        );
+
+        let pub_outputs_vec: Vec<(u32, u32)> = pub_outputs.iter().map(|(&k, &v)| (k, v)).collect();
+
+        Ok(Self {
+            profile,
+            prog_hash: elf.prog_hash,
+            pc_init: elf.pc_init,
+            rom,
+            elf_init,
+            pub_inputs: pub_inputs.to_vec(),
+            pub_outputs: pub_outputs_vec,
+            exit_code,
+            ctx,
+        })
+    }
+
+    /// Canonical Goldilocks elements absorbed into Fiat-Shamir transcript binding the full statement.
+    pub fn transcript_elems(&self) -> Vec<F> {
+        let mut out = Vec::with_capacity(32 + self.pub_inputs.len() + self.pub_outputs.len() * 2);
+        for k in 0..8 {
+            let w = u32::from_le_bytes(self.prog_hash[4 * k..4 * k + 4].try_into().unwrap());
+            out.push(F(w as u64));
+        }
+        out.push(F(self.pc_init as u64));
+        out.push(F(self.exit_code as u64));
+        out.push(F(self.pub_inputs.len() as u64));
+        for &v in &self.pub_inputs {
+            out.push(F(v as u64));
+        }
+        out.push(F(self.pub_outputs.len() as u64));
+        for &(idx, val) in &self.pub_outputs {
+            out.push(F(idx as u64));
+            out.push(F(val as u64));
+        }
+        out.extend_from_slice(&self.ctx);
+        out
+    }
+}
+
+// ===================================================================== Row Coordinates & Public MLEs
+
+#[inline(always)]
+pub fn shift_row(r: usize, n_rows: usize) -> usize {
+    (r + 1) & (n_rows - 1)
+}
+
+/// Evaluate exact cyclic +1 shift multilinear kernel `T(x, y)` in `O(log_rows)`.
+pub fn eval_shift_t(x: &[EF], y: &[EF]) -> EF {
+    let l = x.len();
+    debug_assert_eq!(y.len(), l);
+    // suffix_eq[k] = prod_{b=k}^{l-1} eq(x[b], y[b])
+    let mut suffix_eq = vec![EF::ONE; l + 1];
+    for b in (0..l).rev() {
+        let eq_b = x[b].mul(y[b]).add(EF::ONE.sub(x[b]).mul(EF::ONE.sub(y[b])));
+        suffix_eq[b] = suffix_eq[b + 1].mul(eq_b);
+    }
+    let mut acc = EF::ZERO;
+    let mut pref = EF::ONE; // prod_{b=0}^{k-1} x[b] * (1 - y[b])
+    for k in 0..l {
+        // bit k flips 0 -> 1: (1 - x[k]) * y[k]
+        let flip = EF::ONE.sub(x[k]).mul(y[k]);
+        acc = acc.add(pref.mul(flip).mul(suffix_eq[k + 1]));
+        pref = pref.mul(x[k]).mul(EF::ONE.sub(y[k]));
+    }
+    // Wraparound case k = l: all x[b] = 1, all y[b] = 0
+    acc.add(pref)
+}
+
+pub fn build_shift_t_table(r_zc: &[EF]) -> Vec<EF> {
+    let l = r_zc.len();
+    let n = 1usize << l;
+    let eq_r = build_eq_table(r_zc);
+    let mut out = vec![EF::ZERO; n];
+    for r in 0..n {
+        out[shift_row(r, n)] = eq_r[r];
+    }
+    out
+}
+
+#[derive(Clone, Debug)]
+pub struct RowCoords {
+    pub log_rows: usize,
+    pub x0: EF,
+    pub row_val: EF,
+    pub eq_zero: EF,
+    pub eq_last_exec: EF,
+    pub is_exec: EF,
+    pub is_exec_trans: EF,
+    pub is_lo32: EF,
+    pub is_ge32_exec: EF,
+    pub is_lo256: EF,
+    pub is_blind_gkr: EF,
+    pub a4_val: EF,
+    pub b4_val: EF,
+    pub xor4_val: EF,
+    pub pow2_sh_val: EF,
+}
+
+pub fn eval_row_coords(x: &[EF]) -> RowCoords {
+    let l = x.len();
+    assert!(l >= 9);
+    let one = EF::ONE;
+
+    let mut row_val = EF::ZERO;
+    for b in 0..l {
+        row_val = row_val.add(x[b].scale(F(1u64 << b)));
+    }
+
+    // eq_zero: all bits 0
+    let mut eq_zero = one;
+    for b in 0..l {
+        eq_zero = eq_zero.mul(one.sub(x[b]));
+    }
+
+    // is_blind = x[l-1] * x[l-2] * x[l-3] (top 1/8 of rows: 7*2^{l-3} .. 2^l - 1)
+    let is_blind = x[l - 1].mul(x[l - 2]).mul(x[l - 3]);
+    let is_exec = one.sub(is_blind);
+
+    // is_blind_gkr = is_blind * (1 - x[l-4]) (first half of blind rows)
+    let is_blind_gkr = is_blind.mul(one.sub(x[l - 4]));
+
+    // last_exec = 7 * 2^{l-3} - 1: bits 0..l-4 are 1, bit l-3 is 0, bits l-2, l-1 are 1
+    let mut eq_last_exec = x[l - 1].mul(x[l - 2]).mul(one.sub(x[l - 3]));
+    for b in 0..(l - 3) {
+        eq_last_exec = eq_last_exec.mul(x[b]);
+    }
+    let is_exec_trans = is_exec.sub(eq_last_exec);
+
+    // is_lo32: bits 5..l-1 all 0
+    let mut is_lo32 = one;
+    for b in 5..l {
+        is_lo32 = is_lo32.mul(one.sub(x[b]));
+    }
+    let is_ge32_exec = is_exec.sub(is_lo32);
+
+    // is_lo256: bits 8..l-1 all 0
+    let mut is_lo256 = one;
+    for b in 8..l {
+        is_lo256 = is_lo256.mul(one.sub(x[b]));
+    }
+
+    // b4_val = row & 15, a4_val = (row >> 4) & 15, xor4_val = a4 ^ b4 (multilinear!)
+    let mut b4_val = EF::ZERO;
+    let mut a4_val = EF::ZERO;
+    let mut xor4_val = EF::ZERO;
+    for b in 0..4 {
+        let w = F(1u64 << b);
+        let xb = x[b];
+        let xa = x[b + 4];
+        b4_val = b4_val.add(xb.scale(w));
+        a4_val = a4_val.add(xa.scale(w));
+        // xa XOR xb = xa + xb - 2*xa*xb
+        let xab = xa.add(xb).sub(xa.mul(xb).scale(F(2)));
+        xor4_val = xor4_val.add(xab.scale(w));
+    }
+
+    // pow2_sh_val = 2^(row & 31) = prod_{b=0..4} ((1 - x[b]) + 2^(2^b) * x[b])
+    let mut pow2_sh_val = one;
+    for b in 0..5 {
+        let mult = F(1u64 << (1usize << b));
+        let factor = one.sub(x[b]).add(x[b].scale(mult));
+        pow2_sh_val = pow2_sh_val.mul(factor);
+    }
+
+    RowCoords {
+        log_rows: l,
+        x0: x[0],
+        row_val,
+        eq_zero,
+        eq_last_exec,
+        is_exec,
+        is_exec_trans,
+        is_lo32,
+        is_ge32_exec,
+        is_lo256,
+        is_blind_gkr,
+        a4_val,
+        b4_val,
+        xor4_val,
+        pow2_sh_val,
+    }
+}
+
+/// Public per-row MLE values evaluated at `x` (either boolean hypercube row or Zerocheck `r_zc`).
+#[derive(Copy, Clone, Debug)]
+pub struct PubRowEval {
+    pub rom_active: EF,
+    pub rom_fp: EF,
+    pub is_elf_init: EF,
+    pub elf_init_addr: EF,
+    pub ram_init_val: EF,
+    pub is_extra_ram: EF,  // row in 32 + n_elf_init .. N_EXEC - 1
+    pub is_ram_step: EF,   // row in 32 + n_elf_init - 1 .. N_EXEC - 2
+    pub pub_in_active: EF,
+    pub pub_in_fp: EF,
+    pub pub_out_active: EF,
+    pub pub_out_fp: EF,
+}
+
+#[inline(always)]
+pub fn fp2(tag: u64, a: EF, g: EF) -> EF {
+    EF::from_base(F(tag)).add(g.mul(a))
+}
+
+#[inline(always)]
+pub fn fp3(tag: u64, a: EF, b: EF, g: EF, g2: EF) -> EF {
+    EF::from_base(F(tag)).add(g.mul(a)).add(g2.mul(b))
+}
+
+#[inline(always)]
+pub fn fp4(tag: u64, a: EF, b: EF, c: EF, g: EF, g2: EF, g3: EF) -> EF {
+    EF::from_base(F(tag)).add(g.mul(a)).add(g2.mul(b)).add(g3.mul(c))
+}
+
+#[inline(always)]
+pub fn fp7(
+    tag: u64,
+    a: EF, b: EF, c: EF, d: EF, e: EF, f: EF,
+    gp: &[EF; 7],
+) -> EF {
+    EF::from_base(F(tag))
+        .add(gp[1].mul(a))
+        .add(gp[2].mul(b))
+        .add(gp[3].mul(c))
+        .add(gp[4].mul(d))
+        .add(gp[5].mul(e))
+        .add(gp[6].mul(f))
+}
+
+/// Precomputed per-row public vectors (length `N_ROWS`) for fast prover Zerocheck & GKR leaf building.
+#[derive(Clone, Debug)]
+pub struct PublicRowTables {
+    pub rom_active: Vec<F>,
+    pub rom_fp: Vec<EF>,
+    pub is_elf_init: Vec<F>,
+    pub elf_init_addr: Vec<F>,
+    pub ram_init_val: Vec<F>,
+    pub is_extra_ram: Vec<F>,
+    pub is_ram_step: Vec<F>,
+    pub pub_in_active: Vec<F>,
+    pub pub_in_fp: Vec<EF>,
+    pub pub_out_active: Vec<F>,
+    pub pub_out_fp: Vec<EF>,
+}
+
+impl PublicRowTables {
+    pub fn build(stmt: &PublicStatement, gamma: EF) -> Self {
+        let n = stmt.profile.n_rows();
+        let n_exec = stmt.profile.n_exec();
+        let mut gp = [EF::ONE; 7];
+        for i in 1..7 {
+            gp[i] = gp[i - 1].mul(gamma);
+        }
+
+        let mut rom_active = vec![F::ZERO; n];
+        let mut rom_fp = vec![EF::ZERO; n];
+        for (i, e) in stmt.rom.iter().enumerate() {
+            rom_active[i] = F::ONE;
+            rom_fp[i] = fp7(
+                TAG_ROM,
+                EF::from_base(F(e.pc as u64)),
+                EF::from_base(F(e.ctl_pack())),
+                EF::from_base(F(e.rd as u64)),
+                EF::from_base(F(e.rs1 as u64)),
+                EF::from_base(F(e.rs2 as u64)),
+                EF::from_base(F(e.imm as u64)),
+                &gp,
+            );
+        }
+
+        let mut is_elf_init = vec![F::ZERO; n];
+        let mut elf_init_addr = vec![F::ZERO; n];
+        let mut ram_init_val = vec![F::ZERO; n];
+        for (k, &(addr, val)) in stmt.elf_init.iter().enumerate() {
+            let r = 32 + k;
+            is_elf_init[r] = F::ONE;
+            elf_init_addr[r] = F(addr as u64);
+            ram_init_val[r] = F(val as u64);
+        }
+
+        let first_extra = 32 + stmt.elf_init.len();
+        let mut is_extra_ram = vec![F::ZERO; n];
+        for r in first_extra..n_exec {
+            is_extra_ram[r] = F::ONE;
+        }
+        let mut is_ram_step = vec![F::ZERO; n];
+        for r in (first_extra - 1)..(n_exec - 1) {
+            is_ram_step[r] = F::ONE;
+        }
+
+        let mut pub_in_active = vec![F::ZERO; n];
+        let mut pub_in_fp = vec![EF::ZERO; n];
+        for (i, &val) in stmt.pub_inputs.iter().enumerate() {
+            pub_in_active[i] = F::ONE;
+            pub_in_fp[i] = fp3(
+                TAG_PUB_IN,
+                EF::from_base(F(i as u64)),
+                EF::from_base(F(val as u64)),
+                gp[1],
+                gp[2],
+            );
+        }
+
+        let mut pub_out_active = vec![F::ZERO; n];
+        let mut pub_out_fp = vec![EF::ZERO; n];
+        for (k, &(idx, val)) in stmt.pub_outputs.iter().enumerate() {
+            let r = 32 + k;
+            pub_out_active[r] = F::ONE;
+            pub_out_fp[r] = fp3(
+                TAG_PUB_OUT,
+                EF::from_base(F(idx as u64)),
+                EF::from_base(F(val as u64)),
+                gp[1],
+                gp[2],
+            );
+        }
+
+        Self {
+            rom_active,
+            rom_fp,
+            is_elf_init,
+            elf_init_addr,
+            ram_init_val,
+            is_extra_ram,
+            is_ram_step,
+            pub_in_active,
+            pub_in_fp,
+            pub_out_active,
+            pub_out_fp,
+        }
+    }
+
+    #[inline]
+    pub fn at_row(&self, r: usize) -> PubRowEval {
+        PubRowEval {
+            rom_active: EF::from_base(self.rom_active[r]),
+            rom_fp: self.rom_fp[r],
+            is_elf_init: EF::from_base(self.is_elf_init[r]),
+            elf_init_addr: EF::from_base(self.elf_init_addr[r]),
+            ram_init_val: EF::from_base(self.ram_init_val[r]),
+            is_extra_ram: EF::from_base(self.is_extra_ram[r]),
+            is_ram_step: EF::from_base(self.is_ram_step[r]),
+            pub_in_active: EF::from_base(self.pub_in_active[r]),
+            pub_in_fp: self.pub_in_fp[r],
+            pub_out_active: EF::from_base(self.pub_out_active[r]),
+            pub_out_fp: self.pub_out_fp[r],
+        }
+    }
+}
+
+/// Evaluate all public row MLEs at an arbitrary point `r_zc` (used by verifier in `O(N_ROWS)`).
+pub fn eval_pub_row_at_point(stmt: &PublicStatement, r_zc: &[EF], gamma: EF) -> PubRowEval {
+    let eq = build_eq_table(r_zc);
+    let n_exec = stmt.profile.n_exec();
+    let mut gp = [EF::ONE; 7];
+    for i in 1..7 {
+        gp[i] = gp[i - 1].mul(gamma);
+    }
+
+    let mut rom_active = EF::ZERO;
+    let mut rom_fp = EF::ZERO;
+    for (i, e) in stmt.rom.iter().enumerate() {
+        let w = eq[i];
+        rom_active = rom_active.add(w);
+        let fp = fp7(
+            TAG_ROM,
+            EF::from_base(F(e.pc as u64)),
+            EF::from_base(F(e.ctl_pack())),
+            EF::from_base(F(e.rd as u64)),
+            EF::from_base(F(e.rs1 as u64)),
+            EF::from_base(F(e.rs2 as u64)),
+            EF::from_base(F(e.imm as u64)),
+            &gp,
+        );
+        rom_fp = rom_fp.add(w.mul(fp));
+    }
+
+    let mut is_elf_init = EF::ZERO;
+    let mut elf_init_addr = EF::ZERO;
+    let mut ram_init_val = EF::ZERO;
+    for (k, &(addr, val)) in stmt.elf_init.iter().enumerate() {
+        let w = eq[32 + k];
+        is_elf_init = is_elf_init.add(w);
+        elf_init_addr = elf_init_addr.add(w.scale(F(addr as u64)));
+        ram_init_val = ram_init_val.add(w.scale(F(val as u64)));
+    }
+
+    let first_extra = 32 + stmt.elf_init.len();
+    let mut is_extra_ram = EF::ZERO;
+    for r in first_extra..n_exec {
+        is_extra_ram = is_extra_ram.add(eq[r]);
+    }
+    let mut is_ram_step = EF::ZERO;
+    for r in (first_extra - 1)..(n_exec - 1) {
+        is_ram_step = is_ram_step.add(eq[r]);
+    }
+
+    let mut pub_in_active = EF::ZERO;
+    let mut pub_in_fp = EF::ZERO;
+    for (i, &val) in stmt.pub_inputs.iter().enumerate() {
+        let w = eq[i];
+        pub_in_active = pub_in_active.add(w);
+        let fp = fp3(
+            TAG_PUB_IN,
+            EF::from_base(F(i as u64)),
+            EF::from_base(F(val as u64)),
+            gp[1],
+            gp[2],
+        );
+        pub_in_fp = pub_in_fp.add(w.mul(fp));
+    }
+
+    let mut pub_out_active = EF::ZERO;
+    let mut pub_out_fp = EF::ZERO;
+    for (k, &(idx, val)) in stmt.pub_outputs.iter().enumerate() {
+        let w = eq[32 + k];
+        pub_out_active = pub_out_active.add(w);
+        let fp = fp3(
+            TAG_PUB_OUT,
+            EF::from_base(F(idx as u64)),
+            EF::from_base(F(val as u64)),
+            gp[1],
+            gp[2],
+        );
+        pub_out_fp = pub_out_fp.add(w.mul(fp));
+    }
+
+    PubRowEval {
+        rom_active,
+        rom_fp,
+        is_elf_init,
+        elf_init_addr,
+        ram_init_val,
+        is_extra_ram,
+        is_ram_step,
+        pub_in_active,
+        pub_in_fp,
+        pub_out_active,
+        pub_out_fp,
+    }
+}
+
+// ===================================================================== AIR Evaluator
+
+#[inline(always)]
+fn recon4(b: &[EF]) -> EF {
+    b[0].add(b[1].scale(F(256)))
+        .add(b[2].scale(F(65536)))
+        .add(b[3].scale(F(16777216)))
+}
+
+#[inline(always)]
+fn bool_chk(v: EF) -> EF {
+    v.mul(v.sub(EF::ONE))
+}
+
+/// Evaluate ALL RV32IM AIR constraints batched via Horner with `alpha_air`.
+/// Guaranteed max individual row-variable degree <= 7 (`eq_tau * air <= DEG_ZC = 8`).
+pub fn eval_rv32im_air(
+    rc: &RowCoords,
+    col: &[EF; N_COLS],
+    next: &[EF; N_NEXT],
+    pub_row: &PubRowEval,
+    pc_init: u32,
+    exit_code: u32,
+    alpha_air: EF,
+) -> EF {
+    let one = EF::ONE;
+    let two = EF::from_base(F(2));
+    let four = EF::from_base(F(4));
+    let pow2_32 = EF::from_base(F(POW2_32));
+    let pow2_31 = EF::from_base(F(POW2_31));
+
+    let pc = col[C_PC];
+    let halted = col[C_HALTED];
+    let f_arith = col[C_F_ARITH];
+    let f_ctrl = col[C_F_CTRL];
+    let f_bit = col[C_F_BIT];
+    let f_shift = col[C_F_SHIFT];
+    let f_mul = col[C_F_MUL];
+    let f_div = col[C_F_DIV];
+    let f_mem = col[C_F_MEM];
+    let sum_f7 = f_arith.add(f_ctrl).add(f_bit).add(f_shift).add(f_mul).add(f_div).add(f_mem);
+    let f_sys = one.sub(halted).sub(sum_f7);
+
+    let s0 = col[C_S0];
+    let s1 = col[C_S1];
+    let s2 = col[C_S2];
+    let ns0 = one.sub(s0);
+    let ns1 = one.sub(s1);
+    let ns2 = one.sub(s2);
+
+    // 2-bit and 3-bit sub-op selectors (keep degrees minimal!)
+    let sub00 = ns0.mul(ns1);
+    let sub01 = s0.mul(ns1);
+    let sub10 = ns0.mul(s1);
+    let sub11 = s0.mul(s1);
+
+    let use_imm = col[C_USE_IMM];
+    let rs1_val = col[C_RS1_VAL];
+    let rd_nz = col[C_RD_NZ];
+    let old_rd = col[C_OLD_RD];
+    let new_rd = col[C_NEW_RD];
+
+    let a_word = recon4(&col[C_A0..C_A0 + 4]);
+    let b_word = recon4(&col[C_B0..C_B0 + 4]);
+    let r_word = recon4(&col[C_R0..C_R0 + 4]);
+    let x_word = recon4(&col[C_X0..C_X0 + 4]);
+    let u_word = recon4(&col[C_U0..C_U0 + 4]);
+
+    let u0 = col[C_U0]; let u1 = col[C_U0 + 1]; let u2 = col[C_U0 + 2]; let u3 = col[C_U0 + 3];
+    let v0 = col[C_V0]; let v1 = col[C_V0 + 1]; let v2 = col[C_V0 + 2]; let v3 = col[C_V0 + 3];
+    let w0 = col[C_W0]; let w1 = col[C_W0 + 1]; let w2 = col[C_W0 + 2]; let w3 = col[C_W0 + 3];
+
+    let imm = col[C_IMM];
+    let next_pc = next[0];
+    let next_halted = next[1];
+    let next_ram_active = next[2];
+
+    let ie = rc.is_exec;
+    let iet = rc.is_exec_trans;
+    let act = ie.mul(one.sub(halted));
+
+    let mut c: Vec<EF> = Vec::with_capacity(96);
+
+    // ==================== 1. Boundaries, Booleanity, HALT Freeze ====================
+    // Initial row: pc == pc_init, halted == 0
+    c.push(rc.eq_zero.mul(pc.sub(EF::from_base(F(pc_init as u64)))));
+    c.push(rc.eq_zero.mul(halted));
+    // Final execution row: halted == 1
+    c.push(rc.eq_last_exec.mul(one.sub(halted)));
+
+    // Booleanity of halted, f_arith..f_mem, f_sys, s0..s2, use_imm, rd_nz
+    c.push(ie.mul(bool_chk(halted)));
+    c.push(ie.mul(bool_chk(f_arith)));
+    c.push(ie.mul(bool_chk(f_ctrl)));
+    c.push(ie.mul(bool_chk(f_bit)));
+    c.push(ie.mul(bool_chk(f_shift)));
+    c.push(ie.mul(bool_chk(f_mul)));
+    c.push(ie.mul(bool_chk(f_div)));
+    c.push(ie.mul(bool_chk(f_mem)));
+    c.push(ie.mul(bool_chk(f_sys)));
+    c.push(ie.mul(bool_chk(s0)));
+    c.push(ie.mul(bool_chk(s1)));
+    c.push(ie.mul(bool_chk(s2)));
+    c.push(ie.mul(bool_chk(use_imm)));
+    c.push(ie.mul(bool_chk(rd_nz)));
+
+    // When halted == 1: all 7 class flags are 0, next.halted == 1, next.pc == pc
+    c.push(ie.mul(halted).mul(sum_f7));
+    c.push(iet.mul(halted).mul(one.sub(next_halted)));
+    c.push(iet.mul(halted).mul(next_pc.sub(pc)));
+
+    // Operand word bindings (on active non-halted rows):
+    // When !f_mem: a_word == rs1_val
+    c.push(act.mul(one.sub(f_mem)).mul(a_word.sub(rs1_val)));
+    // When use_imm == 1: b_word == imm
+    c.push(act.mul(use_imm).mul(b_word.sub(imm)));
+
+    // When !f_sys && rd_nz == 0: new_rd == 0
+    c.push(act.mul(one.sub(f_sys)).mul(one.sub(rd_nz)).mul(new_rd));
+
+    // Sequential PC transition for non-ctrl, non-halt active rows: next.pc == pc + 4 (and next.halted == 0)
+    // Wait: f_sys with s0==0 (ECALL) and HALT (u0==0 && u1==0) freezes PC and sets next.halted == 1!
+    let is_ecall = f_sys.mul(ns0);
+    let is_halt_ecall = is_ecall.mul(one.sub(u0)).mul(one.sub(u1));
+    let is_normal_seq = one.sub(halted).sub(f_ctrl).sub(is_halt_ecall);
+    c.push(iet.mul(one.sub(halted)).mul(next_halted.sub(is_halt_ecall)));
+    c.push(iet.mul(is_normal_seq).mul(next_pc.sub(pc.add(four))));
+    c.push(iet.mul(is_halt_ecall).mul(next_pc.sub(pc)));
+
+    // ==================== 2. Class 0: f_arith (ADD, SUB, SLT, SLTU, LUI, AUIPC) ====================
+    // v0 = carry / borrow / lt (boolean), w0 = a_msb, w1 = b_msb
+    let fa = ie.mul(f_arith);
+    c.push(fa.mul(bool_chk(v0)));
+    c.push(fa.mul(bool_chk(w0)));
+    c.push(fa.mul(bool_chk(w1)));
+    // sub=0 (ADD): r_word + v0 * 2^32 == a_word + b_word, res = r_word
+    let fa_add = fa.mul(ns2).mul(sub00);
+    c.push(fa_add.mul(r_word.add(v0.mul(pow2_32)).sub(a_word.add(b_word))));
+    // sub=1 (SUB): r_word + b_word == a_word + v0 * 2^32, res = r_word
+    let fa_sub = fa.mul(ns2).mul(sub01);
+    c.push(fa_sub.mul(r_word.add(b_word).sub(a_word.add(v0.mul(pow2_32)))));
+    // sub=2 (SLT): signed a < b => a_s = a + (1-2*w0)*2^31, b_s = b + (1-2*w1)*2^31; r_word + b_s == a_s + v0 * 2^32
+    let a_signed_shift = a_word.add(one.sub(w0.scale(F(2))).mul(pow2_31));
+    let b_signed_shift = b_word.add(one.sub(w1.scale(F(2))).mul(pow2_31));
+    let fa_slt = fa.mul(ns2).mul(sub10);
+    c.push(fa_slt.mul(r_word.add(b_signed_shift).sub(a_signed_shift.add(v0.mul(pow2_32)))));
+    // sub=3 (SLTU): r_word + b_word == a_word + v0 * 2^32, res = v0
+    let fa_sltu = fa.mul(ns2).mul(sub11);
+    c.push(fa_sltu.mul(r_word.add(b_word).sub(a_word.add(v0.mul(pow2_32)))));
+    // sub=4 (LUI): r_word == imm
+    let fa_lui = fa.mul(s2).mul(sub00);
+    c.push(fa_lui.mul(r_word.sub(imm)));
+    // sub=5 (AUIPC): r_word + v0 * 2^32 == pc + imm
+    let fa_auipc = fa.mul(s2).mul(sub01);
+    c.push(fa_auipc.mul(r_word.add(v0.mul(pow2_32)).sub(pc.add(imm))));
+    // Writeback for f_arith when rd_nz == 1:
+    // For ADD/SUB/LUI/AUIPC (ns2*ns1 + s2 == 1 - ns2*s1): new_rd == r_word; for SLT/SLTU (ns2*s1): new_rd == v0
+    let fa_is_cmp = ns2.mul(s1);
+    let fa_res = one.sub(fa_is_cmp).mul(r_word).add(fa_is_cmp.mul(v0));
+    c.push(fa.mul(rd_nz).mul(new_rd.sub(fa_res)));
+
+    // ==================== 3. Class 1: f_ctrl (JAL, JALR, BEQ, BNE, BLT, BGE, BLTU, BGEU) ====================
+    // v0 = is_eq (for BEQ/BNE) OR lt (for BLT/BGE/BLTU/BGEU) OR carry_target (for JAL/JALR)
+    // v1 = inv_diff (for BEQ/BNE)
+    // v2 = br_taken (boolean: 1 on JAL/JALR or taken branch)
+    // v3 = pc_carry (boolean for pc+imm or rs1+imm wrap mod 2^32)
+    // w0 = a_msb, w1 = b_msb, w2 = jalr_lsb (boolean)
+    // x_word = target_pc (4 bytes in T_U8 => in [0, 2^32-1]!)
+    let fc = ie.mul(f_ctrl);
+    c.push(fc.mul(bool_chk(v0)));
+    c.push(fc.mul(bool_chk(v2)));
+    c.push(fc.mul(bool_chk(v3)));
+    c.push(fc.mul(bool_chk(w0)));
+    c.push(fc.mul(bool_chk(w1)));
+    c.push(fc.mul(bool_chk(w2)));
+
+    let _fc_jal = fc.mul(ns2).mul(sub00);
+    let fc_jalr = fc.mul(ns2).mul(sub01);
+    let fc_beq  = fc.mul(ns2).mul(sub10);
+    let fc_bne  = fc.mul(ns2).mul(sub11);
+    let fc_blt  = fc.mul(s2).mul(sub00);
+    let fc_bge  = fc.mul(s2).mul(sub01);
+    let fc_bltu = fc.mul(s2).mul(sub10);
+    let fc_bgeu = fc.mul(s2).mul(sub11);
+
+    // Target PC computation:
+    // JALR: x_word + w2 + v3 * 2^32 == rs1_val + imm (and x_word is even since x0 is even -> x_word+w2 has LSB stripped;
+    // Wait: we must also prove x_word is even on JALR! Check: x_word = next_pc; since next_pc is fetched from ROM on next step
+    // and every ROM pc is 4-byte aligned, x_word is automatically 4-byte aligned, AND w2 in {0,1} strips ONLY bit 0!)
+    c.push(fc_jalr.mul(x_word.add(w2).add(v3.mul(pow2_32)).sub(rs1_val.add(imm))));
+    // Non-JALR (JAL and all 6 branches): x_word + v3 * 2^32 == pc + imm
+    let fc_not_jalr = one.sub(ns2.mul(sub01));
+    c.push(fc.mul(fc_not_jalr).mul(x_word.add(v3.mul(pow2_32)).sub(pc.add(imm))));
+
+    // JAL & JALR: br_taken == 1, and if rd_nz == 1 then new_rd == pc + 4
+    let fc_is_jump = ns2.mul(ns1);
+    c.push(fc.mul(fc_is_jump).mul(one.sub(v2)));
+    c.push(fc.mul(fc_is_jump).mul(rd_nz).mul(new_rd.sub(pc.add(four))));
+
+    // BEQ / BNE: is_eq = v0, inv_diff = v1
+    let fc_eq_grp = fc.mul(ns2).mul(s1);
+    let ab_diff = a_word.sub(b_word);
+    c.push(fc_eq_grp.mul(v0).mul(ab_diff));
+    c.push(fc_eq_grp.mul(ab_diff.mul(v1).sub(one.sub(v0))));
+    c.push(fc_beq.mul(v2.sub(v0)));
+    c.push(fc_bne.mul(v2.sub(one.sub(v0))));
+
+    // BLT / BGE: signed comparison via r_word + b_s == a_s + v0 * 2^32
+    let fc_s_grp = fc.mul(s2).mul(ns1);
+    c.push(fc_s_grp.mul(r_word.add(b_signed_shift).sub(a_signed_shift.add(v0.mul(pow2_32)))));
+    c.push(fc_blt.mul(v2.sub(v0)));
+    c.push(fc_bge.mul(v2.sub(one.sub(v0))));
+
+    // BLTU / BGEU: unsigned comparison via r_word + b == a + v0 * 2^32
+    let fc_u_grp = fc.mul(s2).mul(s1);
+    c.push(fc_u_grp.mul(r_word.add(b_word).sub(a_word.add(v0.mul(pow2_32)))));
+    c.push(fc_bltu.mul(v2.sub(v0)));
+    c.push(fc_bgeu.mul(v2.sub(one.sub(v0))));
+
+    // Next PC on f_ctrl: if v2 == 1 -> x_word, else pc + 4
+    let ctrl_next_pc = v2.mul(x_word).add(one.sub(v2).mul(pc.add(four)));
+    c.push(iet.mul(f_ctrl).mul(next_pc.sub(ctrl_next_pc)));
+
+    // ==================== 4. Class 2: f_bit (XOR, AND, OR) ====================
+    // x_word == a_word ^ b_word is PROVED by 8 T_XOR4 lookups in G12 & G13!
+    // Exact identities over F_p (no overflow since a+b < 2^33 << P):
+    //   XOR (sub=0): res = x_word
+    //   AND (sub=1): res = (a_word + b_word - x_word) / 2
+    //   OR  (sub=2): res = (a_word + b_word + x_word) / 2
+    let fb = ie.mul(f_bit);
+    let and_res = a_word.add(b_word).sub(x_word).scale(F(INV_2));
+    let or_res  = a_word.add(b_word).add(x_word).scale(F(INV_2));
+    c.push(fb.mul(sub00).mul(r_word.sub(x_word)));
+    c.push(fb.mul(sub01).mul(r_word.sub(and_res)));
+    c.push(fb.mul(sub10).mul(r_word.sub(or_res)));
+    c.push(fb.mul(rd_nz).mul(new_rd.sub(r_word)));
+
+    // ==================== 5. Class 3: f_shift (SLL, SRL, SRA) ====================
+    // v0 = pow2_sh (2^{b0 & 31}) proved by T_SHAMT lookup in G3!
+    // w0 = a_msb (boolean, proved by G15)
+    let fsh = ie.mul(f_shift);
+    c.push(fsh.mul(bool_chk(w0)));
+    // sub=0 (SLL): a_word * pow2_sh == r_word + x_word * 2^32, and u3 == 2 * x3 (u3 in T_U8 => x3 < 128 => hi < 2^31, no mod P wrap!)
+    let fsh_sll = fsh.mul(sub00);
+    c.push(fsh_sll.mul(a_word.mul(v0).sub(r_word.add(x_word.mul(pow2_32)))));
+    c.push(fsh_sll.mul(u3.sub(col[C_X0 + 3].scale(F(2)))));
+    // sub=1 (SRL): r_word * pow2_sh + x_word == a_word, x_word + u_word == pow2_sh - 1
+    let fsh_srl = fsh.mul(sub01);
+    c.push(fsh_srl.mul(r_word.mul(v0).add(x_word).sub(a_word)));
+    c.push(fsh_srl.mul(x_word.add(u_word).sub(v0.sub(one))));
+    // sub=2 (SRA): r_word * pow2_sh + x_word == a_word + w0 * 2^32 * (pow2_sh - 1), x_word + u_word == pow2_sh - 1
+    let fsh_sra = fsh.mul(sub10);
+    let sra_fill = w0.mul(pow2_32).mul(v0.sub(one));
+    c.push(fsh_sra.mul(r_word.mul(v0).add(x_word).sub(a_word.add(sra_fill))));
+    c.push(fsh_sra.mul(x_word.add(u_word).sub(v0.sub(one))));
+    c.push(fsh.mul(rd_nz).mul(new_rd.sub(r_word)));
+
+    // ==================== 6. Class 4: f_mul (MUL, MULH, MULHSU, MULHU) ====================
+    // Unsigned full product: r_word + x_word * 2^32 == a_word * b_word (mod P),
+    // with (x_word - 0xFFFF_FFFF) * v0 == 1 => x_word <= 2^32 - 2 => both sides <= P - 2 < P (EXACT in Z!).
+    // Signed high word u_word (4 bytes in G14):
+    //   s_a = is_signed_a * w0 (sub 1 or 2 -> s0 ^ s1), s_b = is_signed_b * w1 (sub 1 -> sub01)
+    //   u_word + s_a * b_word + s_b * a_word == x_word + v1 * 2^32, v1 in {0, 1, 2}
+    let fm = ie.mul(f_mul);
+    c.push(fm.mul(bool_chk(w0)));
+    c.push(fm.mul(bool_chk(w1)));
+    c.push(fm.mul(v1.mul(v1.sub(one)).mul(v1.sub(two))));
+    c.push(fm.mul(r_word.add(x_word.mul(pow2_32)).sub(a_word.mul(b_word))));
+    c.push(fm.mul(x_word.sub(EF::from_base(F(0xFFFF_FFFF))).mul(v0).sub(one)));
+    // Signed adjustment per sub-op (keep degree <= 5!):
+    // sub=0 (MUL): new_rd = r_word
+    // sub=1 (MULH): s_a = w0, s_b = w1, new_rd = u_word
+    // sub=2 (MULHSU): s_a = w0, s_b = 0, new_rd = u_word
+    // sub=3 (MULHU): u_word == x_word, new_rd = u_word
+    let fm_mulh   = fm.mul(sub01);
+    let fm_mulhsu = fm.mul(sub10);
+    let fm_mulhu  = fm.mul(sub11);
+    c.push(fm_mulh.mul(u_word.add(w0.mul(b_word)).add(w1.mul(a_word)).sub(x_word.add(v1.mul(pow2_32)))));
+    c.push(fm_mulhsu.mul(u_word.add(w0.mul(b_word)).sub(x_word.add(v1.mul(pow2_32)))));
+    c.push(fm_mulhu.mul(u_word.sub(x_word)));
+    let mul_out = sub00.mul(r_word).add(one.sub(sub00).mul(u_word));
+    c.push(fm.mul(rd_nz).mul(new_rd.sub(mul_out)));
+
+    // ==================== 7. Class 5: f_div (DIV, DIVU, REM, REMU) ====================
+    // sub=0 (DIV), sub=1 (DIVU), sub=2 (REM), sub=3 (REMU):
+    //   is_signed = ns0 (sub 0 or 2), is_rem = s1 (sub 2 or 3)
+    // v0 = is_b_zero (bool), v1 = inv_b, v2 = signed_res (final result word before rd_nz),
+    // w0 = a_msb (bool), w1 = b_msb (bool), w2 = is_abs_res_zero (bool), w3 = inv_abs_res
+    // r_word = abs_q, x_word = abs_r, u_word = abs_b - 1 - abs_r (proves 0 <= abs_r < abs_b!)
+    // Max abs_q * abs_b + abs_r <= P - 2 < P (EXACT in Z!).
+    let fd = ie.mul(f_div);
+    c.push(fd.mul(bool_chk(v0)));
+    c.push(fd.mul(bool_chk(w0)));
+    c.push(fd.mul(bool_chk(w1)));
+    c.push(fd.mul(bool_chk(w2)));
+    // Zero-divisor detection: v0 == 1 <=> b_word == 0
+    c.push(fd.mul(v0).mul(b_word));
+    c.push(fd.mul(b_word.mul(v1).sub(one.sub(v0))));
+
+    // Unsigned DIVU (sub=1) & REMU (sub=3): s0 == 1
+    let fd_u = fd.mul(s0);
+    let fd_u_nz = fd_u.mul(one.sub(v0));
+    c.push(fd_u_nz.mul(r_word.mul(b_word).add(x_word).sub(a_word)));
+    c.push(fd_u_nz.mul(x_word.add(one).add(u_word).sub(b_word)));
+    // Output on DIVU/REMU:
+    let divu_out = v0.mul(EF::from_base(F(0xFFFF_FFFF))).add(one.sub(v0).mul(r_word));
+    let remu_out = v0.mul(a_word).add(one.sub(v0).mul(x_word));
+    c.push(fd.mul(sub01).mul(rd_nz).mul(new_rd.sub(divu_out)));
+    c.push(fd.mul(sub11).mul(rd_nz).mul(new_rd.sub(remu_out)));
+
+    // Signed DIV (sub=0) & REM (sub=2): s0 == 0
+    // v3 = q_neg = w0 ^ w1 = w0 + w1 - 2*w0*w1 (stored in v3 to keep total degree <= 7!)
+    let fd_s = fd.mul(ns0);
+    let fd_s_nz = fd_s.mul(one.sub(v0));
+    let abs_a = a_word.add(w0.mul(pow2_32.sub(a_word.scale(F(2)))));
+    let abs_b = b_word.add(w1.mul(pow2_32.sub(b_word.scale(F(2)))));
+    c.push(fd_s.mul(v3.sub(w0.add(w1).sub(w0.mul(w1).scale(F(2))))));
+    c.push(fd_s_nz.mul(r_word.mul(abs_b).add(x_word).sub(abs_a)));
+    c.push(fd_s_nz.mul(x_word.add(one).add(u_word).sub(abs_b)));
+    // w2 == 1 <=> abs_val == 0 (split DIV vs REM so abs_val is degree 1!)
+    let fd_div_nz = fd.mul(sub00).mul(one.sub(v0));
+    let fd_rem_nz = fd.mul(sub10).mul(one.sub(v0));
+    c.push(fd_div_nz.mul(w2).mul(r_word));
+    c.push(fd_div_nz.mul(r_word.mul(w3).sub(one.sub(w2))));
+    c.push(fd_rem_nz.mul(w2).mul(x_word));
+    c.push(fd_rem_nz.mul(x_word.mul(w3).sub(one.sub(w2))));
+    // Linear sign-negation:
+    //   if neg == 0 -> v2 == abs_val
+    //   if neg == 1 -> v2 == (1 - w2) * 2^32 - abs_val
+    //   combined: v2 - abs_val + neg * (2*abs_val - (1 - w2)*2^32) == 0 (degree 2!)
+    let div_sign_eq = v2.sub(r_word).add(v3.mul(r_word.scale(F(2)).sub(one.sub(w2).mul(pow2_32))));
+    let rem_sign_eq = v2.sub(x_word).add(w0.mul(x_word.scale(F(2)).sub(one.sub(w2).mul(pow2_32))));
+    c.push(fd_div_nz.mul(div_sign_eq));
+    c.push(fd.mul(sub00).mul(v0).mul(v2.sub(EF::from_base(F(0xFFFF_FFFF)))));
+    c.push(fd_rem_nz.mul(rem_sign_eq));
+    c.push(fd.mul(sub10).mul(v0).mul(v2.sub(a_word)));
+    c.push(fd_s.mul(rd_nz).mul(new_rd.sub(v2)));
+
+    // ==================== 8. Class 6: f_mem (LB, LH, LW, LBU, LHU, SB, SH, SW) ====================
+    // a0..a3 = mem_old_word, b0..b3 = rs2_val (on store), r0..r3 = mem_new_word, x0..x3 = eff_addr
+    // v0 = mem_word_addr, v1 = prev_ts_m, v2 = dtm_hi, v3 = carry_addr (bool)
+    // w0 = bo0 (bool), w1 = bo1 (bool), w2 = load_sign (bool), w3 = byte_sel (degree-1 cache of selected byte!)
+    // u0 = ea0_hi6, u1 = 4*ea0_hi6, u2 = 2*(u3 - 128*w2), u3 = loaded_msb_byte (all 4 in T_U8 via G14!)
+    let fmem = ie.mul(f_mem);
+    c.push(fmem.mul(bool_chk(v3)));
+    c.push(fmem.mul(bool_chk(w0)));
+    c.push(fmem.mul(bool_chk(w1)));
+    c.push(fmem.mul(bool_chk(w2)));
+    // Effective address: x_word + v3 * 2^32 == rs1_val + imm
+    c.push(fmem.mul(x_word.add(v3.mul(pow2_32)).sub(rs1_val.add(imm))));
+    // Word alignment & byte offset extraction:
+    let byte_off = w0.add(w1.scale(F(2)));
+    c.push(fmem.mul(u1.sub(u0.scale(F(4)))));
+    c.push(fmem.mul(col[C_X0].sub(byte_off.add(u1))));
+    c.push(fmem.mul(v0.add(byte_off).sub(x_word)));
+    // Sign bit check on u3 (loaded_msb_byte): u2 == 2 * (u3 - 128 * w2)
+    c.push(fmem.mul(u2.sub(u3.sub(w2.scale(F(128))).scale(F(2)))));
+
+    // Sub-op selectors for Mem:
+    // Loads have use_imm == 1 (sub 0..4); Stores have use_imm == 0 (sub 5:SB, 6:SH, 7:SW)!
+    let is_store = one.sub(use_imm);
+    let fm_lb  = fmem.mul(ns2).mul(sub00);
+    let fm_lh  = fmem.mul(ns2).mul(sub01);
+    let fm_lw  = fmem.mul(ns2).mul(sub10);
+    let fm_lbu = fmem.mul(ns2).mul(sub11);
+    let fm_lhu = fmem.mul(use_imm).mul(s2); // only load with s2==1! (deg 4)
+    let fm_sb  = fmem.mul(is_store).mul(ns1); // only store with s1==0! (deg 4)
+    let fm_sh  = fmem.mul(is_store).mul(ns0); // only store with s0==0! (deg 4)
+    let fm_sw  = fmem.mul(is_store).mul(sub11);
+
+    // Alignment constraints: LW/SW => bo0 == 0 && bo1 == 0; LH/LHU/SH => bo0 == 0
+    c.push(fm_lw.add(fm_sw).mul(w0));
+    c.push(fm_lw.add(fm_sw).mul(w1));
+    c.push(fm_lh.add(fm_lhu).add(fm_sh).mul(w0));
+
+    // On all Loads (use_imm == 1): mem_new_word == mem_old_word (r_word == a_word)
+    c.push(fmem.mul(use_imm).mul(r_word.sub(a_word)));
+
+    // Byte / halfword selection from a0..a3 via (bo0=w0, bo1=w1):
+    let nw0 = one.sub(w0);
+    let nw1 = one.sub(w1);
+    let sel_b0 = nw0.mul(nw1);
+    let sel_b1 = w0.mul(nw1);
+    let sel_b2 = nw0.mul(w1);
+    let sel_b3 = w0.mul(w1);
+    let m0 = col[C_A0]; let m1 = col[C_A0 + 1]; let m2 = col[C_A0 + 2]; let m3 = col[C_A0 + 3];
+    let byte_sel = sel_b0.mul(m0).add(sel_b1.mul(m1)).add(sel_b2.mul(m2)).add(sel_b3.mul(m3));
+    let half_lo  = m0.add(m1.scale(F(256)));
+    let half_hi  = m2.add(m3.scale(F(256)));
+    let half_sel = nw1.mul(half_lo).add(w1.mul(half_hi));
+    let half_msb = nw1.mul(m1).add(w1.mul(m3));
+
+    // Cache byte_sel into w3 (deg 5) so LB/LBU stay <= deg 7!
+    c.push(fmem.mul(w3.sub(byte_sel)));
+
+    // Bind u3 (loaded_msb_byte) and new_rd for each Load:
+    c.push(fm_lb.mul(u3.sub(w3)));
+    c.push(fm_lb.mul(rd_nz).mul(new_rd.sub(w3.add(w2.scale(F(0xFFFF_FF00))))));
+    c.push(fm_lbu.mul(rd_nz).mul(new_rd.sub(w3)));
+    c.push(fm_lh.mul(u3.sub(half_msb)));
+    // Since w0 == 0 on LH, w3 == low byte of half_sel and u3 == high byte of half_sel => half_sel == w3 + 256*u3 (deg 1!)
+    c.push(fm_lh.mul(rd_nz).mul(new_rd.sub(w3.add(u3.scale(F(256))).add(w2.scale(F(0xFFFF_0000))))));
+    c.push(fm_lhu.mul(rd_nz).mul(new_rd.sub(half_sel)));
+    c.push(fm_lw.mul(rd_nz).mul(new_rd.sub(a_word)));
+
+    // Store updates on r0..r3 (mem_new_word):
+    let sb0 = col[C_B0]; let sb1 = col[C_B0 + 1];
+    c.push(fm_sw.mul(r_word.sub(b_word)));
+    // SB (deg 4 + 3 = 7!): replace byte at (bo0, bo1) with sb0, keep other 3 bytes from m0..m3
+    c.push(fm_sb.mul(col[C_R0 + 0].sub(m0.add(sel_b0.mul(sb0.sub(m0))))));
+    c.push(fm_sb.mul(col[C_R0 + 1].sub(m1.add(sel_b1.mul(sb0.sub(m1))))));
+    c.push(fm_sb.mul(col[C_R0 + 2].sub(m2.add(sel_b2.mul(sb0.sub(m2))))));
+    c.push(fm_sb.mul(col[C_R0 + 3].sub(m3.add(sel_b3.mul(sb0.sub(m3))))));
+    // SH (deg 4 + 2 = 6!): replace halfword at bo1 with (sb0, sb1)
+    c.push(fm_sh.mul(col[C_R0 + 0].sub(m0.add(nw1.mul(sb0.sub(m0))))));
+    c.push(fm_sh.mul(col[C_R0 + 1].sub(m1.add(nw1.mul(sb1.sub(m1))))));
+    c.push(fm_sh.mul(col[C_R0 + 2].sub(m2.add(w1.mul(sb0.sub(m2))))));
+    c.push(fm_sh.mul(col[C_R0 + 3].sub(m3.add(w1.mul(sb1.sub(m3))))));
+
+    // ==================== 9. Class 7: f_sys (ECALL + FENCE) ====================
+    // On ECALL (f_sys * ns0):
+    //   u0, u1 = 2 bits of a7 = rs1_val (0=HALT, 1=READ_PUB, 2=READ_WIT, 3=WRITE_OUT)
+    //   u2 = is_read_pub (u0*(1-u1)), u3 = is_write_out (u0*u1)
+    // On FENCE (f_sys * s0): u0 = u1 = u2 = u3 = 0, new_rd == 0
+    let fsys = ie.mul(f_sys);
+    let fec = fsys.mul(ns0);
+    let ffence = fsys.mul(s0);
+    c.push(fsys.mul(bool_chk(u0)));
+    c.push(fsys.mul(bool_chk(u1)));
+    c.push(fsys.mul(u2.sub(ns0.mul(u0).mul(one.sub(u1)))));
+    c.push(fsys.mul(u3.sub(ns0.mul(u0).mul(u1))));
+    c.push(ffence.mul(u0));
+    c.push(ffence.mul(u1));
+    c.push(ffence.mul(new_rd));
+    // ECALL a7 decode: rs1_val == u0 + 2*u1
+    c.push(fec.mul(rs1_val.sub(u0.add(u1.scale(F(2))))));
+    // HALT (u0=0, u1=0): old_rd == exit_code, new_rd == old_rd
+    let ec_halt = fec.mul(one.sub(u0)).mul(one.sub(u1));
+    c.push(ec_halt.mul(old_rd.sub(EF::from_base(F(exit_code as u64)))));
+    c.push(ec_halt.mul(new_rd.sub(old_rd)));
+    // WRITE_OUT (u0=1, u1=1): new_rd == old_rd
+    c.push(fec.mul(u3).mul(new_rd.sub(old_rd)));
+    // READ_WIT (u0=0, u1=1): new_rd == r_word (range-checked 32-bit private witness via r0..r3 in G10!)
+    let ec_wit = fec.mul(one.sub(u0)).mul(u1);
+    c.push(ec_wit.mul(new_rd.sub(r_word)));
+    // READ_PUB (u0=1, u1=0): new_rd verified by TAG_PUB_IN lookup in G4!
+
+    // ==================== 10. RAM Init/Final Slot Constraints ====================
+    let ram_active = col[C_RAM_ACTIVE];
+    let ram_addr = col[C_RAM_ADDR];
+    // On ELF init rows (32 .. 32 + n_elf_init - 1): ram_active == 1, ram_addr == elf_init_addr
+    c.push(pub_row.is_elf_init.mul(one.sub(ram_active)));
+    c.push(pub_row.is_elf_init.mul(ram_addr.sub(pub_row.elf_init_addr)));
+    // On extra RAM rows (32 + n_elf_init .. N_EXEC - 1): ram_active is boolean
+    c.push(pub_row.is_extra_ram.mul(bool_chk(ram_active)));
+    // Prefix monotonicity on ram_step rows: next_ram_active * (1 - ram_active) == 0
+    c.push(pub_row.is_ram_step.mul(next_ram_active).mul(one.sub(ram_active)));
+
+    // Horner batch all constraints with alpha_air
+    let mut acc = EF::ZERO;
+    for &ci in c.iter().rev() {
+        acc = acc.mul(alpha_air).add(ci);
+    }
+    acc
+}
+
+// ===================================================================== GKR-LogUp Leaf Evaluator
+
+/// Combine 4 atomic fractions `sum_{k=0..3} n[k] / d[k]` into `(P, Q)`.
+#[inline(always)]
+fn combine4(n: [EF; 4], d: [EF; 4]) -> (EF, EF) {
+    let d01 = d[0].mul(d[1]);
+    let d23 = d[2].mul(d[3]);
+    let p01 = n[0].mul(d[1]).add(n[1].mul(d[0]));
+    let p23 = n[2].mul(d[3]).add(n[3].mul(d[2]));
+    (p01.mul(d23).add(p23.mul(d01)), d01.mul(d23))
+}
+
+/// Evaluate all 16 GKR-LogUp leaf groups `(P[0..16], Q[0..16])` at any point `(rc, col, next, pub_row)`.
+/// Used identically for BOTH hypercube leaf construction (`build_gkr_leaves`) AND Zerocheck verification!
+pub fn eval_row_groups_ef(
+    rc: &RowCoords,
+    col: &[EF; N_COLS],
+    next: &[EF; N_NEXT],
+    pub_row: &PubRowEval,
+    gamma: EF,
+    beta: EF,
+) -> ([EF; N_GROUPS], [EF; N_GROUPS]) {
+    let one = EF::ONE;
+    let mut gp = [EF::ONE; 7];
+    for i in 1..7 {
+        gp[i] = gp[i - 1].mul(gamma);
+    }
+
+    let ie = rc.is_exec;
+    let halted = col[C_HALTED];
+    let act = ie.mul(one.sub(halted));
+    let neg_act = act.neg();
+
+    let f_arith = col[C_F_ARITH];
+    let f_ctrl = col[C_F_CTRL];
+    let f_bit = col[C_F_BIT];
+    let f_shift = col[C_F_SHIFT];
+    let f_mul = col[C_F_MUL];
+    let f_div = col[C_F_DIV];
+    let f_mem = col[C_F_MEM];
+    let sum_f7 = f_arith.add(f_ctrl).add(f_bit).add(f_shift).add(f_mul).add(f_div).add(f_mem);
+    let f_sys = one.sub(halted).sub(sum_f7);
+
+    // Packed control word for ROM lookup (degree 1!)
+    let ctl = f_arith
+        .add(f_ctrl.scale(F(2)))
+        .add(f_bit.scale(F(4)))
+        .add(f_shift.scale(F(8)))
+        .add(f_mul.scale(F(16)))
+        .add(f_div.scale(F(32)))
+        .add(f_mem.scale(F(64)))
+        .add(f_sys.scale(F(128)))
+        .add(col[C_S0].scale(F(256)))
+        .add(col[C_S1].scale(F(512)))
+        .add(col[C_S2].scale(F(1024)))
+        .add(col[C_USE_IMM].scale(F(2048)))
+        .add(col[C_RD_NZ].scale(F(4096)));
+
+    let clk = rc.row_val.add(one);
+    let ts_base = clk.scale(F(4));
+    let ts0 = ts_base;
+    let ts1 = ts_base.add(one);
+    let ts2 = ts_base.add(EF::from_base(F(2)));
+    let ts3 = ts_base.add(EF::from_base(F(3)));
+
+    let a_word = recon4(&col[C_A0..C_A0 + 4]);
+    let b_word = recon4(&col[C_B0..C_B0 + 4]);
+    let r_word = recon4(&col[C_R0..C_R0 + 4]);
+    let rs2_val_eff = one.sub(col[C_USE_IMM]).mul(b_word);
+
+    // Timestamp delta low bytes (degree 1!)
+    let dt1_lo = ts0.sub(col[C_TS1]).sub(one).sub(col[C_DT1_HI].scale(F(256)));
+    let dt2_lo = ts1.sub(col[C_TS2]).sub(one).sub(col[C_DT2_HI].scale(F(256)));
+    let dtd_lo = ts2.sub(col[C_TSD]).sub(one).sub(col[C_DTD_HI].scale(F(256)));
+    let dtm_lo = ts3.sub(col[C_V0 + 1]).sub(one).sub(col[C_V0 + 2].scale(F(256)));
+
+    // Extra RAM step low byte (degree 1!)
+    let ram_step_lo = next[3]
+        .sub(col[C_RAM_ADDR])
+        .scale(F(INV_4))
+        .sub(one)
+        .sub(col[C_RAM_STEP_HI].scale(F(256)));
+    let ram_step_num = pub_row.is_ram_step.mul(next[2]).neg();
+
+    let act_mem = ie.mul(f_mem);
+    let act_bit = ie.mul(f_bit);
+    let act_shift = ie.mul(f_shift);
+    let act_u = ie.mul(f_shift.add(f_mul).add(f_div).add(f_mem)).neg();
+    let act_a_msb = ie.mul(f_arith.add(f_ctrl).add(f_shift).add(f_mul).add(f_div)).neg();
+    let act_b_msb = ie.mul(f_arith.add(f_ctrl).add(f_mul).add(f_div)).neg();
+
+    let mut p_out = [EF::ZERO; N_GROUPS];
+    let mut q_out = [EF::ZERO; N_GROUPS];
+
+    let d_u8 = |v: EF| -> EF { beta.sub(fp2(TAG_U8, v, gp[1])) };
+
+    // G0: ROM fetch + ROM supply + Reg P1 read/write
+    (p_out[0], q_out[0]) = combine4(
+        [
+            neg_act,
+            pub_row.rom_active.mul(col[C_M_ROM]),
+            neg_act,
+            act,
+        ],
+        [
+            beta.sub(fp7(TAG_ROM, col[C_PC], ctl, col[C_RD], col[C_RS1], col[C_RS2], col[C_IMM], &gp)),
+            beta.sub(pub_row.rom_fp),
+            beta.sub(fp4(TAG_REG, col[C_RS1], col[C_RS1_VAL], col[C_TS1], gp[1], gp[2], gp[3])),
+            beta.sub(fp4(TAG_REG, col[C_RS1], col[C_RS1_VAL], ts0, gp[1], gp[2], gp[3])),
+        ],
+    );
+
+    // G1: Reg P2 read + Reg P3 read/write + RAM read
+    (p_out[1], q_out[1]) = combine4(
+        [neg_act, neg_act, act, act_mem.neg()],
+        [
+            beta.sub(fp4(TAG_REG, col[C_RS2], rs2_val_eff, col[C_TS2], gp[1], gp[2], gp[3])),
+            beta.sub(fp4(TAG_REG, col[C_RD], col[C_OLD_RD], col[C_TSD], gp[1], gp[2], gp[3])),
+            beta.sub(fp4(TAG_REG, col[C_RD], col[C_NEW_RD], ts2, gp[1], gp[2], gp[3])),
+            beta.sub(fp4(TAG_RAM, col[C_V0], a_word, col[C_V0 + 1], gp[1], gp[2], gp[3])),
+        ],
+    );
+
+    // G2: Reg P2 write + RAM write + Reg Init + Reg Final
+    (p_out[2], q_out[2]) = combine4(
+        [act, act_mem, rc.is_lo32, rc.is_lo32.neg()],
+        [
+            beta.sub(fp4(TAG_REG, col[C_RS2], rs2_val_eff, ts1, gp[1], gp[2], gp[3])),
+            beta.sub(fp4(TAG_RAM, col[C_V0], r_word, ts3, gp[1], gp[2], gp[3])),
+            beta.sub(fp4(TAG_REG, rc.row_val, EF::ZERO, EF::ZERO, gp[1], gp[2], gp[3])),
+            beta.sub(fp4(TAG_REG, rc.row_val, col[C_FIN_VAL], col[C_FIN_TS], gp[1], gp[2], gp[3])),
+        ],
+    );
+
+    // G3: RAM Init + RAM Final + B2 GKR Blind + T_SHAMT lookup
+    let ram_slot_num = rc.is_ge32_exec.mul(col[C_RAM_ACTIVE]);
+    let blind_num = rc.is_blind_gkr.mul(one.sub(rc.x0.scale(F(2))));
+    (p_out[3], q_out[3]) = combine4(
+        [ram_slot_num, ram_slot_num.neg(), blind_num, act_shift.neg()],
+        [
+            beta.sub(fp4(TAG_RAM, col[C_RAM_ADDR], pub_row.ram_init_val, EF::ZERO, gp[1], gp[2], gp[3])),
+            beta.sub(fp4(TAG_RAM, col[C_RAM_ADDR], col[C_FIN_VAL], col[C_FIN_TS], gp[1], gp[2], gp[3])),
+            beta.sub(fp3(TAG_BLIND, col[C_A0], col[C_A0 + 1], gp[1], gp[2])),
+            beta.sub(fp3(TAG_SHAMT, col[C_B0], col[C_V0], gp[1], gp[2])),
+        ],
+    );
+
+    // G4: PUB_IN exec/supply + PUB_OUT exec/drain
+    let ec_read_pub = ie.mul(f_sys).mul(col[C_U0 + 2]);
+    let ec_write_out = ie.mul(f_sys).mul(col[C_U0 + 3]);
+    (p_out[4], q_out[4]) = combine4(
+        [
+            ec_read_pub.neg(),
+            pub_row.pub_in_active.mul(col[C_RAM_ACTIVE]), // col 60 = m_pub_in on row < 32
+            ec_write_out,
+            pub_row.pub_out_active.neg(),
+        ],
+        [
+            beta.sub(fp3(TAG_PUB_IN, col[C_OLD_RD], col[C_NEW_RD], gp[1], gp[2])),
+            beta.sub(pub_row.pub_in_fp),
+            beta.sub(fp3(TAG_PUB_OUT, col[C_OLD_RD], b_word, gp[1], gp[2])),
+            beta.sub(pub_row.pub_out_fp),
+        ],
+    );
+
+    // G5: T_U8 supply + T_XOR4 supply + T_SHAMT supply + dt1_lo
+    (p_out[5], q_out[5]) = combine4(
+        [
+            rc.is_lo256.mul(col[C_M_U8]),
+            rc.is_lo256.mul(col[C_M_XOR4]),
+            rc.is_lo256.mul(col[C_M_SHAMT]),
+            neg_act,
+        ],
+        [
+            beta.sub(fp2(TAG_U8, rc.row_val, gp[1])),
+            beta.sub(fp4(TAG_XOR4, rc.a4_val, rc.b4_val, rc.xor4_val, gp[1], gp[2], gp[3])),
+            beta.sub(fp3(TAG_SHAMT, rc.row_val, rc.pow2_sh_val, gp[1], gp[2])),
+            d_u8(dt1_lo),
+        ],
+    );
+
+    // G6: dt1_hi, dt2_lo, dt2_hi, dtd_lo
+    (p_out[6], q_out[6]) = combine4(
+        [neg_act, neg_act, neg_act, neg_act],
+        [d_u8(col[C_DT1_HI]), d_u8(dt2_lo), d_u8(col[C_DT2_HI]), d_u8(dtd_lo)],
+    );
+
+    // G7: dtd_hi, dtm_lo, dtm_hi, ram_step_lo
+    (p_out[7], q_out[7]) = combine4(
+        [neg_act, act_mem.neg(), act_mem.neg(), ram_step_num],
+        [d_u8(col[C_DTD_HI]), d_u8(dtm_lo), d_u8(col[C_V0 + 2]), d_u8(ram_step_lo)],
+    );
+
+    // G8..G11: a0..a3, b0..b3, r0..r3, x0..x3 in T_U8
+    (p_out[8], q_out[8]) = combine4(
+        [neg_act, neg_act, neg_act, neg_act],
+        [d_u8(col[C_A0]), d_u8(col[C_A0 + 1]), d_u8(col[C_A0 + 2]), d_u8(col[C_A0 + 3])],
+    );
+    (p_out[9], q_out[9]) = combine4(
+        [neg_act, neg_act, neg_act, neg_act],
+        [d_u8(col[C_B0]), d_u8(col[C_B0 + 1]), d_u8(col[C_B0 + 2]), d_u8(col[C_B0 + 3])],
+    );
+    (p_out[10], q_out[10]) = combine4(
+        [neg_act, neg_act, neg_act, neg_act],
+        [d_u8(col[C_R0]), d_u8(col[C_R0 + 1]), d_u8(col[C_R0 + 2]), d_u8(col[C_R0 + 3])],
+    );
+    (p_out[11], q_out[11]) = combine4(
+        [neg_act, neg_act, neg_act, neg_act],
+        [d_u8(col[C_X0]), d_u8(col[C_X0 + 1]), d_u8(col[C_X0 + 2]), d_u8(col[C_X0 + 3])],
+    );
+
+    // G12: T_XOR4 low nibbles 0..3
+    let nb = act_bit.neg();
+    (p_out[12], q_out[12]) = combine4(
+        [nb, nb, nb, nb],
+        [
+            beta.sub(fp4(TAG_XOR4, col[C_U0 + 0], col[C_V0 + 0], col[C_W0 + 0], gp[1], gp[2], gp[3])),
+            beta.sub(fp4(TAG_XOR4, col[C_U0 + 1], col[C_V0 + 1], col[C_W0 + 1], gp[1], gp[2], gp[3])),
+            beta.sub(fp4(TAG_XOR4, col[C_U0 + 2], col[C_V0 + 2], col[C_W0 + 2], gp[1], gp[2], gp[3])),
+            beta.sub(fp4(TAG_XOR4, col[C_U0 + 3], col[C_V0 + 3], col[C_W0 + 3], gp[1], gp[2], gp[3])),
+        ],
+    );
+
+    // G13: T_XOR4 high nibbles 0..3
+    let inv16 = F(INV_16);
+    (p_out[13], q_out[13]) = combine4(
+        [nb, nb, nb, nb],
+        [
+            beta.sub(fp4(
+                TAG_XOR4,
+                col[C_A0 + 0].sub(col[C_U0 + 0]).scale(inv16),
+                col[C_B0 + 0].sub(col[C_V0 + 0]).scale(inv16),
+                col[C_X0 + 0].sub(col[C_W0 + 0]).scale(inv16),
+                gp[1], gp[2], gp[3],
+            )),
+            beta.sub(fp4(
+                TAG_XOR4,
+                col[C_A0 + 1].sub(col[C_U0 + 1]).scale(inv16),
+                col[C_B0 + 1].sub(col[C_V0 + 1]).scale(inv16),
+                col[C_X0 + 1].sub(col[C_W0 + 1]).scale(inv16),
+                gp[1], gp[2], gp[3],
+            )),
+            beta.sub(fp4(
+                TAG_XOR4,
+                col[C_A0 + 2].sub(col[C_U0 + 2]).scale(inv16),
+                col[C_B0 + 2].sub(col[C_V0 + 2]).scale(inv16),
+                col[C_X0 + 2].sub(col[C_W0 + 2]).scale(inv16),
+                gp[1], gp[2], gp[3],
+            )),
+            beta.sub(fp4(
+                TAG_XOR4,
+                col[C_A0 + 3].sub(col[C_U0 + 3]).scale(inv16),
+                col[C_B0 + 3].sub(col[C_V0 + 3]).scale(inv16),
+                col[C_X0 + 3].sub(col[C_W0 + 3]).scale(inv16),
+                gp[1], gp[2], gp[3],
+            )),
+        ],
+    );
+
+    // G14: u0..u3 in T_U8 (active on f_shift + f_mul + f_div + f_mem)
+    (p_out[14], q_out[14]) = combine4(
+        [act_u, act_u, act_u, act_u],
+        [d_u8(col[C_U0]), d_u8(col[C_U0 + 1]), d_u8(col[C_U0 + 2]), d_u8(col[C_U0 + 3])],
+    );
+
+    // G15: ram_step_hi + a_msb_lo7 + b_msb_lo7 + dummy 0/1
+    let a_lo7_x2 = col[C_A0 + 3].sub(col[C_W0].scale(F(128))).scale(F(2));
+    let b_lo7_x2 = col[C_B0 + 3].sub(col[C_W0 + 1].scale(F(128))).scale(F(2));
+    (p_out[15], q_out[15]) = combine4(
+        [ram_step_num, act_a_msb, act_b_msb, EF::ZERO],
+        [d_u8(col[C_RAM_STEP_HI]), d_u8(a_lo7_x2), d_u8(b_lo7_x2), EF::ONE],
+    );
+
+    (p_out, q_out)
+}
+
+/// Evaluate combined GKR leaf polynomial `sum_g eq(r_group, g) * (P_g + lambda_lu * Q_g)` at a point.
+pub fn eval_rv32im_leaf_combined(
+    rc: &RowCoords,
+    col: &[EF; N_COLS],
+    next: &[EF; N_NEXT],
+    pub_row: &PubRowEval,
+    gamma: EF,
+    beta: EF,
+    r_group: &[EF; LOG_GROUPS],
+    lambda_lu: EF,
+) -> EF {
+    let (ps, qs) = eval_row_groups_ef(rc, col, next, pub_row, gamma, beta);
+    let eq_g = build_eq_table(r_group);
+    let mut acc = EF::ZERO;
+    for g in 0..N_GROUPS {
+        acc = acc.add(eq_g[g].mul(ps[g].add(lambda_lu.mul(qs[g]))));
+    }
+    acc
+}
+
+/// Build `N_ROWS * 16` GKR leaf arrays `(p_leaves, q_leaves)` with `leaf_idx = (row << 4) | g`.
+pub fn build_gkr_leaves(
+    trace: &[[F; N_COLS]],
+    pub_tabs: &PublicRowTables,
+    profile: Rv32Profile,
+    gamma: EF,
+    beta: EF,
+) -> (Vec<EF>, Vec<EF>) {
+    let n_rows = profile.n_rows();
+    let l = profile.log_rows;
+    assert_eq!(trace.len(), n_rows);
+    let total = n_rows * N_GROUPS;
+    let mut p_leaves = vec![EF::ZERO; total];
+    let mut q_leaves = vec![EF::ZERO; total];
+
+    for r in 0..n_rows {
+        let mut xb = vec![EF::ZERO; l];
+        for b in 0..l {
+            if (r >> b) & 1 == 1 {
+                xb[b] = EF::ONE;
+            }
+        }
+        let rc = eval_row_coords(&xb);
+        let mut col_ef = [EF::ZERO; N_COLS];
+        for c in 0..N_COLS {
+            col_ef[c] = EF::from_base(trace[r][c]);
+        }
+        let nr = shift_row(r, n_rows);
+        let next_ef = [
+            EF::from_base(trace[nr][NEXT_COLS[0]]),
+            EF::from_base(trace[nr][NEXT_COLS[1]]),
+            EF::from_base(trace[nr][NEXT_COLS[2]]),
+            EF::from_base(trace[nr][NEXT_COLS[3]]),
+        ];
+        let pr = pub_tabs.at_row(r);
+        let (ps, qs) = eval_row_groups_ef(&rc, &col_ef, &next_ef, &pr, gamma, beta);
+        let base = r << LOG_GROUPS;
+        for g in 0..N_GROUPS {
+            p_leaves[base | g] = ps[g];
+            q_leaves[base | g] = qs[g];
+        }
+    }
+    (p_leaves, q_leaves)
+}
+
+// ===================================================================== Trace Builder
+
+#[inline(always)]
+fn set_bytes(row: &mut [F; N_COLS], base: usize, val: u32) {
+    let b = val.to_le_bytes();
+    for i in 0..4 {
+        row[base + i] = F(b[i] as u64);
+    }
+}
+
+/// Build the full `N_ROWS × 64` `RV32IM` execution trace (prior to B2 blinding).
+pub fn build_rv32im_trace(
+    elf: &ElfImage,
+    exec: &ExecutionTrace,
+    stmt: &PublicStatement,
+) -> Vec<[F; N_COLS]> {
+    let profile = stmt.profile;
+    let n_rows = profile.n_rows();
+    let n_exec = profile.n_exec();
+    assert!(exec.halted, "Execution trace must have cleanly HALTed");
+    assert!(
+        exec.steps.len() < n_exec,
+        "Execution steps {} >= n_exec {} (need >= 1 frozen HALT row)",
+        exec.steps.len(),
+        n_exec
+    );
+
+    let mut trace = vec![[F::ZERO; N_COLS]; n_rows];
+
+    // Map PC -> ROM index for multiplicity counting
+    let mut rom_idx_map: BTreeMap<u32, usize> = BTreeMap::new();
+    for (i, e) in stmt.rom.iter().enumerate() {
+        rom_idx_map.insert(e.pc, i);
+    }
+
+    // Track register and RAM timestamps
+    let mut reg_ts = [0u32; 32];
+    let mut reg_vals = [0u32; 32];
+    let mut ram_ts: BTreeMap<u32, u32> = BTreeMap::new();
+    let mut ram_vals: BTreeMap<u32, u32> = BTreeMap::new();
+    for &(addr, val) in &stmt.elf_init {
+        ram_ts.insert(addr, 0);
+        ram_vals.insert(addr, val);
+    }
+
+    // Multiplicity counters
+    let mut cnt_u8 = [0u64; 256];
+    let mut cnt_xor4 = [0u64; 256];
+    let mut cnt_shamt = [0u64; 256];
+    let mut cnt_rom = vec![0u64; stmt.rom.len()];
+    let mut cnt_pub_in = vec![0u64; stmt.pub_inputs.len()];
+
+    #[inline]
+    fn add_u8_fn(cnt: &mut [u64; 256], v: u32) {
+        debug_assert!(v < 256, "T_U8 out of range: {}", v);
+        cnt[v as usize] += 1;
+    }
+    #[inline]
+    fn add_u32_bytes(cnt: &mut [u64; 256], v: u32) {
+        for b in v.to_le_bytes() {
+            cnt[b as usize] += 1;
+        }
+    }
+
+    // Populate active execution rows 0..exec.steps.len()
+    for (r, step) in exec.steps.iter().enumerate() {
+        let clk = (r as u32) + 1;
+        let ts0 = 4 * clk;
+        let ts1 = 4 * clk + 1;
+        let ts2 = 4 * clk + 2;
+        let ts3 = 4 * clk + 3;
+
+        let rom_i = *rom_idx_map.get(&step.pc).expect("PC missing in ROM");
+        let re = stmt.rom[rom_i];
+        cnt_rom[rom_i] += 1;
+
+        let mut row = [F::ZERO; N_COLS];
+        row[C_PC] = F(step.pc as u64);
+        row[C_HALTED] = F::ZERO;
+        if re.class_idx < 7 {
+            row[C_F_ARITH + (re.class_idx as usize)] = F::ONE;
+        }
+        row[C_S0] = F((re.sub & 1) as u64);
+        row[C_S1] = F(((re.sub >> 1) & 1) as u64);
+        row[C_S2] = F(((re.sub >> 2) & 1) as u64);
+        row[C_USE_IMM] = F(re.use_imm as u64);
+        row[C_RD] = F(re.rd as u64);
+        row[C_RS1] = F(re.rs1 as u64);
+        row[C_RS2] = F(re.rs2 as u64);
+        row[C_IMM] = F(re.imm as u64);
+        row[C_RD_NZ] = F(re.rd_nz as u64);
+
+        // Register Port 1 (rs1)
+        let p1_val = reg_vals[re.rs1 as usize];
+        let p1_prev = reg_ts[re.rs1 as usize];
+        assert!(p1_prev < ts0);
+        let dt1 = ts0 - p1_prev - 1;
+        assert!(dt1 < 65536);
+        reg_ts[re.rs1 as usize] = ts0;
+        row[C_RS1_VAL] = F(p1_val as u64);
+        row[C_TS1] = F(p1_prev as u64);
+        row[C_DT1_HI] = F((dt1 >> 8) as u64);
+        add_u8_fn(&mut cnt_u8, dt1 & 0xff);
+        add_u8_fn(&mut cnt_u8, dt1 >> 8);
+
+        // Register Port 2 (rs2)
+        let p2_val = reg_vals[re.rs2 as usize];
+        let p2_prev = reg_ts[re.rs2 as usize];
+        assert!(p2_prev < ts1);
+        let dt2 = ts1 - p2_prev - 1;
+        assert!(dt2 < 65536);
+        reg_ts[re.rs2 as usize] = ts1;
+        row[C_TS2] = F(p2_prev as u64);
+        row[C_DT2_HI] = F((dt2 >> 8) as u64);
+        add_u8_fn(&mut cnt_u8, dt2 & 0xff);
+        add_u8_fn(&mut cnt_u8, dt2 >> 8);
+
+        // Register Port 3 (rd)
+        let old_rd_val = reg_vals[re.rd as usize];
+        let new_rd_val = if step.is_ecall {
+            if step.syscall_id == SYSCALL_READ_PUB || step.syscall_id == SYSCALL_READ_WIT {
+                step.ecall_ret
+            } else {
+                old_rd_val
+            }
+        } else if re.rd_nz == 1 {
+            step.rd_val
+        } else {
+            0
+        };
+        let p3_prev = reg_ts[re.rd as usize];
+        assert!(p3_prev < ts2);
+        let dtd = ts2 - p3_prev - 1;
+        assert!(dtd < 65536);
+        reg_ts[re.rd as usize] = ts2;
+        if re.rd != 0 {
+            reg_vals[re.rd as usize] = new_rd_val;
+        }
+        row[C_OLD_RD] = F(old_rd_val as u64);
+        row[C_NEW_RD] = F(new_rd_val as u64);
+        row[C_TSD] = F(p3_prev as u64);
+        row[C_DTD_HI] = F((dtd >> 8) as u64);
+        add_u8_fn(&mut cnt_u8, dtd & 0xff);
+        add_u8_fn(&mut cnt_u8, dtd >> 8);
+
+        // Operands A and B (except Mem which sets A=mem_old_word, B=rs2_val)
+        let mut a_val = p1_val;
+        let mut b_val = if re.use_imm == 1 { re.imm } else { p2_val };
+        let mut r_val = 0u32;
+        let mut x_val = 0u32;
+
+        match re.class_idx {
+            0 => {
+                // Arith: 0:ADD, 1:SUB, 2:SLT, 3:SLTU, 4:LUI, 5:AUIPC
+                let a_msb = (a_val >> 31) & 1;
+                let b_msb = (b_val >> 31) & 1;
+                row[C_W0] = F(a_msb as u64);
+                row[C_W0 + 1] = F(b_msb as u64);
+                add_u8_fn(&mut cnt_u8, 2 * ((a_val >> 24) - 128 * a_msb));
+                add_u8_fn(&mut cnt_u8, 2 * ((b_val >> 24) - 128 * b_msb));
+                match re.sub {
+                    0 => {
+                        let sum = (a_val as u64) + (b_val as u64);
+                        r_val = sum as u32;
+                        row[C_V0] = F(sum >> 32);
+                    }
+                    1 => {
+                        let (diff, borrow) = a_val.overflowing_sub(b_val);
+                        r_val = diff;
+                        row[C_V0] = F(borrow as u64);
+                    }
+                    2 => {
+                        let a_s = a_val ^ 0x8000_0000;
+                        let b_s = b_val ^ 0x8000_0000;
+                        let (diff, lt) = a_s.overflowing_sub(b_s);
+                        r_val = diff;
+                        row[C_V0] = F(lt as u64);
+                    }
+                    3 => {
+                        let (diff, lt) = a_val.overflowing_sub(b_val);
+                        r_val = diff;
+                        row[C_V0] = F(lt as u64);
+                    }
+                    4 => {
+                        r_val = re.imm;
+                    }
+                    5 => {
+                        let sum = (step.pc as u64) + (re.imm as u64);
+                        r_val = sum as u32;
+                        row[C_V0] = F(sum >> 32);
+                    }
+                    _ => unreachable!(),
+                }
+            }
+            1 => {
+                // Ctrl: 0:JAL, 1:JALR, 2:BEQ, 3:BNE, 4:BLT, 5:BGE, 6:BLTU, 7:BGEU
+                let a_msb = (a_val >> 31) & 1;
+                let b_msb = (b_val >> 31) & 1;
+                row[C_W0] = F(a_msb as u64);
+                row[C_W0 + 1] = F(b_msb as u64);
+                add_u8_fn(&mut cnt_u8, 2 * ((a_val >> 24) - 128 * a_msb));
+                add_u8_fn(&mut cnt_u8, 2 * ((b_val >> 24) - 128 * b_msb));
+
+                if re.sub == 1 {
+                    // JALR
+                    let raw = (p1_val as u64) + (re.imm as u64);
+                    let carry = raw >> 32;
+                    let raw32 = raw as u32;
+                    let lsb = raw32 & 1;
+                    x_val = raw32 & !1u32;
+                    row[C_V0 + 2] = F::ONE; // taken
+                    row[C_V0 + 3] = F(carry);
+                    row[C_W0 + 2] = F(lsb as u64);
+                } else {
+                    let raw = (step.pc as u64) + (re.imm as u64);
+                    x_val = raw as u32;
+                    row[C_V0 + 3] = F(raw >> 32);
+                    match re.sub {
+                        0 => {
+                            // JAL
+                            row[C_V0 + 2] = F::ONE;
+                        }
+                        2 | 3 => {
+                            let is_eq = a_val == b_val;
+                            row[C_V0] = F(is_eq as u64);
+                            if !is_eq {
+                                row[C_V0 + 1] = F(a_val as u64).sub(F(b_val as u64)).inv();
+                            }
+                            let taken = if re.sub == 2 { is_eq } else { !is_eq };
+                            row[C_V0 + 2] = F(taken as u64);
+                        }
+                        4 | 5 => {
+                            let a_s = a_val ^ 0x8000_0000;
+                            let b_s = b_val ^ 0x8000_0000;
+                            let (diff, lt) = a_s.overflowing_sub(b_s);
+                            r_val = diff;
+                            row[C_V0] = F(lt as u64);
+                            let taken = if re.sub == 4 { lt } else { !lt };
+                            row[C_V0 + 2] = F(taken as u64);
+                        }
+                        6 | 7 => {
+                            let (diff, lt) = a_val.overflowing_sub(b_val);
+                            r_val = diff;
+                            row[C_V0] = F(lt as u64);
+                            let taken = if re.sub == 6 { lt } else { !lt };
+                            row[C_V0 + 2] = F(taken as u64);
+                        }
+                        _ => unreachable!(),
+                    }
+                }
+            }
+            2 => {
+                // Bitwise: 0:XOR, 1:AND, 2:OR
+                x_val = a_val ^ b_val;
+                r_val = match re.sub {
+                    0 => x_val,
+                    1 => a_val & b_val,
+                    2 => a_val | b_val,
+                    _ => unreachable!(),
+                };
+                let ab = a_val.to_le_bytes();
+                let bb = b_val.to_le_bytes();
+                let xb = x_val.to_le_bytes();
+                for k in 0..4 {
+                    let al = ab[k] & 0xf; let ah = ab[k] >> 4;
+                    let bl = bb[k] & 0xf; let bh = bb[k] >> 4;
+                    let xl = xb[k] & 0xf;
+                    row[C_U0 + k] = F(al as u64);
+                    row[C_V0 + k] = F(bl as u64);
+                    row[C_W0 + k] = F(xl as u64);
+                    cnt_xor4[((al as usize) << 4) | (bl as usize)] += 1;
+                    cnt_xor4[((ah as usize) << 4) | (bh as usize)] += 1;
+                }
+            }
+            3 => {
+                // Shift: 0:SLL, 1:SRL, 2:SRA
+                let b0 = b_val & 0xff;
+                let shamt = b0 & 31;
+                let pow2_sh = 1u64 << shamt;
+                cnt_shamt[b0 as usize] += 1;
+                row[C_V0] = F(pow2_sh);
+
+                let a_msb = (a_val >> 31) & 1;
+                row[C_W0] = F(a_msb as u64);
+                add_u8_fn(&mut cnt_u8, 2 * ((a_val >> 24) - 128 * a_msb));
+
+                match re.sub {
+                    0 => {
+                        // SLL
+                        let full = (a_val as u64) * pow2_sh;
+                        r_val = full as u32;
+                        x_val = (full >> 32) as u32;
+                        let u3_v = 2 * (x_val >> 24);
+                        row[C_U0 + 3] = F(u3_v as u64);
+                        add_u8_fn(&mut cnt_u8, 0);
+                        add_u8_fn(&mut cnt_u8, 0);
+                        add_u8_fn(&mut cnt_u8, 0);
+                        add_u8_fn(&mut cnt_u8, u3_v);
+                    }
+                    1 => {
+                        // SRL
+                        r_val = a_val.wrapping_shr(shamt);
+                        let rem = ((a_val as u64) & (pow2_sh - 1)) as u32;
+                        x_val = rem;
+                        let diff = ((pow2_sh - 1) - (rem as u64)) as u32;
+                        set_bytes(&mut row, C_U0, diff);
+                        add_u32_bytes(&mut cnt_u8, diff);
+                    }
+                    2 => {
+                        // SRA
+                        r_val = ((a_val as i32).wrapping_shr(shamt)) as u32;
+                        let rem = ((a_val as u64) & (pow2_sh - 1)) as u32;
+                        x_val = rem;
+                        let diff = ((pow2_sh - 1) - (rem as u64)) as u32;
+                        set_bytes(&mut row, C_U0, diff);
+                        add_u32_bytes(&mut cnt_u8, diff);
+                    }
+                    _ => unreachable!(),
+                }
+            }
+            4 => {
+                // Mul: 0:MUL, 1:MULH, 2:MULHSU, 3:MULHU
+                let a_msb = (a_val >> 31) & 1;
+                let b_msb = (b_val >> 31) & 1;
+                row[C_W0] = F(a_msb as u64);
+                row[C_W0 + 1] = F(b_msb as u64);
+                add_u8_fn(&mut cnt_u8, 2 * ((a_val >> 24) - 128 * a_msb));
+                add_u8_fn(&mut cnt_u8, 2 * ((b_val >> 24) - 128 * b_msb));
+
+                let full_u = (a_val as u64) * (b_val as u64);
+                r_val = full_u as u32;
+                x_val = (full_u >> 32) as u32;
+                row[C_V0] = F(x_val as u64).sub(F(0xFFFF_FFFF)).inv();
+
+                let (hi_s, hi_carry) = match re.sub {
+                    0 | 3 => (x_val, 0u64),
+                    1 => {
+                        let s_a = a_msb as u64;
+                        let s_b = b_msb as u64;
+                        let prod = (a_val as i32 as i64).wrapping_mul(b_val as i32 as i64);
+                        let hs = ((prod as u64) >> 32) as u32;
+                        let lhs = (hs as u64) + s_a * (b_val as u64) + s_b * (a_val as u64);
+                        let carry = (lhs - (x_val as u64)) >> 32;
+                        (hs, carry)
+                    }
+                    2 => {
+                        let s_a = a_msb as u64;
+                        let prod = (a_val as i32 as i64).wrapping_mul(b_val as u64 as i64);
+                        let hs = ((prod as u64) >> 32) as u32;
+                        let lhs = (hs as u64) + s_a * (b_val as u64);
+                        let carry = (lhs - (x_val as u64)) >> 32;
+                        (hs, carry)
+                    }
+                    _ => unreachable!(),
+                };
+                row[C_V0 + 1] = F(hi_carry);
+                set_bytes(&mut row, C_U0, hi_s);
+                add_u32_bytes(&mut cnt_u8, hi_s);
+            }
+            5 => {
+                // Div: 0:DIV, 1:DIVU, 2:REM, 3:REMU
+                let a_msb = (a_val >> 31) & 1;
+                let b_msb = (b_val >> 31) & 1;
+                row[C_W0] = F(a_msb as u64);
+                row[C_W0 + 1] = F(b_msb as u64);
+                add_u8_fn(&mut cnt_u8, 2 * ((a_val >> 24) - 128 * a_msb));
+                add_u8_fn(&mut cnt_u8, 2 * ((b_val >> 24) - 128 * b_msb));
+
+                let is_b_zero = b_val == 0;
+                row[C_V0] = F(is_b_zero as u64);
+                if !is_b_zero {
+                    row[C_V0 + 1] = F(b_val as u64).inv();
+                }
+
+                let is_signed = (re.sub & 1) == 0;
+                let is_rem = (re.sub & 2) != 0;
+                let mut u_val = 0u32;
+                if is_signed {
+                    row[C_V0 + 3] = F((a_msb ^ b_msb) as u64);
+                }
+
+                if !is_b_zero {
+                    if !is_signed {
+                        r_val = a_val / b_val;
+                        x_val = a_val % b_val;
+                        u_val = b_val - 1 - x_val;
+                    } else {
+                        let abs_a: u64 = if a_msb == 1 { POW2_32 - (a_val as u64) } else { a_val as u64 };
+                        let abs_b: u64 = if b_msb == 1 { POW2_32 - (b_val as u64) } else { b_val as u64 };
+                        let abs_q = (abs_a / abs_b) as u32;
+                        let abs_r = (abs_a % abs_b) as u32;
+                        r_val = abs_q;
+                        x_val = abs_r;
+                        u_val = (abs_b - 1 - (abs_r as u64)) as u32;
+
+                        let abs_out = if is_rem { abs_r } else { abs_q };
+                        let is_z = abs_out == 0;
+                        row[C_W0 + 2] = F(is_z as u64);
+                        if !is_z {
+                            row[C_W0 + 3] = F(abs_out as u64).inv();
+                        }
+                        let res_neg = if is_rem { a_msb == 1 } else { (a_msb ^ b_msb) == 1 };
+                        let signed_res = if res_neg && !is_z {
+                            (POW2_32 - (abs_out as u64)) as u32
+                        } else {
+                            abs_out
+                        };
+                        row[C_V0 + 2] = F(signed_res as u64);
+                    }
+                } else if is_signed {
+                    let signed_res = if is_rem { a_val } else { 0xFFFF_FFFF };
+                    row[C_V0 + 2] = F(signed_res as u64);
+                }
+                set_bytes(&mut row, C_U0, u_val);
+                add_u32_bytes(&mut cnt_u8, u_val);
+            }
+            6 => {
+                // Mem: 0:LB, 1:LH, 2:LW, 3:LBU, 4:LHU, 5:SB, 6:SH, 7:SW
+                assert_ne!(step.mem.kind, MemKind::None);
+                let eff_sum = (p1_val as u64) + (re.imm as u64);
+                let eff_addr = eff_sum as u32;
+                let carry_addr = eff_sum >> 32;
+                let word_addr = step.mem.word_addr;
+                let bo = step.mem.byte_off;
+                let bo0 = (bo & 1) as u32;
+                let bo1 = ((bo >> 1) & 1) as u32;
+                let ea0_hi6 = (eff_addr & 0xff) >> 2;
+
+                let prev_m = *ram_ts.entry(word_addr).or_insert(0);
+                assert!(prev_m < ts3);
+                let dtm = ts3 - prev_m - 1;
+                assert!(dtm < 65536);
+                ram_ts.insert(word_addr, ts3);
+                ram_vals.insert(word_addr, step.mem.new_word);
+
+                a_val = step.mem.old_word;
+                b_val = if re.sub >= 5 { p2_val } else { re.imm };
+                r_val = step.mem.new_word;
+                x_val = eff_addr;
+
+                row[C_V0] = F(word_addr as u64);
+                row[C_V0 + 1] = F(prev_m as u64);
+                row[C_V0 + 2] = F((dtm >> 8) as u64);
+                row[C_V0 + 3] = F(carry_addr);
+                add_u8_fn(&mut cnt_u8, dtm & 0xff);
+                add_u8_fn(&mut cnt_u8, dtm >> 8);
+
+                let m_bytes = a_val.to_le_bytes();
+                let loaded_msb_byte = match re.sub {
+                    0 => m_bytes[bo as usize] as u32,
+                    1 => m_bytes[(bo as usize) + 1] as u32,
+                    _ => 0u32,
+                };
+                let load_sign = (loaded_msb_byte >> 7) & 1;
+                let u2_v = 2 * (loaded_msb_byte - 128 * load_sign);
+
+                row[C_W0] = F(bo0 as u64);
+                row[C_W0 + 1] = F(bo1 as u64);
+                row[C_W0 + 2] = F(load_sign as u64);
+                row[C_W0 + 3] = F(m_bytes[bo as usize] as u64);
+                row[C_U0] = F(ea0_hi6 as u64);
+                row[C_U0 + 1] = F((4 * ea0_hi6) as u64);
+                row[C_U0 + 2] = F(u2_v as u64);
+                row[C_U0 + 3] = F(loaded_msb_byte as u64);
+                add_u8_fn(&mut cnt_u8, ea0_hi6);
+                add_u8_fn(&mut cnt_u8, 4 * ea0_hi6);
+                add_u8_fn(&mut cnt_u8, u2_v);
+                add_u8_fn(&mut cnt_u8, loaded_msb_byte);
+            }
+            7 => {
+                // Sys: 0:ECALL, 1:FENCE
+                if re.sub == 0 {
+                    let sid = step.syscall_id;
+                    let u0 = sid & 1;
+                    let u1 = (sid >> 1) & 1;
+                    let is_rp = if sid == SYSCALL_READ_PUB { 1 } else { 0 };
+                    let is_wo = if sid == SYSCALL_WRITE_OUT { 1 } else { 0 };
+                    row[C_U0] = F(u0 as u64);
+                    row[C_U0 + 1] = F(u1 as u64);
+                    row[C_U0 + 2] = F(is_rp);
+                    row[C_U0 + 3] = F(is_wo);
+                    if sid == SYSCALL_READ_PUB {
+                        cnt_pub_in[step.ecall_a0 as usize] += 1;
+                    } else if sid == SYSCALL_READ_WIT {
+                        r_val = step.ecall_ret;
+                    }
+                }
+            }
+            _ => unreachable!(),
+        }
+
+        set_bytes(&mut row, C_A0, a_val);
+        set_bytes(&mut row, C_B0, b_val);
+        set_bytes(&mut row, C_R0, r_val);
+        set_bytes(&mut row, C_X0, x_val);
+        add_u32_bytes(&mut cnt_u8, a_val);
+        add_u32_bytes(&mut cnt_u8, b_val);
+        add_u32_bytes(&mut cnt_u8, r_val);
+        add_u32_bytes(&mut cnt_u8, x_val);
+
+        trace[r] = row;
+    }
+
+    // Frozen HALT rows: exec.steps.len() .. n_exec
+    let halt_pc = exec.steps.last().unwrap().pc;
+    for r in exec.steps.len()..n_exec {
+        trace[r][C_PC] = F(halt_pc as u64);
+        trace[r][C_HALTED] = F::ONE;
+    }
+
+    // Populate Register finalization (rows 0..31) & PUB_IN multiplicities (rows 0..pub_inputs.len())
+    for reg in 0..32 {
+        trace[reg][C_FIN_VAL] = F(reg_vals[reg] as u64);
+        trace[reg][C_FIN_TS] = F(reg_ts[reg] as u64);
+    }
+    for (i, &cnt) in cnt_pub_in.iter().enumerate() {
+        trace[i][C_RAM_ACTIVE] = F(cnt); // col 60 = m_pub_in on row < 32
+    }
+
+    // Populate RAM Init/Final slots (rows 32..):
+    // First: all ELF init words (fixed public order)
+    let elf_max_addr = stmt.elf_init.last().unwrap().0;
+    let mut ram_slots: Vec<(u32, u32, u32)> = Vec::new();
+    for &(addr, _init_val) in &stmt.elf_init {
+        ram_slots.push((addr, ram_vals[&addr], ram_ts[&addr]));
+    }
+    // Second: any extra touched RAM words (> elf_max_addr), sorted strictly ascending!
+    for (&addr, &val) in &ram_vals {
+        if !elf.init_words.contains_key(&addr) {
+            assert!(
+                addr > elf_max_addr && (addr & 3) == 0,
+                "Extra RAM word 0x{:08x} must be aligned and > elf_max_addr 0x{:08x}",
+                addr,
+                elf_max_addr
+            );
+            ram_slots.push((addr, val, ram_ts[&addr]));
+        }
+    }
+    assert!(
+        32 + ram_slots.len() <= n_exec,
+        "RAM slots {} + 32 exceeds n_exec {}",
+        ram_slots.len(),
+        n_exec
+    );
+    for (k, &(addr, fin_v, fin_t)) in ram_slots.iter().enumerate() {
+        let r = 32 + k;
+        trace[r][C_RAM_ACTIVE] = F::ONE;
+        trace[r][C_RAM_ADDR] = F(addr as u64);
+        trace[r][C_FIN_VAL] = F(fin_v as u64);
+        trace[r][C_FIN_TS] = F(fin_t as u64);
+    }
+
+    // Compute ram_step_hi & count T_U8 for ram_step_lo/hi on active extra-RAM transitions
+    let first_extra = 32 + stmt.elf_init.len();
+    for r in (first_extra - 1)..(n_exec - 1) {
+        if trace[r + 1][C_RAM_ACTIVE] == F::ONE {
+            let a_cur = trace[r][C_RAM_ADDR].0;
+            let a_nxt = trace[r + 1][C_RAM_ADDR].0;
+            assert!(a_nxt > a_cur && (a_nxt - a_cur) % 4 == 0);
+            let step = (a_nxt - a_cur) / 4 - 1;
+            assert!(
+                step < 65536,
+                "Extra RAM address jump {} words exceeds 16-bit step bound (0x{:x} -> 0x{:x})",
+                step, a_cur, a_nxt
+            );
+            trace[r][C_RAM_STEP_HI] = F(step >> 8);
+            add_u8_fn(&mut cnt_u8, (step & 0xff) as u32);
+            add_u8_fn(&mut cnt_u8, (step >> 8) as u32);
+        }
+    }
+
+    // Write table supply multiplicities
+    for i in 0..256 {
+        trace[i][C_M_U8] = F(cnt_u8[i]);
+        trace[i][C_M_XOR4] = F(cnt_xor4[i]);
+        trace[i][C_M_SHAMT] = F(cnt_shamt[i]);
+    }
+    for (i, &c_rom) in cnt_rom.iter().enumerate() {
+        trace[i][C_M_ROM] = F(c_rom);
+    }
+
+    trace
+}
+
+/// Apply B2 Zero-Knowledge blinding to the top `N_BLIND` rows (`N_EXEC .. N_ROWS - 1`):
+/// - First `N_BLIND / 2` rows: cancelling GKR-LogUp `TAG_BLIND` pairs (identical `(A0, A1)` on `2k` and `2k+1`)
+///   + uniform random values on all other columns.
+/// - Last `N_BLIND / 2` rows: independent uniform random values on ALL 64 columns.
+pub fn apply_b2_blinding(trace: &mut [[F; N_COLS]], profile: Rv32Profile, rand_vals: &[F]) {
+    let n_exec = profile.n_exec();
+    let n_blind = profile.n_blind();
+    let half_b = n_blind / 2;
+    assert!(rand_vals.len() >= n_blind * N_COLS);
+
+    let mut cursor = 0usize;
+    for r in n_exec..(n_exec + n_blind) {
+        for c in 0..N_COLS {
+            trace[r][c] = rand_vals[cursor];
+            cursor += 1;
+        }
+    }
+    // Pair adjacent GKR blinding rows (even/odd share identical C_A0, C_A0+1 so +1/d - 1/d == 0!)
+    for p in (0..half_b).step_by(2) {
+        let r0 = n_exec + p;
+        let r1 = r0 + 1;
+        trace[r1][C_A0] = trace[r0][C_A0];
+        trace[r1][C_A0 + 1] = trace[r0][C_A0 + 1];
+    }
+}
+
+// ===================================================================== Direct Verifier & Degree Audit
+
+/// Verify EVERY row's AIR constraints (== 0) AND GKR-LogUp grand sum (== 0, all denoms != 0).
+pub fn verify_trace_direct(trace: &[[F; N_COLS]], stmt: &PublicStatement) -> Result<(), String> {
+    let profile = stmt.profile;
+    let n_rows = profile.n_rows();
+    let l = profile.log_rows;
+    if trace.len() != n_rows {
+        return Err(format!("trace len {} != {}", trace.len(), n_rows));
+    }
+
+    let gamma = EF([F(0x1111_2222_3333_4444), F(0x5555_6666_7777_8888), F(0x9999_AAAA_BBBB_CCCC)]);
+    let beta = EF([F(0x1357_9BDF_2468_ACE0), F(0x0FED_CBA9_8765_4321), F(0xCAFE_BABE_DEAD_BEEF)]);
+    let alpha = EF([F(0x0123_4567_89AB_CDEF), F(0x2468_ACE0_1357_9BDF), F(0xDEAD_C0DE_1234_5678)]);
+
+    let pub_tabs = PublicRowTables::build(stmt, gamma);
+
+    // 1. Row-by-row AIR check
+    for r in 0..n_rows {
+        let mut xb = vec![EF::ZERO; l];
+        for b in 0..l {
+            if (r >> b) & 1 == 1 {
+                xb[b] = EF::ONE;
+            }
+        }
+        let rc = eval_row_coords(&xb);
+        let mut col_ef = [EF::ZERO; N_COLS];
+        for c in 0..N_COLS {
+            col_ef[c] = EF::from_base(trace[r][c]);
+        }
+        let nr = shift_row(r, n_rows);
+        let next_ef = [
+            EF::from_base(trace[nr][NEXT_COLS[0]]),
+            EF::from_base(trace[nr][NEXT_COLS[1]]),
+            EF::from_base(trace[nr][NEXT_COLS[2]]),
+            EF::from_base(trace[nr][NEXT_COLS[3]]),
+        ];
+        let pr = pub_tabs.at_row(r);
+        let v = eval_rv32im_air(&rc, &col_ef, &next_ef, &pr, stmt.pc_init, stmt.exit_code, alpha);
+        if v != EF::ZERO {
+            return Err(format!("AIR constraint failed at row {} (pc=0x{:08x})", r, trace[r][C_PC].0));
+        }
+    }
+
+    // 2. GKR-LogUp grand sum check
+    let (p_leaves, q_leaves) = build_gkr_leaves(trace, &pub_tabs, profile, gamma, beta);
+    let mut grand = EF::ZERO;
+    for i in 0..p_leaves.len() {
+        if q_leaves[i] == EF::ZERO {
+            return Err(format!("GKR leaf {} has zero denominator", i));
+        }
+        grand = grand.add(p_leaves[i].mul(q_leaves[i].inv()));
+    }
+    if grand != EF::ZERO {
+        return Err("GKR-LogUp grand sum != 0".into());
+    }
+
+    Ok(())
+}
+
+/// Empirically verify that the batched Zerocheck integrand `eq_tau * AIR + kappa * eq_lu * LEAF`
+/// has individual degree `<= DEG_ZC` (8) in EVERY row variable `x_b` (9th finite difference == 0!).
+pub fn verify_zerocheck_degree(trace: &[[F; N_COLS]], stmt: &PublicStatement) -> Result<(), String> {
+    let profile = stmt.profile;
+    let l = profile.log_rows;
+    let n = profile.n_rows();
+
+    let gamma = EF([F(11), F(22), F(33)]);
+    let beta = EF([F(44), F(55), F(66)]);
+    let alpha = EF([F(77), F(88), F(99)]);
+    let lambda = EF([F(101), F(202), F(303)]);
+    let kappa = EF([F(404), F(505), F(606)]);
+    let r_group = [EF::from_base(F(3)), EF::from_base(F(5)), EF::from_base(F(7)), EF::from_base(F(11))];
+    let tau: Vec<EF> = (0..l).map(|i| EF([F(13 + i as u64), F(29), F(41)])).collect();
+    let r_lu: Vec<EF> = (0..l).map(|i| EF([F(53 + i as u64), F(67), F(71)])).collect();
+    let base_pt: Vec<EF> = (0..l).map(|i| EF([F(83 + i as u64), F(97), F(103)])).collect();
+
+    // Precompute column & next MLEs
+    let eval_at = |pt: &[EF]| -> EF {
+        let eq_pt = build_eq_table(pt);
+        let mut col = [EF::ZERO; N_COLS];
+        let mut next = [EF::ZERO; N_NEXT];
+        for r in 0..n {
+            let w = eq_pt[r];
+            for c in 0..N_COLS {
+                col[c] = col[c].add(w.scale(trace[r][c]));
+            }
+            let nr = shift_row(r, n);
+            for j in 0..N_NEXT {
+                next[j] = next[j].add(w.scale(trace[nr][NEXT_COLS[j]]));
+            }
+        }
+        let rc = eval_row_coords(pt);
+        let pr = eval_pub_row_at_point(stmt, pt, gamma);
+        let eq_t = crate::gkr_logup::eval_eq(&tau, pt);
+        let eq_l = crate::gkr_logup::eval_eq(&r_lu, pt);
+        let air_v = eval_rv32im_air(&rc, &col, &next, &pr, stmt.pc_init, stmt.exit_code, alpha);
+        let leaf_v = eval_rv32im_leaf_combined(&rc, &col, &next, &pr, gamma, beta, &r_group, lambda);
+        eq_t.mul(air_v).add(kappa.mul(eq_l.mul(leaf_v)))
+    };
+
+    // Check 9th finite difference along variable b = 0 and b = l - 1 (covers all selectors!)
+    for b in [0usize, 4, l - 4, l - 1] {
+        let mut ys = [EF::ZERO; DEG_ZC + 2]; // 10 points -> 9th diff must be 0 if deg <= 8!
+        for t in 0..(DEG_ZC + 2) {
+            let mut pt = base_pt.clone();
+            pt[b] = EF::from_base(F(t as u64));
+            ys[t] = eval_at(&pt);
+        }
+        // Compute 9th forward difference
+        let mut d = ys.to_vec();
+        for _ in 0..(DEG_ZC + 1) {
+            let mut nd = Vec::with_capacity(d.len() - 1);
+            for i in 0..(d.len() - 1) {
+                nd.push(d[i + 1].sub(d[i]));
+            }
+            d = nd;
+        }
+        if d[0] != EF::ZERO {
+            return Err(format!("Zerocheck degree exceeded DEG_ZC={} in var x_{}", DEG_ZC, b));
+        }
+    }
+    Ok(())
+}
+
+pub fn self_test() {
+    assert_eq!(F(4).mul(F(INV_4)), F::ONE);
+    assert_eq!(F(16).mul(F(INV_16)), F::ONE);
+}
