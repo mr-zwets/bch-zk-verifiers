@@ -6,7 +6,7 @@ Stage 3 (`REC3-RV32IM-v1`) proves and natively settles **real compiled RISC-V (`
 
 | Metric | Measured (`PROD`, 128.63b Johnson) | BCH-2026 Limit | Status |
 |---|---|---|---|
-| End-to-End Provable Soundness | **128.63 bits** (Inner `129.01b` + Outer `128.84b`) | `>= 128.00 bits` | PASS |
+| End-to-End Provable Soundness | **128.63 bits** (Inner `131.48b` + Outer `128.84b`) | `>= 128.00 bits` | PASS |
 | Outer Recursive AIR | `770` constraints on `8,192 x 64` (`OUTER_N_NEXT=32`, `DEG_ZC=9`) | Bit-exact vs Rust `parity.air_v` | PASS |
 | Bare-P2S Locking Bytecodes | `R_tx1 = 70 B`, `R_tx2 = 70 B`, `R_tx3 = 70 B` | `<= 201 B` | PASS |
 | **`TX 1`** (`12` inputs) | **`89,988 B`** (`maxUnl = 9,495 B`, `maxOp = 98.18%`, `maxHash = 36.6%`) | `<= 100,000 B`, `<= 10,000 B`, `< 100%` | PASS |
@@ -15,7 +15,8 @@ Stage 3 (`REC3-RV32IM-v1`) proves and natively settles **real compiled RISC-V (`
 | Total Chained Settlement | **`225,438 B`** (`29` inputs across `3` chained 0-conf txs in **1 block**) | `<= 3 x 100,000 B` | PASS |
 | Dummy Padding / Malleability | **`0 B` dummy padding**, **`0 B` malleability** (`sizeConstant: true`) | `0 B` | PASS |
 | 4-VM Real-Proof Matrix | **`5/5` chains x `3` txs x `4` VMs = `580/580` input checks PASS** | `100%` across `bchStd`, `bchCons`, `bchStdPatched`, `bchConsPatched` | PASS |
-| Adversarial Tamper Suite | **`54/54` (`test-tx.mjs`) + `13/13` (`node-smoke.mjs --dry-run`) REJECTED** | `100%` script rejection | PASS |
+| Adversarial Tamper Suite | **`54/54` (`test-tx.mjs`) + `13/13` live BCHN `v29.1.0` REJECTED** | `100%` script rejection | PASS |
+| Live Unmodified BCHN `v29.1.0` (`--prod --token`) | **`225,438 B` (3-tx 0-conf chain in 1 block), `45.34 ms` (`rollup`) / `45.69 ms` (`fib`)** | `<= 3 x 100 KB`, `par=1` | **PASS** |
 
 ---
 
@@ -159,16 +160,16 @@ Exported via `node onchain/encode.mjs --prod`:
 
 ## 5. Live Unmodified BCHN `v29.1.0` Regtest Verification (Host Execution)
 
-> Ready for live host execution against unmodified BCHN `v29.1.0` (`-acceptnonstdtxn=0`, `upgrade12activationheight=0`, `par=1`, `maxscriptcachesize=0`).
+> **PASSED 100%** on stock `Bitcoin Cash Node Daemon version v29.1.0-b31ed10b4` (`regtest`, `-acceptnonstdtxn=0`, `upgrade12activationheight=0`, `par=1`, `maxscriptcachesize=0`, `minrelaytxfee=1000 sat/kB`).
 
 | Check | `rollup_transfer.elf` (`--prod --token`) | `fibonacci.elf` (`--prod --token`) |
 |---|---|---|
-| Bare-P2S policy probe (`201 B` allowed / `202 B` rejected) | _pending host run_ | _pending host run_ |
-| `TCAT` Genesis + Worker Funding mined | _pending host run_ | _pending host run_ |
-| 0-conf `TX 1 -> TX 2 -> TX 3` mempool & **1-block mine** | _pending host run_ | _pending host run_ |
-| Fresh-UTXO `validateblocktemplate` (`5` reps, `par=1`, `29` txins) | _pending host run_ | _pending host run_ |
-| Fresh-UTXO `submitblock` 1-block connect | _pending host run_ | _pending host run_ |
-| Live-UTXO `13/13` tampers (policy + consensus script failures) | _pending host run_ | _pending host run_ |
+| Bare-P2S policy probe (`201 B` allowed / `202 B` rejected) | **PASS** (`64: scriptpubkey` at `202 B`) | **PASS** (`64: scriptpubkey` at `202 B`) |
+| `TCAT` Genesis (`db0613b9...`) + Worker Funding mined | **PASS** (`TCAT \|\| 0x02` locked to `70 B` `R_tx1`) | **PASS** (`TCAT \|\| 0x02` locked to `70 B` `R_tx1`) |
+| 0-conf `TX 1 -> TX 2 -> TX 3` mempool & **1-block mine** | **PASS** (`89,988 + 66,164 + 69,286 = 225,438 B`; `txids 82bb623d... / bbebc306... / 05c53884...`) | **PASS** (`89,988 + 66,164 + 69,286 = 225,438 B`; `txids 48a0fbe9... / e49f3bec... / c71fa347...`) |
+| Fresh-UTXO `validateblocktemplate` (`5` reps, `par=1`, `29` txins) | **PASS — `45.34 ms` median** (`45.20–45.53 ms`, wall `49.08 ms`) | **PASS — `45.69 ms` median** (`45.22–47.06 ms`, wall `49.25 ms`) |
+| Fresh-UTXO `submitblock` 1-block connect | **PASS** (`ACCEPTED` at height `110`, `2efe38e9...`) | **PASS** (`ACCEPTED` at height `110`, `76423149...`) |
+| Live-UTXO `13/13` tampers (policy + consensus script failures) | **13/13 REJECTED** (`OP_EQUALVERIFY` / `OP_NUMEQUALVERIFY` / `OP_VERIFY` + `blk-bad-inputs`) | **13/13 REJECTED** (`OP_EQUALVERIFY` / `OP_NUMEQUALVERIFY` / `OP_VERIFY` + `blk-bad-inputs`) |
 
 ---
 
