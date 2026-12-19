@@ -1,0 +1,80 @@
+// Compiles the 1-Hop L0a (RV32IM) -> L1_PLONK 12-input <= 100 KB BCH-2026 bare-P2S verifier
+// (`128.21 b` conservative [BCIKS20] Johnson) and writes:
+//   - R.hex         (shared <= 201 B bare-P2S locking bytecode — 70 B!)
+//   - blob1.hex     (IN 1 CODE_CORE <= 10,000 B, loaded by all 12 inputs)
+//   - blob_gkr4.hex (IN 2 Gate 0a GKR4 logLeaves=15 library)
+//   - blob_air.hex  (IN 3 L1_PLONK 160-constraint AIR + 4-frac LogUp leaf library)
+//   - manifest.json (sizes, SHA-256 digests, immutable RT_PRE, domain header, PoW config)
+//
+// Usage: node bch-zk-verifiers/stark/bch-reccpu/onchain/encode.mjs [--prod | --dev8] [--out-dir <dir>]
+import fs from 'node:fs';
+import path from 'node:path';
+import {fileURLToPath} from 'node:url';
+import {buildProgram, N_INPUTS, INPUT_LABELS} from './tx.mjs';
+import {PLONK_PROD_CFG, PLONK_DEV8_CFG, domainHeaderPlonk} from './lib/l1_plonk_air_cashvm.mjs';
+
+const __dirname = path.dirname(fileURLToPath(import.meta.url));
+const args = process.argv.slice(2);
+const arg = (flag, def) => {
+  const i = args.indexOf(flag);
+  return i >= 0 && i + 1 < args.length ? args[i + 1] : def;
+};
+
+const outDir = path.resolve(arg('--out-dir', path.join(__dirname, 'out')));
+const isDev8 = args.includes('--dev8') || args.includes('--dev') || args.includes('--fast');
+const cfg = isDev8 ? PLONK_DEV8_CFG : PLONK_PROD_CFG;
+
+const prog = buildProgram(cfg);
+fs.mkdirSync(outDir, {recursive: true});
+
+const hex = (b) => Buffer.from(b).toString('hex');
+fs.writeFileSync(path.join(outDir, 'R.hex'), hex(prog.locking) + '\n');
+fs.writeFileSync(path.join(outDir, 'blob1.hex'), hex(prog.codeCoreBlob) + '\n');
+fs.writeFileSync(path.join(outDir, 'blob_gkr4.hex'), hex(prog.blobs.gkr4) + '\n');
+fs.writeFileSync(path.join(outDir, 'blob_air.hex'), hex(prog.blobs.air) + '\n');
+
+const manifest = {
+  profile: isDev8 ? 'dev8' : 'prod',
+  securityBitsConservativeJohnson: isDev8 ? null : 128.21,
+  nInputs: N_INPUTS,
+  inputLabels: INPUT_LABELS,
+  powCfg: cfg,
+  domainHeaderHex: hex(domainHeaderPlonk(cfg)),
+  rtPreHex: prog.rtPreHex,
+  locking: {
+    file: 'R.hex',
+    bytes: prog.locking.length,
+    limitBytes: 201,
+  },
+  codeCore: {
+    file: 'blob1.hex',
+    bytes: prog.codeCoreBlob.length,
+    rawBytes: prog.rawCoreLen,
+    savedBytes: prog.compactStats?.savedBytes ?? 0,
+    outlinesAdded: prog.compactStats?.outlinesAdded ?? 0,
+    sha256: hex(prog.h0),
+  },
+  blobs: {
+    gkr4: {
+      file: 'blob_gkr4.hex',
+      bytes: prog.meta.gkr4.len,
+      rawBytes: prog.meta.gkr4.rawBytes,
+      sha256: hex(prog.meta.gkr4.hash),
+    },
+    air: {
+      file: 'blob_air.hex',
+      bytes: prog.meta.air.len,
+      rawBytes: prog.meta.air.rawBytes,
+      sha256: hex(prog.meta.air.hash),
+    },
+  },
+};
+fs.writeFileSync(path.join(outDir, 'manifest.json'), JSON.stringify(manifest, null, 2) + '\n');
+
+console.log(`L1_PLONK 12-input bare-P2S verifier compiled (${isDev8 ? 'DEV8 pow=8' : 'PROD 128.21b conservative [BCIKS20] Johnson'}, foldPow=${JSON.stringify(cfg.foldPow)}, queryPow=${JSON.stringify(cfg.queryPow)}):`);
+console.log(`  R.hex         : ${String(prog.locking.length).padStart(4)} B (limit 201 B) -> ${path.join(outDir, 'R.hex')}`);
+console.log(`  blob1.hex     : ${String(prog.codeCoreBlob.length).padStart(4)} B (raw ${prog.rawCoreLen} B, saved ${prog.compactStats?.savedBytes ?? 0} B) sha256=${hex(prog.h0)}`);
+console.log(`  blob_gkr4.hex : ${String(prog.meta.gkr4.len).padStart(4)} B (raw ${prog.meta.gkr4.rawBytes} B) sha256=${hex(prog.meta.gkr4.hash)}`);
+console.log(`  blob_air.hex  : ${String(prog.meta.air.len).padStart(4)} B (raw ${prog.meta.air.rawBytes} B) sha256=${hex(prog.meta.air.hash)}`);
+console.log(`  RT_PRE        : ${prog.rtPreHex}`);
+console.log(`  manifest.json : ${path.join(outDir, 'manifest.json')}`);
