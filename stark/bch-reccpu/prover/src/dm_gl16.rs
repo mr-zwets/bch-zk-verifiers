@@ -16,13 +16,14 @@ use crate::sha256::sha256;
 
 pub const T: usize = 16;
 pub const RATE: usize = 11;
+pub const RATE_EF: usize = 9; // EF-aligned rate (`3` EFs = `9` F, `CAP = 7` = 448-bit capacity!)
 pub const CAP: usize = 5;
 pub const R_F_HALF: usize = 4;
 pub const R_P: usize = 26;
 
 pub const MAX_ROM: usize = 320;
 pub const MAX_INIT: usize = 320;
-pub const ELF_STREAM_ELEMS: usize = 2 + MAX_ROM * 7 + MAX_INIT * 3; // 3,202 F
+pub const ELF_STREAM_ELEMS: usize = 3 + MAX_ROM * 7 + MAX_INIT * 3; // 3,203 F
 pub const ELF_STREAM_PERMS: usize = (ELF_STREAM_ELEMS + RATE - 1) / RATE; // 292 perms
 
 pub type Digest5 = [F; 5];
@@ -710,6 +711,122 @@ mod avx512 {
         }
         None
     }
+
+    /// Grind a chunk `[start, end)` (multiple of 8) for top-bits-zero PoW (`st[0] < thresh`).
+    #[target_feature(enable = "avx512f")]
+    pub unsafe fn grind_pow_lt_chunk_avx512(
+        base_state: &[F; T],
+        nonce_slot: usize,
+        start: u64,
+        end: u64,
+        thresh: u64,
+    ) -> Option<u64> {
+        let p_vec = _mm512_set1_epi64(P as i64);
+        let eps_vec = _mm512_set1_epi64(EPSILON as i64);
+        let thresh_vec = _mm512_set1_epi64(thresh as i64);
+        let offsets = _mm512_setr_epi64(0, 1, 2, 3, 4, 5, 6, 7);
+
+        let mut base_vecs = [_mm512_setzero_si512(); T];
+        for i in 0..T {
+            base_vecs[i] = _mm512_set1_epi64(base_state[i].0 as i64);
+        }
+
+        let mut nonce = start;
+        while nonce + 8 <= end {
+            let mut st = base_vecs;
+            let n_vec = _mm512_add_epi64(_mm512_set1_epi64(nonce as i64), offsets);
+            st[nonce_slot] = gl_add(st[nonce_slot], n_vec, p_vec, eps_vec);
+
+            permute_vecs_8x(&mut st);
+
+            let hits = _mm512_cmplt_epu64_mask(st[0], thresh_vec);
+            if hits != 0 {
+                let lane = hits.trailing_zeros() as u64;
+                return Some(nonce + lane);
+            }
+            nonce += 8;
+        }
+        None
+    }
+}
+
+/// Parallel AVX-512F top-bits-zero PoW grinder (`permute(base + nonce@slot)[0] < (1 << (64 - bits))`).
+pub fn grind_pow_lt_state(base_state: &[F; T], nonce_slot: usize, bits: u32) -> u64 {
+    if bits == 0 {
+        return 0;
+    }
+    assert!(bits <= 32);
+    let thresh = 1u64 << (64 - bits);
+    let use_avx512 = has_avx512f();
+
+    if bits <= 14 {
+        #[cfg(target_arch = "x86_64")]
+        if use_avx512 {
+            let mut start = 0u64;
+            let step = 1u64 << 12;
+            loop {
+                if let Some(n) = unsafe {
+                    avx512::grind_pow_lt_chunk_avx512(base_state, nonce_slot, start, start + step, thresh)
+                } {
+                    return n;
+                }
+                start += step;
+            }
+        }
+        let mut nonce = 0u64;
+        loop {
+            let mut s = *base_state;
+            s[nonce_slot] = s[nonce_slot].add(F(nonce));
+            permute(&mut s);
+            if s[0].0 < thresh {
+                return nonce;
+            }
+            nonce += 1;
+        }
+    }
+
+    let n_threads = std::thread::available_parallelism().map(|n| n.get()).unwrap_or(4);
+    let found = AtomicBool::new(false);
+    let best_nonce = AtomicU64::new(u64::MAX);
+    let chunk_size: u64 = 1 << 16;
+    let next_chunk = AtomicU64::new(0);
+
+    std::thread::scope(|scope| {
+        for _ in 0..n_threads {
+            let found_ref = &found;
+            let best_ref = &best_nonce;
+            let next_ref = &next_chunk;
+            scope.spawn(move || {
+                while !found_ref.load(Ordering::Relaxed) {
+                    let start = next_ref.fetch_add(chunk_size, Ordering::Relaxed);
+                    let end = start + chunk_size;
+                    #[cfg(target_arch = "x86_64")]
+                    if use_avx512 {
+                        if let Some(n) = unsafe {
+                            avx512::grind_pow_lt_chunk_avx512(base_state, nonce_slot, start, end, thresh)
+                        } {
+                            best_ref.fetch_min(n, Ordering::Relaxed);
+                            found_ref.store(true, Ordering::Relaxed);
+                            return;
+                        }
+                        continue;
+                    }
+                    for nonce in start..end {
+                        let mut s = *base_state;
+                        s[nonce_slot] = s[nonce_slot].add(F(nonce));
+                        permute(&mut s);
+                        if s[0].0 < thresh {
+                            best_ref.fetch_min(nonce, Ordering::Relaxed);
+                            found_ref.store(true, Ordering::Relaxed);
+                            return;
+                        }
+                    }
+                }
+            });
+        }
+    });
+
+    best_nonce.load(Ordering::Relaxed)
 }
 
 /// Permute 8 independent `DM-GL16` states in parallel (uses 8-lane AVX-512F when available, scalar fallback otherwise).
@@ -765,6 +882,41 @@ pub fn hash_leaf_8x(leaves: &[&[F]; 8]) -> [Digest5; 8] {
         let mut off = 0usize;
         while off < len {
             let end = (off + RATE).min(len);
+            let cnt = end - off;
+            for lane in 0..8 {
+                let src = &leaves[lane][off..end];
+                for i in 0..cnt {
+                    states[lane][i] = states[lane][i].add(src[i]);
+                }
+            }
+            permute_8x(&mut states);
+            off = end;
+        }
+    }
+    let mut out = [[F::ZERO; 5]; 8];
+    for lane in 0..8 {
+        out[lane].copy_from_slice(&states[lane][0..5]);
+    }
+    out
+}
+
+/// 8-way batched EF-aligned leaf sponge (`RATE_EF = 9, cap = 7`, `state[11..13] = [DOMAIN_LEAF, len]`).
+pub fn hash_leaf_r9_8x(leaves: &[&[F]; 8]) -> [Digest5; 8] {
+    let len = leaves[0].len();
+    for l in leaves.iter() {
+        debug_assert_eq!(l.len(), len);
+    }
+    let mut states = [[F::ZERO; T]; 8];
+    for lane in 0..8 {
+        states[lane][11] = DOMAIN_LEAF;
+        states[lane][12] = F(len as u64);
+    }
+    if len == 0 {
+        permute_8x(&mut states);
+    } else {
+        let mut off = 0usize;
+        while off < len {
+            let end = (off + RATE_EF).min(len);
             let cnt = end - off;
             for lane in 0..8 {
                 let src = &leaves[lane][off..end];
@@ -871,6 +1023,47 @@ pub fn hash_leaf_traced(elems: &[F]) -> (Digest5, Vec<PermRecord>) {
     ([state[0], state[1], state[2], state[3], state[4]], recs)
 }
 
+/// EF-aligned add-into-rate leaf sponge (`RATE_EF = 9, cap = 7`, `state[11..13] = [DOMAIN_LEAF, len]`).
+pub fn hash_leaf_r9(elems: &[F]) -> Digest5 {
+    let mut state = [F::ZERO; T];
+    state[11] = DOMAIN_LEAF;
+    state[12] = F(elems.len() as u64);
+    if elems.is_empty() {
+        permute(&mut state);
+    } else {
+        for chunk in elems.chunks(RATE_EF) {
+            for (i, &e) in chunk.iter().enumerate() {
+                state[i] = state[i].add(e);
+            }
+            permute(&mut state);
+        }
+    }
+    [state[0], state[1], state[2], state[3], state[4]]
+}
+
+/// Traced EF-aligned leaf sponge (`RATE_EF = 9, cap = 7`) recording every `PermRecord`.
+pub fn hash_leaf_r9_traced(elems: &[F]) -> (Digest5, Vec<PermRecord>) {
+    let mut state = [F::ZERO; T];
+    state[11] = DOMAIN_LEAF;
+    state[12] = F(elems.len() as u64);
+    let mut recs = Vec::with_capacity((elems.len() + RATE_EF - 1).max(1) / RATE_EF);
+    if elems.is_empty() {
+        let inp = state;
+        permute(&mut state);
+        recs.push(PermRecord { input: inp, output: state, is_dm: false, dm_out: None });
+    } else {
+        for chunk in elems.chunks(RATE_EF) {
+            for (i, &e) in chunk.iter().enumerate() {
+                state[i] = state[i].add(e);
+            }
+            let inp = state;
+            permute(&mut state);
+            recs.push(PermRecord { input: inp, output: state, is_dm: false, dm_out: None });
+        }
+    }
+    ([state[0], state[1], state[2], state[3], state[4]], recs)
+}
+
 // ===================================================================== Universal ELF Commitment (`PROG_HASH_GL16`)
 
 pub fn build_elf_stream_elems(
@@ -884,6 +1077,7 @@ pub fn build_elf_stream_elems(
     let mut elems = Vec::with_capacity(ELF_STREAM_ELEMS);
     elems.push(DOMAIN_ELF_PROG);
     elems.push(F(pc_init as u64));
+    elems.push(F(elf_init.len() as u64));
 
     for i in 0..MAX_ROM {
         if i < rom.len() {
@@ -1210,7 +1404,7 @@ impl Gl16Transcript {
             SpongeMode::Squeeze(_) => 0,
         };
         for &e in elems {
-            if pos == RATE {
+            if pos == RATE_EF {
                 self.run_perm();
                 pos = 0;
             }
@@ -1240,7 +1434,7 @@ impl Gl16Transcript {
 
     #[inline]
     fn ensure_squeeze(&mut self, need: usize) -> usize {
-        debug_assert!(need <= RATE);
+        debug_assert!(need <= RATE_EF);
         match self.mode {
             SpongeMode::Absorb(p) => {
                 if p > 0 {
@@ -1250,7 +1444,7 @@ impl Gl16Transcript {
                 0
             }
             SpongeMode::Squeeze(q) => {
-                if q + need > RATE {
+                if q + need > RATE_EF {
                     self.run_perm();
                     self.mode = SpongeMode::Squeeze(0);
                     0
@@ -1292,7 +1486,7 @@ impl Gl16Transcript {
             SpongeMode::Absorb(p) => p,
             SpongeMode::Squeeze(_) => unreachable!(),
         };
-        if pos == RATE {
+        if pos == RATE_EF {
             self.run_perm();
             pos = 0;
         }

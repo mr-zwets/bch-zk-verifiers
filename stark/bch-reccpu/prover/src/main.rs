@@ -1,3 +1,4 @@
+use std::path::Path;
 use std::time::Instant;
 
 use bch_reccpu_prover::dm_gl16::{has_avx512f, permute, permute_8x, Gl16Transcript, T};
@@ -6,7 +7,14 @@ use bch_reccpu_prover::inner_rv32im::{
     load_guest_instance, prove_inner_rv32, verify_inner_rv32, InnerRv32Proof, InnerWhirConfig,
     ProofDefect, PUB_STMT_BYTES,
 };
+use bch_reccpu_prover::l1_plonk::{pub_stmt_16_to_bytes, verify_l1_plonk_trace_direct, L1P_N_ROWS};
+use bch_reccpu_prover::l1_plonk_l0a::build_l0a_plonk_trace;
+use bch_reccpu_prover::outer_gkr4::OUTER_PUB_STMT_BYTES;
+use bch_reccpu_prover::outer_whir_plonk::{
+    prove_outer_plonk, verify_outer_plonk, OuterPlonkConfig, OuterPlonkProof,
+};
 use bch_reccpu_prover::rv32im_air::{verify_trace_direct, InnerProfile};
+use bch_reccpu_prover::sha256::hex_encode;
 
 fn parse_profile(val: &str) -> Option<InnerProfile> {
     match val {
@@ -17,7 +25,7 @@ fn parse_profile(val: &str) -> Option<InnerProfile> {
     }
 }
 
-fn parse_pow(val: &str, profile: InnerProfile) -> InnerWhirConfig {
+fn parse_inner_pow(val: &str, profile: InnerProfile) -> InnerWhirConfig {
     match val {
         "prod" => InnerWhirConfig::prod(profile),
         "dev8" => InnerWhirConfig::dev_pow8(profile),
@@ -28,6 +36,62 @@ fn parse_pow(val: &str, profile: InnerProfile) -> InnerWhirConfig {
             InnerWhirConfig::uniform_pow(profile, bits)
         }
     }
+}
+
+fn parse_outer_pow(val: &str) -> OuterPlonkConfig {
+    match val {
+        "prod" => OuterPlonkConfig::PROD_128,
+        "dev8" => OuterPlonkConfig::DEV_POW8,
+        other => {
+            let bits: u32 = other
+                .parse()
+                .unwrap_or_else(|_| panic!("invalid --pow '{}': expected 'dev8', 'prod', or integer bits", other));
+            OuterPlonkConfig::uniform_pow(bits)
+        }
+    }
+}
+
+fn hex_decode(s: &str) -> Result<Vec<u8>, String> {
+    let s = s.trim().strip_prefix("0x").unwrap_or(s.trim());
+    if s.len() % 2 != 0 {
+        return Err(format!("odd hex length {}", s.len()));
+    }
+    let mut out = Vec::with_capacity(s.len() / 2);
+    let bytes = s.as_bytes();
+    for i in (0..bytes.len()).step_by(2) {
+        let hi = (bytes[i] as char).to_digit(16).ok_or_else(|| format!("bad hex at {}", i))?;
+        let lo = (bytes[i + 1] as char).to_digit(16).ok_or_else(|| format!("bad hex at {}", i + 1))?;
+        out.push(((hi << 4) | lo) as u8);
+    }
+    Ok(out)
+}
+
+fn parse_ctx_hex(s: &str) -> [F; 4] {
+    let bytes = hex_decode(s).unwrap_or_else(|e| panic!("invalid --ctx hex: {}", e));
+    match bytes.len() {
+        28 => std::array::from_fn(|i| {
+            let mut buf = [0u8; 8];
+            buf[0..7].copy_from_slice(&bytes[7 * i..7 * i + 7]);
+            F(u64::from_le_bytes(buf))
+        }),
+        32 => std::array::from_fn(|i| {
+            let mut buf = [0u8; 8];
+            buf[0..7].copy_from_slice(&bytes[8 * i..8 * i + 7]);
+            F(u64::from_le_bytes(buf))
+        }),
+        n => panic!("--ctx must be 28 bytes (4×7B limbs) or 32 bytes (64 hex chars), got {} bytes", n),
+    }
+}
+
+fn json_extract_str<'a>(json: &'a str, key: &str) -> Option<&'a str> {
+    let pat = format!("\"{}\"", key);
+    let idx = json.find(&pat)?;
+    let rest = &json[idx + pat.len()..];
+    let colon = rest.find(':')?;
+    let after_colon = rest[colon + 1..].trim_start();
+    let after_q = after_colon.strip_prefix('"')?;
+    let end_q = after_q.find('"')?;
+    Some(&after_q[..end_q])
 }
 
 fn read_peak_rss_mb() -> Option<f64> {
@@ -93,14 +157,196 @@ fn bench_avx512_pow(bits: u32) {
     );
 }
 
+fn cmd_prove_1hop(program: &str, pow_str: &str, out_dir: &str, ctx_hex: Option<&str>, seed: u64) {
+    let t_e2e = Instant::now();
+
+    // 1. Inner L0a (`RV32IM M16`, `130.96 b` Full-ZK)
+    let (_elf, exec, mut stmt, inner_tr) = load_guest_instance(program, Some(InnerProfile::L0A_M16));
+    if let Some(ch) = ctx_hex {
+        stmt.ctx = parse_ctx_hex(ch);
+    }
+    verify_trace_direct(&inner_tr, &stmt).expect("direct RV32IM trace verify failed");
+
+    let inner_cfg = parse_inner_pow(pow_str, InnerProfile::L0A_M16);
+    let t_in = Instant::now();
+    let inner_proof = prove_inner_rv32(&inner_tr, &stmt, seed, &inner_cfg, ProofDefect::None);
+    let ms_in = t_in.elapsed().as_secs_f64() * 1000.0;
+    let vt_in = verify_inner_rv32(&inner_proof, &stmt, &inner_cfg).expect("inner L0a verify failed");
+
+    // 2. Compile L0a verifier into On-Chain `L1_PLONK` (`32,768 × 32w + 8p`)
+    let t_c = Instant::now();
+    let (l1_trace, l1_bd) = build_l0a_plonk_trace(&inner_proof, &stmt, &inner_cfg)
+        .expect("build_l0a_plonk_trace failed");
+    let ms_compile = t_c.elapsed().as_secs_f64() * 1000.0;
+    verify_l1_plonk_trace_direct(&l1_trace).expect("direct L1_PLONK trace verify failed");
+    let pub_stmt_bytes = pub_stmt_16_to_bytes(&l1_trace.pub_words);
+
+    // 3. Outer 2-Tree `SHA256-WHIR` (`M_w = 20, M_pre = 18`) + `4-ary GKR-LogUp` (`7,344 B`)
+    let outer_cfg = parse_outer_pow(pow_str);
+    let (outer_proof, stats) =
+        prove_outer_plonk(&l1_trace, outer_cfg).expect("prove_outer_plonk failed");
+
+    // 4. Independent Rust verification + codec roundtrip
+    let outer_bin = outer_proof.to_bytes(&outer_cfg);
+    let decoded = OuterPlonkProof::from_bytes(&outer_bin, &stats.rt_pre, &pub_stmt_bytes, &outer_cfg)
+        .expect("OuterPlonkProof::from_bytes roundtrip failed");
+    assert_eq!(decoded, outer_proof);
+
+    let tv = Instant::now();
+    let vtr = verify_outer_plonk(&decoded, &stats.rt_pre, &pub_stmt_bytes, &outer_cfg)
+        .expect("verify_outer_plonk failed");
+    let ms_verify = tv.elapsed().as_secs_f64() * 1000.0;
+
+    // 5. Write all artifacts into `out_dir`
+    let dir = Path::new(out_dir);
+    std::fs::create_dir_all(dir).unwrap_or_else(|e| panic!("mkdir {}: {}", out_dir, e));
+
+    std::fs::write(dir.join("outer_proof.bin"), &outer_bin).expect("write outer_proof.bin");
+    std::fs::write(
+        dir.join("outer_proof.json"),
+        outer_proof.to_json_string(&stats.rt_pre, &pub_stmt_bytes, &outer_cfg),
+    )
+    .expect("write outer_proof.json");
+    std::fs::write(dir.join("pub_stmt.bin"), &pub_stmt_bytes).expect("write pub_stmt.bin");
+    let rt_pre_json = format!(
+        concat!(
+            "{{\n",
+            "  \"schema\": \"bch-l1plonk-32w8p-rtpre-v1\",\n",
+            "  \"program\": \"{}\",\n",
+            "  \"pow\": \"{}\",\n",
+            "  \"fold_pow\": [{}, {}, {}],\n",
+            "  \"query_pow\": [{}, {}, {}],\n",
+            "  \"domain_header_hex\": \"{}\",\n",
+            "  \"rt_pre\": \"{}\",\n",
+            "  \"rt_w\": \"{}\",\n",
+            "  \"used_rows\": {},\n",
+            "  \"total_rows\": {},\n",
+            "  \"num_wires\": {}\n",
+            "}}\n"
+        ),
+        program,
+        pow_str,
+        outer_cfg.fold_pow[0], outer_cfg.fold_pow[1], outer_cfg.fold_pow[2],
+        outer_cfg.query_pow[0], outer_cfg.query_pow[1], outer_cfg.query_pow[2],
+        hex_encode(&outer_cfg.domain_header()),
+        hex_encode(&stats.rt_pre),
+        hex_encode(&outer_proof.rt_w),
+        l1_bd.total_used,
+        L1P_N_ROWS,
+        l1_trace.num_wires,
+    );
+    std::fs::write(dir.join("rt_pre.json"), rt_pre_json).expect("write rt_pre.json");
+    std::fs::write(
+        dir.join("parity.json"),
+        vtr.to_parity_json(
+            &stats.rt_pre,
+            &outer_proof.rt_w,
+            &pub_stmt_bytes,
+            &outer_proof.w_eval,
+            &outer_proof.p_eval,
+            &outer_proof.w_next_eval,
+        ),
+    )
+    .expect("write parity.json");
+
+    let bd = &stats.breakdown;
+    let rss_str = read_peak_rss_mb()
+        .map(|m| format!("{:.1} MB", m))
+        .unwrap_or_else(|| "n/a".to_string());
+    println!(
+        "[PROVE-1HOP {} pow={}] PASS! out={} | cycles={} rom={} init={} | L0a={:.2}s ({} perms) | L1_PLONK={}/{} ({:.1}%, spare={}, compile={:.1}ms) | Outer={:.2}s (pre={:.2}s w={:.2}s gkr={:.2}s zc={:.2}s sh={:.2}s whir={:.2}s) | E2E={:.2}s | verify={:.2}ms | peak_rss={}",
+        program,
+        pow_str,
+        out_dir,
+        exec.steps.len(),
+        stmt.rom.len(),
+        stmt.elf_init.len(),
+        ms_in / 1000.0,
+        vt_in.total_dm_gl16_perms,
+        l1_bd.total_used,
+        L1P_N_ROWS,
+        100.0 * l1_bd.total_used as f64 / L1P_N_ROWS as f64,
+        L1P_N_ROWS - l1_bd.total_used,
+        ms_compile,
+        stats.ms_total / 1000.0,
+        stats.ms_tree_pre / 1000.0,
+        stats.ms_tree_w / 1000.0,
+        stats.ms_gkr4 / 1000.0,
+        stats.ms_zc / 1000.0,
+        stats.ms_sh / 1000.0,
+        stats.ms_whir / 1000.0,
+        t_e2e.elapsed().as_secs_f64(),
+        ms_verify,
+        rss_str,
+    );
+    println!(
+        "  proof={} B ({:.2} KB) | gkr4={} zc={} sh={} whir={} | w=({}+{}) pre=({}+{}) t1=({}+{}) t2=({}+{}) | sibs={:?} | rt_pre={}",
+        bd.total_bytes,
+        bd.total_bytes as f64 / 1024.0,
+        bd.gkr4_bytes,
+        bd.zc_and_evals_bytes,
+        bd.shift_bytes,
+        bd.whir_sc_and_final_bytes,
+        bd.leaves_w_bytes, bd.sibs_w_bytes,
+        bd.leaves_pre_bytes, bd.sibs_pre_bytes,
+        bd.leaves_t1_bytes, bd.sibs_t1_bytes,
+        bd.leaves_t2_bytes, bd.sibs_t2_bytes,
+        bd.sib_counts,
+        hex_encode(&stats.rt_pre),
+    );
+}
+
+fn cmd_verify_1hop(in_dir: &str, pow_override: Option<&str>) {
+    let dir = Path::new(in_dir);
+    let outer_bin = std::fs::read(dir.join("outer_proof.bin"))
+        .unwrap_or_else(|e| panic!("read outer_proof.bin: {}", e));
+    let pub_vec = std::fs::read(dir.join("pub_stmt.bin"))
+        .unwrap_or_else(|e| panic!("read pub_stmt.bin: {}", e));
+    assert_eq!(pub_vec.len(), OUTER_PUB_STMT_BYTES, "pub_stmt.bin must be 128 B");
+    let mut pub_stmt_bytes = [0u8; OUTER_PUB_STMT_BYTES];
+    pub_stmt_bytes.copy_from_slice(&pub_vec);
+
+    let rt_json = std::fs::read_to_string(dir.join("rt_pre.json"))
+        .unwrap_or_else(|e| panic!("read rt_pre.json: {}", e));
+    let rt_pre_hex = json_extract_str(&rt_json, "rt_pre").expect("missing rt_pre in rt_pre.json");
+    let rt_pre_vec = hex_decode(rt_pre_hex).expect("bad rt_pre hex");
+    let rt_pre: [u8; 32] = rt_pre_vec.try_into().expect("rt_pre must be 32 bytes");
+    let pow_str = pow_override
+        .or_else(|| json_extract_str(&rt_json, "pow"))
+        .unwrap_or("dev8");
+    let outer_cfg = parse_outer_pow(pow_str);
+
+    let t0 = Instant::now();
+    let proof = OuterPlonkProof::from_bytes(&outer_bin, &rt_pre, &pub_stmt_bytes, &outer_cfg)
+        .expect("OuterPlonkProof::from_bytes failed");
+    let vtr = verify_outer_plonk(&proof, &rt_pre, &pub_stmt_bytes, &outer_cfg)
+        .expect("verify_outer_plonk failed");
+    let ms = t0.elapsed().as_secs_f64() * 1000.0;
+
+    println!(
+        "[VERIFY-1HOP PASS] dir={} pow={} | proof={} B | verify={:.2}ms | rt_pre={} | rt_w={} | q=[{},{},{}]",
+        in_dir,
+        pow_str,
+        outer_bin.len(),
+        ms,
+        hex_encode(&rt_pre),
+        hex_encode(&proof.rt_w),
+        vtr.q0_u.len(),
+        vtr.q1_u.len(),
+        vtr.q2_u.len(),
+    );
+}
+
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let cmd = args.first().map(|s| s.as_str()).unwrap_or("bench");
 
     let mut program = "rollup".to_string();
     let mut profile_str = "auto".to_string();
-    let mut pow_str = "dev8".to_string();
+    let mut pow_str: Option<String> = None;
     let mut out_path: Option<String> = None;
+    let mut dir_path: Option<String> = None;
+    let mut ctx_hex: Option<String> = None;
     let mut seed = 146965675547963u64;
     let mut pow_bench_bits = 24u32;
 
@@ -117,11 +363,19 @@ fn main() {
             }
             "--pow" => {
                 i += 1;
-                pow_str = args[i].clone();
+                pow_str = Some(args[i].clone());
             }
             "--out" | "-o" => {
                 i += 1;
                 out_path = Some(args[i].clone());
+            }
+            "--dir" | "-d" => {
+                i += 1;
+                dir_path = Some(args[i].clone());
+            }
+            "--ctx" => {
+                i += 1;
+                ctx_hex = Some(args[i].clone());
             }
             "--seed" => {
                 i += 1;
@@ -140,7 +394,20 @@ fn main() {
         "bench-pow" => {
             bench_avx512_pow(pow_bench_bits);
         }
+        "prove-1hop" => {
+            let p_str = pow_str.as_deref().unwrap_or("dev8");
+            let out_dir = out_path.as_deref().expect("prove-1hop requires --out <dir>");
+            cmd_prove_1hop(&program, p_str, out_dir, ctx_hex.as_deref(), seed);
+        }
+        "verify-1hop" => {
+            let in_dir = dir_path
+                .as_deref()
+                .or(out_path.as_deref())
+                .expect("verify-1hop requires --dir <dir>");
+            cmd_verify_1hop(in_dir, pow_str.as_deref());
+        }
         "bench" | "prove" => {
+            let p_str = pow_str.as_deref().unwrap_or("dev8");
             let progs: Vec<&str> = if program == "all" {
                 vec!["fib", "rollup", "sha256"]
             } else {
@@ -150,7 +417,7 @@ fn main() {
             for prog in progs {
                 let (_elf, exec, stmt, trace) = load_guest_instance(prog, prof_ovr);
                 verify_trace_direct(&trace, &stmt).expect("direct trace verify failed");
-                let cfg = parse_pow(&pow_str, stmt.profile);
+                let cfg = parse_inner_pow(p_str, stmt.profile);
 
                 let tp = Instant::now();
                 let proof = prove_inner_rv32(&trace, &stmt, seed, &cfg, ProofDefect::None);
@@ -177,7 +444,7 @@ fn main() {
                     "[BCH-RECCPU {} {} pow={}] avx512={} | cycles={} rom={} init={} | proof={} B | PUB={} B | prove={:.1} ms | verify={:.2} ms | perms={} | peak_rss={}",
                     stmt.profile.name,
                     prog,
-                    pow_str,
+                    p_str,
                     has_avx512f(),
                     exec.steps.len(),
                     stmt.rom.len(),
@@ -192,7 +459,7 @@ fn main() {
             }
         }
         other => {
-            eprintln!("Usage: bch-reccpu-prover [bench|prove|bench-pow] [--program fib|rollup|sha256|all] [--profile auto|m16|m20] [--pow dev8|prod|<bits>] [--out <file>] [--seed <u64>] [--bits <u32>]");
+            eprintln!("Usage: bch-reccpu-prover [prove-1hop|verify-1hop|bench|prove|bench-pow] [--program fib|rollup|sha256|all] [--pow dev8|prod|<bits>] [--out <dir>] [--dir <dir>] [--ctx <hex32>]");
             panic!("unknown subcommand '{}'", other);
         }
     }

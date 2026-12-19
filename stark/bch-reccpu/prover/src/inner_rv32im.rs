@@ -14,8 +14,8 @@
 //!   `InnerVerificationTrace` export for Wave 1D's `BCH-RecCPU` verifier ROM!
 
 use crate::dm_gl16::{
-    compute_prog_hash_gl16_traced, hash_leaf, hash_leaf_8x, hash_leaf_traced, Digest5,
-    Gl16Transcript, Merkle3Tree, PermRecord,
+    compute_prog_hash_gl16_traced, hash_leaf, hash_leaf_8x, hash_leaf_r9, hash_leaf_r9_8x,
+    hash_leaf_r9_traced, hash_leaf_traced, Digest5, Gl16Transcript, Merkle3Tree, PermRecord,
 };
 use crate::fft::{
     bitrev, eval_coset_base, eval_coset_ef, evals_to_monomials_base, evals_to_monomials_ef,
@@ -1267,7 +1267,7 @@ fn build_tree_ef_3ary(
                             dst[leaf_elems * 3 + 1] = salt[1];
                         }
                         let refs: [&[F]; 8] = std::array::from_fn(|i| batch8[i].as_slice());
-                        let digs = hash_leaf_8x(&refs);
+                        let digs = hash_leaf_r9_8x(&refs);
                         local[row_off + q..row_off + q + 8].copy_from_slice(&digs);
                         q += 8;
                     }
@@ -1283,7 +1283,7 @@ fn build_tree_ef_3ary(
                         let salt = leaf_salt_f2(seed32, tree_tag, leaf_idx);
                         dst[leaf_elems * 3] = salt[0];
                         dst[leaf_elems * 3 + 1] = salt[1];
-                        local[row_off + q] = hash_leaf(dst);
+                        local[row_off + q] = hash_leaf_r9(dst);
                         q += 1;
                     }
                     shift = shift.mul(w_n);
@@ -2515,7 +2515,7 @@ pub fn verify_inner_rv32(
                         buf.extend_from_slice(&v.0);
                     }
                     buf.extend_from_slice(&op.salt);
-                    let (ld, lp) = hash_leaf_traced(&buf);
+                    let (ld, lp) = hash_leaf_r9_traced(&buf);
                     let (ok, _, mt, mp) = Merkle3Tree::verify_path_traced(root_i, idx, ld, &op.sibs);
                     if !ok {
                         return Err(format!("Tree {} 3-ary Merkle path failed at query {}", i, j));
@@ -2563,7 +2563,7 @@ pub fn verify_inner_rv32(
                     buf.extend_from_slice(&v.0);
                 }
                 buf.extend_from_slice(&op.salt);
-                let (ld, lp) = hash_leaf_traced(&buf);
+                let (ld, lp) = hash_leaf_r9_traced(&buf);
                 let (ok, _, mt, mp) = Merkle3Tree::verify_path_traced(root_i, idx, ld, &op.sibs);
                 if !ok {
                     return Err(format!("Final tree 3-ary Merkle path failed at query {}", j));

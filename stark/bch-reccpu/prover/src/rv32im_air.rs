@@ -136,19 +136,20 @@ pub type Rv32Profile = InnerProfile;
 
 impl InnerProfile {
     /// **`L0a` (`RV32IM M16`, `512 × 64`, `<= 448` cycles):**
-    /// `LB = 10, K = [5, 5], ds = [1], Q = [23, 17], fp = [21, 25], qp = [22, 17], mf = 6`
-    /// → **`131.88 b`** conservative `[BCIKS20]` Johnson (`whir_bits.py`, `multifold_conservative = True`).
-    /// `TREE_H = [21, 20]` → 3-ary `DM-GL16` depths `[14, 13]`, `GKR4` layers `6` (`8,192 = 2 × 4^6` leaves).
+    /// `LB = 12, K = [6, 4], ds = [2], Q = [18, 14], fp = [28, 28], qp = [28, 28], mf = 6`
+    /// → **`130.96 b`** conservative `[BCIKS20]` Johnson (`whir_bits.py`, `multifold_conservative = True`)
+    /// → **`128.21 b` E2E** combined with outer `L1_PLONK` (`128.44 b`)!
+    /// `TREE_H = [22, 20]` → 3-ary `DM-GL16` depths `[14, 13]`, `GKR4` layers `6` (`8,192 = 2 × 4^6` leaves).
     pub const L0A_M16: Self = Self {
         name: "L0a-M16",
         log_rows: 9,
-        lb0: 10,
+        lb0: 12,
         n_rounds: 2,
-        k: [5, 5, 0],
-        ds: [1, 0],
-        q: [23, 17, 0],
-        prod_fold_pow: [21, 25, 0],
-        prod_query_pow: [22, 17, 0],
+        k: [6, 4, 0],
+        ds: [2, 0],
+        q: [18, 14, 0],
+        prod_fold_pow: [28, 28, 0],
+        prod_query_pow: [28, 28, 0],
     };
 
     /// **`L0b` (`RV32IM M20`, `8,192 × 64`, `<= 7,168` cycles):**
