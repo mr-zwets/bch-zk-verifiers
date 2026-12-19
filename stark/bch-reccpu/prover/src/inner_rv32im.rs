@@ -1,0 +1,2935 @@
+#![allow(dead_code)]
+//! `BCH-RecCPU` Inner Full-ZK `RV32IM` Prover & Verifier (`L0a M16` + `L0b M20`):
+//! - Hardened `3-ary DM-GL16` Poseidon2 (`R_P = 26`, `R_F = 8`, 8-lane AVX-512F PoW + tree hashing).
+//! - Full Critic 1 B1–B3 Zero-Knowledge:
+//!     * Dual-half `TAG_BLIND` (`leaf_idx = (g << log_rows) | row`, Group 3 `+1/d` vs Group 15 `-1/d`
+//!       + independent `is_blind_scale` denominator blinding) → `(pl0, ql0, pr0, qr0)` uniform over `EF`.
+//!     * Libra-masked `4-ary 1-Phase GKR-LogUp` sumchecks (`layers = 6` for `M16`, `layers = 8` for `M20`).
+//!     * Unified B1 `X_0 = 1` `512`-slot Libra mask table covering ZC + SH + all GKR4 layers in `rt0_in`.
+//!     * 2-F (`128`-bit) per-leaf Merkle salts.
+//! - Parametric multi-round WHIR supporting BOTH verified `whir_bits.py` (`multifold_conservative = True`) geometries:
+//!     * **`L0a` (`M16`, `512 × 64`, `<= 448` cycles):** `LB=10, K=[5,5], ds=[1], Q=[23,17], fp=[21,25], qp=[22,17], mf=6` → **`131.88 b`**
+//!     * **`L0b` (`M20`, `8,192 × 64`, `<= 7,168` cycles):** `LB=8, K=[5,4,4], ds=[1,1], Q=[28,19,15], fp=[27,26,28], qp=[24,23,23], mf=7` → **`132.15 b`**
+//! - Clean self-describing serialization (`InnerRv32Proof::to_bytes()` / `from_bytes()`) and complete
+//!   `InnerVerificationTrace` export for Wave 1D's `BCH-RecCPU` verifier ROM!
+
+use crate::dm_gl16::{
+    compute_prog_hash_gl16_traced, hash_leaf, hash_leaf_8x, hash_leaf_traced, Digest5,
+    Gl16Transcript, Merkle3Tree, PermRecord,
+};
+use crate::fft::{
+    bitrev, eval_coset_base, eval_coset_ef, evals_to_monomials_base, evals_to_monomials_ef,
+    precompute_twiddles,
+};
+use crate::field::{EF, F, INV_2, P};
+use crate::gkr4_logup::{
+    build_eq_table, eval_eq, gkr4_libra_layer_efs, gkr4_proof_bytes, prove_gkr4_logup,
+    verify_gkr4_logup, Gkr4ClaimOut, Gkr4Defect, Gkr4Proof, GKR4_DEG,
+};
+use crate::rv32im_air::{
+    apply_b2_blinding, build_gkr_leaves, build_shift_t_table, eval_pub_elf_at_point,
+    eval_row_coords, eval_rv32im_air, eval_rv32im_leaf_combined, eval_shift_t,
+    pub_row_eval_from_elf_and_io, shift_row, InnerProfile, PubRowEval, PublicRowTables,
+    PublicStatement, DEG_ZC, LOG_GROUPS, N_COLS, N_NEXT, NEXT_COLS,
+};
+use crate::sha256::sha256;
+
+pub const SALT_ELEMS: usize = 2; // 2 base F (16 B = 128 bits)
+pub const LIBRA_LOG_SLOTS: usize = 9; // 512 unified EF Libra mask slots on B1 X_0 = 1 half
+pub const LIBRA_MAX_SLOTS: usize = 1 << LIBRA_LOG_SLOTS;
+
+// ===================================================================== Canonical `PubStmtBytes` (`180 B`)
+
+pub const MAX_PUB_IN: usize = 8;
+pub const MAX_PUB_OUT: usize = 8;
+pub const PUB_STMT_BYTES: usize = 180;
+pub const PUB_STMT_TRANSCRIPT_ELEMS: usize = 37;
+
+pub const PUB_OFF_PROG_HASH: usize = 0;   // 40 B (5 F u64le < P)
+pub const PUB_OFF_PC_INIT: usize = 40;    // 4 B (u32le)
+pub const PUB_OFF_EXIT_CODE: usize = 44;  // 4 B (u32le)
+pub const PUB_OFF_N_PUB_IN: usize = 48;   // 1 B (u8 <= 8)
+pub const PUB_OFF_N_PUB_OUT: usize = 49;  // 1 B (u8 <= 8)
+pub const PUB_OFF_RESERVED: usize = 50;   // 2 B ([0, 0])
+pub const PUB_OFF_PUB_IN: usize = 52;     // 32 B (8 × u32le)
+pub const PUB_OFF_PUB_OUT: usize = 84;    // 64 B (8 × (idx: u32le, val: u32le))
+pub const PUB_OFF_CTX: usize = 148;       // 32 B (4 × u64le, each < 2^56)
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PubStmtBytes {
+    pub prog_hash_gl16: Digest5,
+    pub pc_init: u32,
+    pub exit_code: u32,
+    pub n_pub_in: u8,
+    pub n_pub_out: u8,
+    pub pub_in: [u32; MAX_PUB_IN],
+    pub pub_out: [(u32, u32); MAX_PUB_OUT],
+    pub ctx: [F; 4],
+}
+
+impl PubStmtBytes {
+    pub fn from_statement(stmt: &PublicStatement) -> Self {
+        assert!(stmt.pub_inputs.len() <= MAX_PUB_IN);
+        assert!(stmt.pub_outputs.len() <= MAX_PUB_OUT);
+        let mut pub_in = [0u32; MAX_PUB_IN];
+        for (i, &v) in stmt.pub_inputs.iter().enumerate() {
+            pub_in[i] = v;
+        }
+        let mut pub_out = [(0u32, 0u32); MAX_PUB_OUT];
+        for (k, &pair) in stmt.pub_outputs.iter().enumerate() {
+            pub_out[k] = pair;
+        }
+        Self {
+            prog_hash_gl16: stmt.prog_hash_gl16,
+            pc_init: stmt.pc_init,
+            exit_code: stmt.exit_code,
+            n_pub_in: stmt.pub_inputs.len() as u8,
+            n_pub_out: stmt.pub_outputs.len() as u8,
+            pub_in,
+            pub_out,
+            ctx: stmt.ctx,
+        }
+    }
+
+    pub fn active_pub_in(&self) -> &[u32] {
+        &self.pub_in[0..self.n_pub_in as usize]
+    }
+
+    pub fn active_pub_out(&self) -> &[(u32, u32)] {
+        &self.pub_out[0..self.n_pub_out as usize]
+    }
+
+    pub fn to_bytes(&self) -> [u8; PUB_STMT_BYTES] {
+        assert!((self.n_pub_in as usize) <= MAX_PUB_IN);
+        assert!((self.n_pub_out as usize) <= MAX_PUB_OUT);
+        for i in (self.n_pub_in as usize)..MAX_PUB_IN {
+            assert_eq!(self.pub_in[i], 0);
+        }
+        for k in (self.n_pub_out as usize)..MAX_PUB_OUT {
+            assert_eq!(self.pub_out[k], (0, 0));
+        }
+        for &c in &self.ctx {
+            assert!(c.0 < (1u64 << 56));
+        }
+
+        let mut out = [0u8; PUB_STMT_BYTES];
+        for i in 0..5 {
+            out[PUB_OFF_PROG_HASH + 8 * i..PUB_OFF_PROG_HASH + 8 * i + 8]
+                .copy_from_slice(&self.prog_hash_gl16[i].to_le_bytes());
+        }
+        out[PUB_OFF_PC_INIT..PUB_OFF_PC_INIT + 4].copy_from_slice(&self.pc_init.to_le_bytes());
+        out[PUB_OFF_EXIT_CODE..PUB_OFF_EXIT_CODE + 4].copy_from_slice(&self.exit_code.to_le_bytes());
+        out[PUB_OFF_N_PUB_IN] = self.n_pub_in;
+        out[PUB_OFF_N_PUB_OUT] = self.n_pub_out;
+        for i in 0..MAX_PUB_IN {
+            let off = PUB_OFF_PUB_IN + 4 * i;
+            out[off..off + 4].copy_from_slice(&self.pub_in[i].to_le_bytes());
+        }
+        for k in 0..MAX_PUB_OUT {
+            let off = PUB_OFF_PUB_OUT + 8 * k;
+            out[off..off + 4].copy_from_slice(&self.pub_out[k].0.to_le_bytes());
+            out[off + 4..off + 8].copy_from_slice(&self.pub_out[k].1.to_le_bytes());
+        }
+        for i in 0..4 {
+            let off = PUB_OFF_CTX + 8 * i;
+            out[off..off + 8].copy_from_slice(&self.ctx[i].to_le_bytes());
+        }
+        out
+    }
+
+    pub fn from_bytes(raw: &[u8]) -> Result<Self, String> {
+        if raw.len() != PUB_STMT_BYTES {
+            return Err(format!("PubStmtBytes len {} != {}", raw.len(), PUB_STMT_BYTES));
+        }
+        let mut prog_hash_gl16 = [F::ZERO; 5];
+        for i in 0..5 {
+            let off = PUB_OFF_PROG_HASH + 8 * i;
+            prog_hash_gl16[i] = F::from_le_bytes_checked(&raw[off..off + 8])
+                .ok_or_else(|| format!("non-canonical prog_hash_gl16[{}] >= P", i))?;
+        }
+        let pc_init = u32::from_le_bytes(raw[PUB_OFF_PC_INIT..PUB_OFF_PC_INIT + 4].try_into().unwrap());
+        let exit_code = u32::from_le_bytes(raw[PUB_OFF_EXIT_CODE..PUB_OFF_EXIT_CODE + 4].try_into().unwrap());
+        let n_pub_in = raw[PUB_OFF_N_PUB_IN];
+        let n_pub_out = raw[PUB_OFF_N_PUB_OUT];
+        if (n_pub_in as usize) > MAX_PUB_IN || (n_pub_out as usize) > MAX_PUB_OUT {
+            return Err("PubStmtBytes n_pub_in/out out of range".into());
+        }
+        if raw[PUB_OFF_RESERVED] != 0 || raw[PUB_OFF_RESERVED + 1] != 0 {
+            return Err("PubStmtBytes reserved bytes non-zero".into());
+        }
+        let mut pub_in = [0u32; MAX_PUB_IN];
+        for i in 0..MAX_PUB_IN {
+            let off = PUB_OFF_PUB_IN + 4 * i;
+            pub_in[i] = u32::from_le_bytes(raw[off..off + 4].try_into().unwrap());
+            if i >= n_pub_in as usize && pub_in[i] != 0 {
+                return Err(format!("PubStmtBytes non-zero unused pub_in[{}]", i));
+            }
+        }
+        let mut pub_out = [(0u32, 0u32); MAX_PUB_OUT];
+        for k in 0..MAX_PUB_OUT {
+            let off = PUB_OFF_PUB_OUT + 8 * k;
+            let idx = u32::from_le_bytes(raw[off..off + 4].try_into().unwrap());
+            let val = u32::from_le_bytes(raw[off + 4..off + 8].try_into().unwrap());
+            pub_out[k] = (idx, val);
+            if k >= n_pub_out as usize && (idx != 0 || val != 0) {
+                return Err(format!("PubStmtBytes non-zero unused pub_out[{}]", k));
+            }
+        }
+        let mut ctx = [F::ZERO; 4];
+        for i in 0..4 {
+            let off = PUB_OFF_CTX + 8 * i;
+            let v = u64::from_le_bytes(raw[off..off + 8].try_into().unwrap());
+            if v >= (1u64 << 56) {
+                return Err(format!("PubStmtBytes ctx[{}] >= 2^56", i));
+            }
+            ctx[i] = F(v);
+        }
+        Ok(Self { prog_hash_gl16, pc_init, exit_code, n_pub_in, n_pub_out, pub_in, pub_out, ctx })
+    }
+
+    pub fn to_transcript_elems(&self) -> [F; PUB_STMT_TRANSCRIPT_ELEMS] {
+        let mut out = [F::ZERO; PUB_STMT_TRANSCRIPT_ELEMS];
+        let mut p = 0usize;
+        for &v in &self.prog_hash_gl16 {
+            out[p] = v;
+            p += 1;
+        }
+        out[p] = F(self.pc_init as u64);
+        p += 1;
+        out[p] = F(self.exit_code as u64);
+        p += 1;
+        out[p] = F(self.n_pub_in as u64);
+        p += 1;
+        out[p] = F(self.n_pub_out as u64);
+        p += 1;
+        for &v in &self.pub_in {
+            out[p] = F(v as u64);
+            p += 1;
+        }
+        for &(idx, val) in &self.pub_out {
+            out[p] = F(idx as u64);
+            out[p + 1] = F(val as u64);
+            p += 2;
+        }
+        for &v in &self.ctx {
+            out[p] = v;
+            p += 1;
+        }
+        debug_assert_eq!(p, PUB_STMT_TRANSCRIPT_ELEMS);
+        out
+    }
+}
+
+// ===================================================================== Config & Defect Types
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct InnerWhirConfig {
+    pub profile: InnerProfile,
+    pub fold_pow: Vec<u32>,
+    pub query_pow: Vec<u32>,
+}
+
+impl InnerWhirConfig {
+    /// Production conservative `[BCIKS20]` Johnson config (`131.88 b` on `L0a`, `132.15 b` on `L0b`).
+    pub fn prod(profile: InnerProfile) -> Self {
+        Self {
+            profile,
+            fold_pow: profile.prod_fold_pow[0..profile.n_rounds].to_vec(),
+            query_pow: profile.prod_query_pow[0..profile.n_rounds].to_vec(),
+        }
+    }
+
+    /// Fast development / test config (`--pow dev8`).
+    pub fn dev_pow8(profile: InnerProfile) -> Self {
+        Self::uniform_pow(profile, 8)
+    }
+
+    pub fn uniform_pow(profile: InnerProfile, bits: u32) -> Self {
+        Self {
+            profile,
+            fold_pow: vec![bits; profile.n_rounds],
+            query_pow: vec![bits; profile.n_rounds],
+        }
+    }
+
+    pub fn header_elems(&self) -> Vec<F> {
+        let p = self.profile;
+        let mut out = Vec::with_capacity(8 + 4 * p.n_rounds);
+        out.push(F(0x4243_4852_5633_3202)); // "BCHRV32\x02" (BCH-RecCPU v2: R_P=26 + Dual-Half ZK + Libra GKR)
+        out.push(F(p.log_rows as u64));
+        out.push(F(p.m0_in() as u64));
+        out.push(F(p.lb0 as u64));
+        out.push(F(p.n_rounds as u64));
+        out.push(F(p.gkr4_layers() as u64));
+        for i in 0..p.n_rounds {
+            out.push(F(p.k[i] as u64));
+        }
+        for i in 0..(p.n_rounds - 1) {
+            out.push(F(p.ds[i] as u64));
+        }
+        for i in 0..p.n_rounds {
+            out.push(F(p.q[i] as u64));
+        }
+        for &fp in &self.fold_pow {
+            out.push(F(fp as u64));
+        }
+        for &qp in &self.query_pow {
+            out.push(F(qp as u64));
+        }
+        out
+    }
+}
+
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub enum ProofDefect {
+    None,
+    GkrSumcheck,
+    GkrLayer0ZeroDenom,
+    GkrChildBoundary,
+    GkrLibraMaskEval,
+    ZcRound,
+    AirCol,
+    ShRound,
+    PowFold,
+    PowQuery,
+    OodVal,
+    MerkleLeaf0,
+    MerkleSibling0,
+    MerkleSiblingLast,
+}
+
+// ===================================================================== ZK Seed & Randomizers
+
+pub fn expand_zk_seed_u64(zk_seed: u64) -> [u8; 32] {
+    let mut buf = [0u8; 24];
+    buf[0..16].copy_from_slice(b"bch-reccpu-zk-v2");
+    buf[16..24].copy_from_slice(&zk_seed.to_le_bytes());
+    sha256(&buf)
+}
+
+#[inline]
+fn leaf_salt_f2(seed32: &[u8; 32], tree_tag: u8, leaf_idx: usize) -> [F; SALT_ELEMS] {
+    let mut buf = [0u8; 45];
+    buf[0..32].copy_from_slice(seed32);
+    buf[32] = tree_tag;
+    buf[33..41].copy_from_slice(&(leaf_idx as u64).to_le_bytes());
+    buf[41..45].copy_from_slice(b"SALT");
+    let h = sha256(&buf);
+    let v0 = u64::from_le_bytes(h[0..8].try_into().unwrap()) % P;
+    let v1 = u64::from_le_bytes(h[8..16].try_into().unwrap()) % P;
+    [F(v0), F(v1)]
+}
+
+fn fill_randomizer(seed32: &[u8; 32], tag: &[u8; 4], out: &mut [F]) {
+    let mut ctr = 0u64;
+    let mut i = 0usize;
+    let mut buf = [0u8; 44];
+    buf[0..32].copy_from_slice(seed32);
+    buf[40..44].copy_from_slice(tag);
+    while i < out.len() {
+        buf[32..40].copy_from_slice(&ctr.to_le_bytes());
+        let h = sha256(&buf);
+        for lane in 0..4 {
+            if i < out.len() {
+                let v = u64::from_le_bytes(h[8 * lane..8 * lane + 8].try_into().unwrap());
+                if v < P {
+                    out[i] = F(v);
+                    i += 1;
+                }
+            }
+        }
+        ctr += 1;
+    }
+}
+
+// ===================================================================== Polynomial & Fold Helpers
+
+pub fn pow_vec_ef(u: EF, m: usize) -> Vec<EF> {
+    let mut out = Vec::with_capacity(m);
+    let mut cur = u;
+    for _ in 0..m {
+        out.push(cur);
+        cur = cur.square();
+    }
+    out
+}
+
+pub fn pow_vec_base(u: F, m: usize) -> Vec<EF> {
+    let mut out = Vec::with_capacity(m);
+    let mut cur = u;
+    for _ in 0..m {
+        out.push(EF::from_base(cur));
+        cur = cur.square();
+    }
+    out
+}
+
+pub fn eval_poly_ef(c: &[EF], x: EF) -> EF {
+    let mut acc = EF::ZERO;
+    for &coeff in c.iter().rev() {
+        acc = acc.mul(x).add(coeff);
+    }
+    acc
+}
+
+pub fn eval_poly_at_base(c: &[EF], x: F) -> EF {
+    let mut acc = EF::ZERO;
+    for &coeff in c.iter().rev() {
+        acc = acc.scale(x).add(coeff);
+    }
+    acc
+}
+
+pub fn eval_mono_mle(a: &[EF], pt: &[EF]) -> EF {
+    let m = pt.len();
+    assert_eq!(a.len(), 1 << m);
+    let mut buf = a.to_vec();
+    for b in 0..m {
+        let half = 1 << (m - 1 - b);
+        let p = pt[b];
+        for i in 0..half {
+            buf[i] = buf[2 * i].add(p.mul(buf[2 * i + 1]));
+        }
+    }
+    buf[0]
+}
+
+#[inline]
+fn interp_deg2(y0: EF, y1: EF, y2: EF) -> [EF; 3] {
+    let c0 = y0;
+    let c2 = y0.sub(y1.add(y1)).add(y2).scale(F(INV_2));
+    let c1 = y1.sub(c0).sub(c2);
+    [c0, c1, c2]
+}
+
+fn interp_deg8(y: &[EF; 9]) -> [EF; 9] {
+    let mut diff = *y;
+    let mut newton = [EF::ZERO; 9];
+    newton[0] = diff[0];
+    let mut fact = 1u64;
+    let mut inv_fact = [F::ONE; 9];
+    for k in 1..9 {
+        fact *= k as u64;
+        inv_fact[k] = F(fact).inv();
+    }
+    for k in 1..9 {
+        for i in (k..9).rev() {
+            diff[i] = diff[i].sub(diff[i - 1]);
+        }
+        newton[k] = diff[k].scale(inv_fact[k]);
+    }
+    let mut c = [EF::ZERO; 9];
+    let mut basis = [F::ZERO; 9];
+    basis[0] = F::ONE;
+    for k in 0..9 {
+        for d in 0..=k {
+            c[d] = c[d].add(newton[k].scale(basis[d]));
+        }
+        if k < 8 {
+            let fk = F(k as u64);
+            let mut next = [F::ZERO; 9];
+            for d in 0..=k {
+                next[d + 1] = next[d + 1].add(basis[d]);
+                next[d] = next[d].sub(basis[d].mul(fk));
+            }
+            basis = next;
+        }
+    }
+    c
+}
+
+/// Parametric base-field leaf fold (Tree 0, `leaf.len() == 2^k`) in domain `log_n`.
+pub fn fold_leaf_base_traced(
+    leaf: &[F],
+    leaf_idx: usize,
+    log_n: usize,
+    alphas: &[EF],
+) -> (EF, Vec<Vec<EF>>) {
+    let k = alphas.len();
+    let leaf_len = 1usize << k;
+    assert_eq!(leaf.len(), leaf_len);
+    let w_inv_dom = F::two_adic_generator(log_n).inv();
+    let mut y_base_inv = w_inv_dom.pow(leaf_idx as u64);
+    let mut layers = Vec::with_capacity(k);
+
+    let wk_inv = F::two_adic_generator(k).inv();
+    let half_a0 = alphas[0].scale(F(INV_2)).scale(y_base_inv);
+    let mut cur = vec![EF::ZERO; leaf_len / 2];
+    for m in 0..(leaf_len / 2) {
+        let v0 = leaf[2 * m];
+        let v1 = leaf[2 * m + 1];
+        let sum_h = v0.add(v1).mul(F(INV_2));
+        let diff = v0.sub(v1);
+        let rot = wk_inv.pow(bitrev(m, k - 1) as u64);
+        cur[m] = half_a0.scale(diff.mul(rot)).add_base(sum_h);
+    }
+    layers.push(cur.clone());
+    y_base_inv = y_base_inv.square();
+
+    for s in 1..k {
+        let pairs = 1usize << (k - 1 - s);
+        let w_inv = F::two_adic_generator(k - s).inv();
+        let half_as = alphas[s].scale(F(INV_2)).scale(y_base_inv);
+        let mut next = vec![EF::ZERO; pairs];
+        for m in 0..pairs {
+            let v0 = cur[2 * m];
+            let v1 = cur[2 * m + 1];
+            let sum_h = v0.add(v1).scale(F(INV_2));
+            let diff = v0.sub(v1);
+            let rot = w_inv.pow(bitrev(m, k - 1 - s) as u64);
+            next[m] = sum_h.add(half_as.mul(diff.scale(rot)));
+        }
+        cur = next;
+        layers.push(cur.clone());
+        y_base_inv = y_base_inv.square();
+    }
+    (cur[0], layers)
+}
+
+/// Parametric EF leaf fold (Tree `i >= 1`, `leaf.len() == 2^k`) in domain `log_n`.
+pub fn fold_leaf_ef_traced(
+    leaf: &[EF],
+    leaf_idx: usize,
+    log_n: usize,
+    alphas: &[EF],
+) -> (EF, Vec<Vec<EF>>) {
+    let k = alphas.len();
+    assert_eq!(leaf.len(), 1usize << k);
+    let w_inv_dom = F::two_adic_generator(log_n).inv();
+    let mut y_base_inv = w_inv_dom.pow(leaf_idx as u64);
+    let mut layers = Vec::with_capacity(k);
+    let mut cur = leaf.to_vec();
+
+    for s in 0..k {
+        let pairs = 1usize << (k - 1 - s);
+        let w_inv = F::two_adic_generator(k - s).inv();
+        let half_as = alphas[s].scale(F(INV_2)).scale(y_base_inv);
+        let mut next = vec![EF::ZERO; pairs];
+        for m in 0..pairs {
+            let v0 = cur[2 * m];
+            let v1 = cur[2 * m + 1];
+            let sum_h = v0.add(v1).scale(F(INV_2));
+            let diff = v0.sub(v1);
+            let rot = w_inv.pow(bitrev(m, k - 1 - s) as u64);
+            next[m] = sum_h.add(half_as.mul(diff.scale(rot)));
+        }
+        cur = next;
+        layers.push(cur.clone());
+        y_base_inv = y_base_inv.square();
+    }
+    (cur[0], layers)
+}
+
+/// Evaluate analytic combined initial WHIR weight `w0(z)` for ANY `InnerProfile` (`L0a M16` or `L0b M20`),
+/// including unified B1 Libra weights for ZC, SH, and ALL GKR4 layers!
+pub fn eval_w0_rv32im(
+    profile: InnerProfile,
+    z: &[EF],
+    r_zc: &[EF],
+    r_sh: &[EF],
+    gkr_r_scs: &[Vec<EF>],
+    gamma_col: EF,
+    beta_sh: EF,
+    eta: EF,
+) -> EF {
+    let m0 = profile.m0_in();
+    let log_rows = profile.log_rows;
+    let n_rows = profile.n_rows();
+    let gkr_layers = profile.gkr4_layers();
+    assert_eq!(z.len(), m0);
+    assert_eq!(r_zc.len(), log_rows);
+    assert_eq!(r_sh.len(), log_rows);
+    assert_eq!(gkr_r_scs.len(), gkr_layers);
+
+    let one = EF::ONE;
+    let z_row = &z[1..1 + log_rows];
+    let z_col = &z[1 + log_rows..m0]; // 6 bits
+
+    let mut col_w_gamma = one;
+    let mut gp = gamma_col;
+    for b in 0..6 {
+        let zb = z_col[b];
+        col_w_gamma = col_w_gamma.mul(one.sub(zb).add(gp.mul(zb)));
+        gp = gp.square();
+    }
+
+    // NEXT_COLS = [0, 1, 60, 61]
+    let p0 = one.sub(z_col[0]).add(beta_sh.mul(z_col[0]));
+    let n1 = one.sub(z_col[1]);
+    let lo_hi4 = one
+        .sub(z_col[2])
+        .mul(one.sub(z_col[3]))
+        .mul(one.sub(z_col[4]))
+        .mul(one.sub(z_col[5]));
+    let hi_hi4 = z_col[2].mul(z_col[3]).mul(z_col[4]).mul(z_col[5]);
+    let col_w_beta = n1.mul(p0).mul(lo_hi4.add(beta_sh.square().mul(hi_hi4)));
+
+    let eq_r_z = eval_eq(r_zc, z_row);
+    let eq_rp_z = eval_eq(r_sh, z_row);
+    let wit_part = one
+        .sub(z[0])
+        .mul(eq_r_z.mul(col_w_gamma).add(eta.mul(eq_rp_z.mul(col_w_beta))));
+
+    // Unified B1 Libra mask table on z[0] = 1:
+    //   bits 1..3: EF lane (0, 1, 2)
+    //   bits 3 .. m0 - 9: all 0
+    //   bits m0 - 9 .. m0: 9-bit slot index (0..512)
+    let mut mid_zero = one;
+    for b in 3..(m0 - LIBRA_LOG_SLOTS) {
+        mid_zero = mid_zero.mul(one.sub(z[b]));
+    }
+    let lane_w = one
+        .sub(z[1])
+        .mul(one.sub(z[2]))
+        .add(EF::U.mul(z[1]).mul(one.sub(z[2])))
+        .add(EF::U2.mul(one.sub(z[1])).mul(z[2]));
+    let eq_slots = build_eq_table(&z[(m0 - LIBRA_LOG_SLOTS)..m0]);
+
+    let mut mask_acc = EF::ZERO;
+    let mut slot = 0usize;
+
+    // Power tracker: eta^2 for h_zc, eta^3 for v_g_zc, eta^4 for h_sh, eta^5 for v_g_sh,
+    // then eta^{6+2*(k-1)} for h_gkr[k-1], eta^{7+2*(k-1)} for v_gkr[k-1].
+    let mut w_h = eta.square();
+    let mut w_v = w_h.mul(eta);
+
+    let n_rows_f = F(n_rows as u64);
+    let half_rows_f = F((n_rows / 2) as u64);
+
+    // 1. Libra ZC
+    mask_acc = mask_acc.add(eq_slots[slot].mul(w_h.scale(n_rows_f).add(w_v)));
+    slot += 1;
+    for i in 0..log_rows {
+        let mut rp = r_zc[i];
+        for _d in 1..=DEG_ZC {
+            mask_acc = mask_acc.add(eq_slots[slot].mul(w_h.scale(half_rows_f).add(w_v.mul(rp))));
+            rp = rp.mul(r_zc[i]);
+            slot += 1;
+        }
+    }
+
+    // 2. Libra SH
+    w_h = w_v.mul(eta);
+    w_v = w_h.mul(eta);
+    mask_acc = mask_acc.add(eq_slots[slot].mul(w_h.scale(n_rows_f).add(w_v)));
+    slot += 1;
+    for i in 0..log_rows {
+        let r1 = r_sh[i];
+        let r2 = r1.square();
+        mask_acc = mask_acc.add(eq_slots[slot].mul(w_h.scale(half_rows_f).add(w_v.mul(r1))));
+        mask_acc = mask_acc.add(eq_slots[slot + 1].mul(w_h.scale(half_rows_f).add(w_v.mul(r2))));
+        slot += 2;
+    }
+
+    // 3. Libra GKR4 layers k = 1..=gkr_layers
+    for k in 1..=gkr_layers {
+        let n_vars = 2 * k - 1;
+        let n_scale = F(1u64 << n_vars);
+        let h_scale = F(1u64 << (n_vars - 1));
+        w_h = w_v.mul(eta);
+        w_v = w_h.mul(eta);
+
+        mask_acc = mask_acc.add(eq_slots[slot].mul(w_h.scale(n_scale).add(w_v)));
+        slot += 1;
+        let r_sc = &gkr_r_scs[k - 1];
+        assert_eq!(r_sc.len(), n_vars);
+        for &ri in r_sc {
+            let mut rp = ri;
+            for _d in 1..=GKR4_DEG {
+                mask_acc = mask_acc.add(eq_slots[slot].mul(w_h.scale(h_scale).add(w_v.mul(rp))));
+                rp = rp.mul(ri);
+                slot += 1;
+            }
+        }
+    }
+    debug_assert_eq!(slot, profile.n_libra_total());
+
+    let mask_part = z[0].mul(mid_zero).mul(lane_w).mul(mask_acc);
+    wit_part.add(mask_part)
+}
+
+fn eval_libra_zc(a: &[EF], r: &[EF]) -> EF {
+    let mut acc = a[0];
+    let mut k = 1usize;
+    for &ri in r {
+        let mut pw = ri;
+        for _d in 1..=DEG_ZC {
+            acc = acc.add(a[k].mul(pw));
+            pw = pw.mul(ri);
+            k += 1;
+        }
+    }
+    acc
+}
+
+fn eval_libra_sh(b: &[EF], rp: &[EF]) -> EF {
+    let mut acc = b[0];
+    let mut k = 1usize;
+    for &ri in rp {
+        acc = acc.add(b[k].mul(ri)).add(b[k + 1].mul(ri.square()));
+        k += 2;
+    }
+    acc
+}
+
+// ===================================================================== Proof & Trace Types
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Tree0Opening {
+    pub leaf: Vec<F>,
+    pub salt: [F; SALT_ELEMS],
+    pub sibs: Vec<[Digest5; 2]>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TreeEfOpening {
+    pub leaf: Vec<EF>,
+    pub salt: [F; SALT_ELEMS],
+    pub sibs: Vec<[Digest5; 2]>,
+}
+
+/// Complete parametric Inner `RV32IM` ZK Proof (supports BOTH `L0a M16` 2-round & `L0b M20` 3-round!).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct InnerRv32Proof {
+    pub profile_id: u8, // 0 = L0a-M16, 1 = L0b-M20
+    pub fold_pow_bits: Vec<u32>,
+    pub query_pow_bits: Vec<u32>,
+    pub rt0_in: Digest5,
+    pub gkr4: Gkr4Proof,
+    pub h_zc: EF,
+    pub zc_sc: Vec<[EF; DEG_ZC]>,
+    pub col_eval: [EF; N_COLS],
+    pub next_eval: [EF; N_NEXT],
+    pub v_g_zc: EF,
+    pub h_sh: EF,
+    pub sh_sc: Vec<[EF; 2]>,
+    pub sigma_shift: EF,
+    pub v_g_sh: EF,
+    /// Per WHIR round `i = 0..n_rounds`: `K[i]` degree-2 sumcheck polynomials `[c0, c2]`.
+    pub round_sc: Vec<Vec<[EF; 2]>>,
+    /// Per WHIR round `i = 0..n_rounds`: 1 fold PoW nonce (checked before `alpha_{i,0}`).
+    pub round_fold_pow: Vec<u64>,
+    /// Intermediate Merkle roots `rt_1 .. rt_{n_rounds - 1}` (len `n_rounds - 1`).
+    pub mid_roots: Vec<Digest5>,
+    /// Intermediate OOD evaluations `ood_y_1 .. ood_y_{n_rounds - 1}` (len `n_rounds - 1`).
+    pub mid_ood_y: Vec<EF>,
+    /// Per WHIR round `i = 0..n_rounds`: query PoW nonce.
+    pub round_query_pow: Vec<u64>,
+    /// Final polynomial `a_final` (len `2^{m_final}`: 64 EFs for L0a, 128 EFs for L0b).
+    pub a_final: Vec<EF>,
+    /// Final sumcheck (`m_final` rounds of `[c0, c2]`).
+    pub fin_sc: Vec<[EF; 2]>,
+    /// Tree 0 openings (`Q[0]` base-field leaves).
+    pub tree0_openings: Vec<Tree0Opening>,
+    /// Tree `1..n_rounds-1` openings (`n_rounds - 1` vectors of `Q[i]` EF leaves).
+    pub tree_ef_openings: Vec<Vec<TreeEfOpening>>,
+}
+
+const PROOF_MAGIC: [u8; 4] = *b"BCHR";
+
+pub fn profile_to_id(p: InnerProfile) -> u8 {
+    if p == InnerProfile::L0A_M16 {
+        0
+    } else if p == InnerProfile::L0B_M20 {
+        1
+    } else {
+        panic!("unsupported InnerProfile '{}'", p.name);
+    }
+}
+
+pub fn profile_from_id(id: u8) -> Result<InnerProfile, String> {
+    match id {
+        0 => Ok(InnerProfile::L0A_M16),
+        1 => Ok(InnerProfile::L0B_M20),
+        other => Err(format!("unknown InnerProfile id {}", other)),
+    }
+}
+
+impl InnerRv32Proof {
+    pub fn to_bytes(&self) -> Vec<u8> {
+        let profile = profile_from_id(self.profile_id).expect("invalid profile_id");
+        let geoms = profile.round_geoms();
+        let n_rounds = profile.n_rounds;
+        let mut out = Vec::with_capacity(140_000);
+
+        let push_f = |o: &mut Vec<u8>, v: F| o.extend_from_slice(&v.to_le_bytes());
+        let push_d = |o: &mut Vec<u8>, d: &Digest5| {
+            for &x in d {
+                push_f(o, x);
+            }
+        };
+        let push_ef = |o: &mut Vec<u8>, v: EF| o.extend_from_slice(&v.to_le_bytes());
+
+        // Self-describing header
+        out.extend_from_slice(&PROOF_MAGIC);
+        out.push(self.profile_id);
+        out.push(n_rounds as u8);
+        for &fp in &self.fold_pow_bits {
+            out.push(fp as u8);
+        }
+        for &qp in &self.query_pow_bits {
+            out.push(qp as u8);
+        }
+
+        push_d(&mut out, &self.rt0_in);
+        out.extend_from_slice(&self.gkr4.to_bytes(profile.gkr4_layers(), true));
+        push_ef(&mut out, self.h_zc);
+        for row in &self.zc_sc {
+            for &v in row {
+                push_ef(&mut out, v);
+            }
+        }
+        for &v in &self.col_eval {
+            push_ef(&mut out, v);
+        }
+        for &v in &self.next_eval {
+            push_ef(&mut out, v);
+        }
+        push_ef(&mut out, self.v_g_zc);
+        push_ef(&mut out, self.h_sh);
+        for row in &self.sh_sc {
+            push_ef(&mut out, row[0]);
+            push_ef(&mut out, row[1]);
+        }
+        push_ef(&mut out, self.sigma_shift);
+        push_ef(&mut out, self.v_g_sh);
+
+        for i in 0..n_rounds {
+            for sc in &self.round_sc[i] {
+                push_ef(&mut out, sc[0]);
+                push_ef(&mut out, sc[1]);
+            }
+            if self.fold_pow_bits[i] > 0 {
+                out.extend_from_slice(&self.round_fold_pow[i].to_le_bytes());
+            }
+            if i + 1 < n_rounds {
+                push_d(&mut out, &self.mid_roots[i]);
+                push_ef(&mut out, self.mid_ood_y[i]);
+            }
+            if self.query_pow_bits[i] > 0 {
+                out.extend_from_slice(&self.round_query_pow[i].to_le_bytes());
+            }
+        }
+        for &v in &self.a_final {
+            push_ef(&mut out, v);
+        }
+        for sc in &self.fin_sc {
+            push_ef(&mut out, sc[0]);
+            push_ef(&mut out, sc[1]);
+        }
+
+        // Tree 0 openings
+        assert_eq!(self.tree0_openings.len(), geoms[0].q);
+        for op in &self.tree0_openings {
+            assert_eq!(op.leaf.len(), geoms[0].leaf_elems);
+            assert_eq!(op.sibs.len(), geoms[0].merkle3_depth);
+            for &v in &op.leaf {
+                push_f(&mut out, v);
+            }
+            for &v in &op.salt {
+                push_f(&mut out, v);
+            }
+            for s2 in &op.sibs {
+                push_d(&mut out, &s2[0]);
+                push_d(&mut out, &s2[1]);
+            }
+        }
+
+        // Tree 1..n_rounds-1 EF openings
+        assert_eq!(self.tree_ef_openings.len(), n_rounds - 1);
+        for r in 1..n_rounds {
+            let ops = &self.tree_ef_openings[r - 1];
+            assert_eq!(ops.len(), geoms[r].q);
+            for op in ops {
+                assert_eq!(op.leaf.len(), geoms[r].leaf_elems);
+                assert_eq!(op.sibs.len(), geoms[r].merkle3_depth);
+                for &v in &op.leaf {
+                    push_ef(&mut out, v);
+                }
+                for &v in &op.salt {
+                    push_f(&mut out, v);
+                }
+                for s2 in &op.sibs {
+                    push_d(&mut out, &s2[0]);
+                    push_d(&mut out, &s2[1]);
+                }
+            }
+        }
+        out
+    }
+
+    pub fn from_bytes(raw: &[u8]) -> Result<Self, String> {
+        let mut pos = 0usize;
+        let take = |pos: &mut usize, n: usize| -> Result<&[u8], String> {
+            if *pos + n > raw.len() {
+                return Err("InnerRv32Proof truncated".into());
+            }
+            let s = &raw[*pos..*pos + n];
+            *pos += n;
+            Ok(s)
+        };
+        let read_u8 = |pos: &mut usize| -> Result<u8, String> { Ok(take(pos, 1)?[0]) };
+        let read_u64 = |pos: &mut usize| -> Result<u64, String> {
+            Ok(u64::from_le_bytes(take(pos, 8)?.try_into().unwrap()))
+        };
+        let read_f = |pos: &mut usize| -> Result<F, String> {
+            F::from_le_bytes_checked(take(pos, 8)?).ok_or_else(|| "non-canonical F >= P".into())
+        };
+        let read_d = |pos: &mut usize| -> Result<Digest5, String> {
+            Ok([read_f(pos)?, read_f(pos)?, read_f(pos)?, read_f(pos)?, read_f(pos)?])
+        };
+        let read_ef = |pos: &mut usize| -> Result<EF, String> {
+            EF::from_le_bytes_checked(take(pos, 24)?).ok_or_else(|| "non-canonical EF >= P".into())
+        };
+
+        if take(&mut pos, 4)? != PROOF_MAGIC {
+            return Err("Invalid InnerRv32Proof magic".into());
+        }
+        let profile_id = read_u8(&mut pos)?;
+        let profile = profile_from_id(profile_id)?;
+        let n_rounds = read_u8(&mut pos)? as usize;
+        if n_rounds != profile.n_rounds {
+            return Err(format!("n_rounds {} != profile {}", n_rounds, profile.n_rounds));
+        }
+        let mut fold_pow_bits = Vec::with_capacity(n_rounds);
+        for _ in 0..n_rounds {
+            fold_pow_bits.push(read_u8(&mut pos)? as u32);
+        }
+        let mut query_pow_bits = Vec::with_capacity(n_rounds);
+        for _ in 0..n_rounds {
+            query_pow_bits.push(read_u8(&mut pos)? as u32);
+        }
+
+        let geoms = profile.round_geoms();
+        let log_rows = profile.log_rows;
+        let gkr_layers = profile.gkr4_layers();
+
+        let rt0_in = read_d(&mut pos)?;
+        let gkr_len = gkr4_proof_bytes(gkr_layers, true);
+        let gkr4 = Gkr4Proof::from_bytes(take(&mut pos, gkr_len)?, gkr_layers, true)?;
+        let h_zc = read_ef(&mut pos)?;
+        let mut zc_sc = Vec::with_capacity(log_rows);
+        for _ in 0..log_rows {
+            let mut row = [EF::ZERO; DEG_ZC];
+            for v in &mut row {
+                *v = read_ef(&mut pos)?;
+            }
+            zc_sc.push(row);
+        }
+        let mut col_eval = [EF::ZERO; N_COLS];
+        for v in &mut col_eval {
+            *v = read_ef(&mut pos)?;
+        }
+        let mut next_eval = [EF::ZERO; N_NEXT];
+        for v in &mut next_eval {
+            *v = read_ef(&mut pos)?;
+        }
+        let v_g_zc = read_ef(&mut pos)?;
+        let h_sh = read_ef(&mut pos)?;
+        let mut sh_sc = Vec::with_capacity(log_rows);
+        for _ in 0..log_rows {
+            sh_sc.push([read_ef(&mut pos)?, read_ef(&mut pos)?]);
+        }
+        let sigma_shift = read_ef(&mut pos)?;
+        let v_g_sh = read_ef(&mut pos)?;
+
+        let mut round_sc = Vec::with_capacity(n_rounds);
+        let mut round_fold_pow = Vec::with_capacity(n_rounds);
+        let mut mid_roots = Vec::with_capacity(n_rounds - 1);
+        let mut mid_ood_y = Vec::with_capacity(n_rounds - 1);
+        let mut round_query_pow = Vec::with_capacity(n_rounds);
+
+        for i in 0..n_rounds {
+            let mut sc = Vec::with_capacity(geoms[i].k);
+            for _ in 0..geoms[i].k {
+                sc.push([read_ef(&mut pos)?, read_ef(&mut pos)?]);
+            }
+            round_sc.push(sc);
+            let fp_nonce = if fold_pow_bits[i] > 0 { read_u64(&mut pos)? } else { 0 };
+            round_fold_pow.push(fp_nonce);
+            if i + 1 < n_rounds {
+                mid_roots.push(read_d(&mut pos)?);
+                mid_ood_y.push(read_ef(&mut pos)?);
+            }
+            let qp_nonce = if query_pow_bits[i] > 0 { read_u64(&mut pos)? } else { 0 };
+            round_query_pow.push(qp_nonce);
+        }
+
+        let mut a_final = Vec::with_capacity(profile.final_len());
+        for _ in 0..profile.final_len() {
+            a_final.push(read_ef(&mut pos)?);
+        }
+        let mut fin_sc = Vec::with_capacity(profile.m_final());
+        for _ in 0..profile.m_final() {
+            fin_sc.push([read_ef(&mut pos)?, read_ef(&mut pos)?]);
+        }
+
+        let mut tree0_openings = Vec::with_capacity(geoms[0].q);
+        for _ in 0..geoms[0].q {
+            let mut leaf = Vec::with_capacity(geoms[0].leaf_elems);
+            for _ in 0..geoms[0].leaf_elems {
+                leaf.push(read_f(&mut pos)?);
+            }
+            let salt = [read_f(&mut pos)?, read_f(&mut pos)?];
+            let mut sibs = Vec::with_capacity(geoms[0].merkle3_depth);
+            for _ in 0..geoms[0].merkle3_depth {
+                sibs.push([read_d(&mut pos)?, read_d(&mut pos)?]);
+            }
+            tree0_openings.push(Tree0Opening { leaf, salt, sibs });
+        }
+
+        let mut tree_ef_openings = Vec::with_capacity(n_rounds - 1);
+        for r in 1..n_rounds {
+            let mut ops = Vec::with_capacity(geoms[r].q);
+            for _ in 0..geoms[r].q {
+                let mut leaf = Vec::with_capacity(geoms[r].leaf_elems);
+                for _ in 0..geoms[r].leaf_elems {
+                    leaf.push(read_ef(&mut pos)?);
+                }
+                let salt = [read_f(&mut pos)?, read_f(&mut pos)?];
+                let mut sibs = Vec::with_capacity(geoms[r].merkle3_depth);
+                for _ in 0..geoms[r].merkle3_depth {
+                    sibs.push([read_d(&mut pos)?, read_d(&mut pos)?]);
+                }
+                ops.push(TreeEfOpening { leaf, salt, sibs });
+            }
+            tree_ef_openings.push(ops);
+        }
+
+        if pos != raw.len() {
+            return Err(format!("trailing bytes in InnerRv32Proof: {}", raw.len() - pos));
+        }
+
+        Ok(Self {
+            profile_id,
+            fold_pow_bits,
+            query_pow_bits,
+            rt0_in,
+            gkr4,
+            h_zc,
+            zc_sc,
+            col_eval,
+            next_eval,
+            v_g_zc,
+            h_sh,
+            sh_sc,
+            sigma_shift,
+            v_g_sh,
+            round_sc,
+            round_fold_pow,
+            mid_roots,
+            mid_ood_y,
+            round_query_pow,
+            a_final,
+            fin_sc,
+            tree0_openings,
+            tree_ef_openings,
+        })
+    }
+}
+
+#[derive(Clone, Debug)]
+pub struct SumcheckStepTrace {
+    pub claim_in: EF,
+    pub full_coeffs: Vec<EF>,
+    pub challenge: EF,
+    pub claim_out: EF,
+}
+
+#[derive(Clone, Debug)]
+pub struct PowCheckTrace {
+    pub label: &'static str,
+    pub round: usize,
+    pub bits: u32,
+    pub nonce: u64,
+    pub state0_out: F,
+}
+
+#[derive(Clone, Debug)]
+pub struct TreeQueryTrace {
+    pub round: usize,
+    pub query_pos: usize,
+    pub leaf_idx: usize,
+    pub leaf_digest: Digest5,
+    pub leaf_perms: Vec<PermRecord>,
+    pub merkle_trits: Vec<u8>,
+    pub merkle_perms: Vec<PermRecord>,
+    pub folded_val: EF,
+    pub u_j: F,
+}
+
+/// Complete verification trace emitted by `verify_inner_rv32`, ready for Wave 1D's `BCH-RecCPU` verifier ROM!
+#[derive(Clone, Debug)]
+pub struct InnerVerificationTrace {
+    pub profile: InnerProfile,
+    pub pub_stmt: PubStmtBytes,
+    pub pub_stmt_bytes: [u8; PUB_STMT_BYTES],
+    pub elf_stream_elems: Vec<F>,
+    pub elf_stream_perms: Vec<PermRecord>,
+    pub transcript_perms: Vec<PermRecord>,
+    pub gkr4: Gkr4ClaimOut,
+    pub pow_checks: Vec<PowCheckTrace>,
+    pub zc_steps: Vec<SumcheckStepTrace>,
+    pub sh_steps: Vec<SumcheckStepTrace>,
+    pub round_steps: Vec<Vec<SumcheckStepTrace>>,
+    pub fin_steps: Vec<SumcheckStepTrace>,
+    pub pub_elf: [EF; 6],
+    pub pub_row_eval: PubRowEval,
+    pub tau: Vec<EF>,
+    pub r_zc: Vec<EF>,
+    pub r_sh: Vec<EF>,
+    pub alphas: Vec<Vec<EF>>,
+    pub alphas_fin: Vec<EF>,
+    pub ood_z: Vec<EF>,
+    pub gammas: Vec<EF>,
+    pub q_indices: Vec<Vec<usize>>,
+    pub query_traces: Vec<Vec<TreeQueryTrace>>,
+    pub w0_val: EF,
+    pub w_final_val: EF,
+    pub f_fin_val: EF,
+    pub total_dm_gl16_perms: usize,
+}
+
+// ===================================================================== Streaming AVX-512 3-ary Merkle Builders
+
+fn build_tree0_3ary(
+    f0_mono: &[F],
+    m0: usize,
+    lb0: usize,
+    k0: usize,
+    merkle_depth: usize,
+    seed32: &[u8; 32],
+) -> Merkle3Tree {
+    let log_n0 = m0 + lb0;
+    let tree_h = log_n0 - k0;
+    let n_cosets = 1usize << lb0;
+    let coset_len = 1usize << m0;
+    let leaf_elems = 1usize << k0;
+    let q_per_coset = 1usize << (m0 - k0);
+    let tw = precompute_twiddles(m0);
+    let w_n0 = F::two_adic_generator(log_n0);
+
+    let mut leaf_digests = vec![[F::ZERO; 5]; 1usize << tree_h];
+    let n_threads = std::thread::available_parallelism().map(|n| n.get()).unwrap_or(4);
+    let per_t = (n_cosets + n_threads - 1) / n_threads;
+
+    let results: Vec<(usize, usize, Vec<Digest5>)> = std::thread::scope(|s| {
+        let mut handles = Vec::new();
+        for t in 0..n_threads {
+            let start = t * per_t;
+            let end = (start + per_t).min(n_cosets);
+            if start >= end {
+                continue;
+            }
+            let tw_ref = &tw;
+            handles.push(s.spawn(move || {
+                let mut buf = vec![F::ZERO; coset_len];
+                let leaf_len = leaf_elems + SALT_ELEMS;
+                let mut batch8: Vec<Vec<F>> = (0..8).map(|_| vec![F::ZERO; leaf_len]).collect();
+                let mut local = vec![[F::ZERO; 5]; (end - start) * q_per_coset];
+                let mut shift = w_n0.pow(start as u64);
+                let bitrevs: Vec<usize> = (0..leaf_elems).map(|pos| bitrev(pos, k0)).collect();
+                let q_shift = m0 - k0;
+
+                for (ci, k) in (start..end).enumerate() {
+                    eval_coset_base(f0_mono, m0, shift, tw_ref, &mut buf);
+                    let row_off = ci * q_per_coset;
+                    let mut q = 0usize;
+                    while q + 8 <= q_per_coset {
+                        for lane in 0..8 {
+                            let ql = q + lane;
+                            let leaf_idx = (ql << lb0) | k;
+                            let dst = &mut batch8[lane];
+                            for pos in 0..leaf_elems {
+                                dst[pos] = buf[ql + (bitrevs[pos] << q_shift)];
+                            }
+                            let salt = leaf_salt_f2(seed32, 0, leaf_idx);
+                            dst[leaf_elems] = salt[0];
+                            dst[leaf_elems + 1] = salt[1];
+                        }
+                        let refs: [&[F]; 8] = std::array::from_fn(|i| batch8[i].as_slice());
+                        let digs = hash_leaf_8x(&refs);
+                        local[row_off + q..row_off + q + 8].copy_from_slice(&digs);
+                        q += 8;
+                    }
+                    while q < q_per_coset {
+                        let leaf_idx = (q << lb0) | k;
+                        let dst = &mut batch8[0];
+                        for pos in 0..leaf_elems {
+                            dst[pos] = buf[q + (bitrevs[pos] << q_shift)];
+                        }
+                        let salt = leaf_salt_f2(seed32, 0, leaf_idx);
+                        dst[leaf_elems] = salt[0];
+                        dst[leaf_elems + 1] = salt[1];
+                        local[row_off + q] = hash_leaf(dst);
+                        q += 1;
+                    }
+                    shift = shift.mul(w_n0);
+                }
+                (start, end, local)
+            }));
+        }
+        handles.into_iter().map(|h| h.join().unwrap()).collect()
+    });
+
+    for (start, end, local) in results {
+        for (ci, k) in (start..end).enumerate() {
+            let row_off = ci * q_per_coset;
+            for q in 0..q_per_coset {
+                leaf_digests[(q << lb0) | k] = local[row_off + q];
+            }
+        }
+    }
+    Merkle3Tree::from_leaves_with_depth(leaf_digests, merkle_depth)
+}
+
+fn open_tree0_leaf(
+    f0_mono: &[F],
+    m0: usize,
+    lb0: usize,
+    k0: usize,
+    seed32: &[u8; 32],
+    leaf_idx: usize,
+    tw: &[F],
+) -> (Vec<F>, [F; SALT_ELEMS]) {
+    let k = leaf_idx & ((1 << lb0) - 1);
+    let q = leaf_idx >> lb0;
+    let w_n0 = F::two_adic_generator(m0 + lb0);
+    let shift = w_n0.pow(k as u64);
+    let mut buf = vec![F::ZERO; 1 << m0];
+    eval_coset_base(f0_mono, m0, shift, tw, &mut buf);
+    let leaf_elems = 1usize << k0;
+    let mut vals = vec![F::ZERO; leaf_elems];
+    for pos in 0..leaf_elems {
+        let j = bitrev(pos, k0);
+        vals[pos] = buf[q + (j << (m0 - k0))];
+    }
+    (vals, leaf_salt_f2(seed32, 0, leaf_idx))
+}
+
+fn build_tree_ef_3ary(
+    f_mono: &[EF],
+    tree_tag: u8,
+    m: usize,
+    lb: usize,
+    k_fold: usize,
+    merkle_depth: usize,
+    seed32: &[u8; 32],
+) -> Merkle3Tree {
+    let log_n = m + lb;
+    let tree_h = log_n - k_fold;
+    let n_cosets = 1usize << lb;
+    let coset_len = 1usize << m;
+    let leaf_elems = 1usize << k_fold;
+    let q_per_coset = 1usize << (m - k_fold);
+    let tw = precompute_twiddles(m);
+    let w_n = F::two_adic_generator(log_n);
+
+    let mut leaf_digests = vec![[F::ZERO; 5]; 1usize << tree_h];
+    let n_threads = std::thread::available_parallelism().map(|n| n.get()).unwrap_or(4);
+    let per_t = (n_cosets + n_threads - 1) / n_threads;
+
+    let results: Vec<(usize, usize, Vec<Digest5>)> = std::thread::scope(|s| {
+        let mut handles = Vec::new();
+        for t in 0..n_threads {
+            let start = t * per_t;
+            let end = (start + per_t).min(n_cosets);
+            if start >= end {
+                continue;
+            }
+            let tw_ref = &tw;
+            handles.push(s.spawn(move || {
+                let mut buf = vec![EF::ZERO; coset_len];
+                let leaf_len = leaf_elems * 3 + SALT_ELEMS;
+                let mut batch8: Vec<Vec<F>> = (0..8).map(|_| vec![F::ZERO; leaf_len]).collect();
+                let mut local = vec![[F::ZERO; 5]; (end - start) * q_per_coset];
+                let mut shift = w_n.pow(start as u64);
+                let bitrevs: Vec<usize> = (0..leaf_elems).map(|pos| bitrev(pos, k_fold)).collect();
+                let q_shift = m - k_fold;
+
+                for (ci, c) in (start..end).enumerate() {
+                    eval_coset_ef(f_mono, m, shift, tw_ref, &mut buf);
+                    let row_off = ci * q_per_coset;
+                    let mut q = 0usize;
+                    while q + 8 <= q_per_coset {
+                        for lane in 0..8 {
+                            let ql = q + lane;
+                            let leaf_idx = (ql << lb) | c;
+                            let dst = &mut batch8[lane];
+                            for pos in 0..leaf_elems {
+                                let v = buf[ql + (bitrevs[pos] << q_shift)];
+                                dst[3 * pos] = v.0[0];
+                                dst[3 * pos + 1] = v.0[1];
+                                dst[3 * pos + 2] = v.0[2];
+                            }
+                            let salt = leaf_salt_f2(seed32, tree_tag, leaf_idx);
+                            dst[leaf_elems * 3] = salt[0];
+                            dst[leaf_elems * 3 + 1] = salt[1];
+                        }
+                        let refs: [&[F]; 8] = std::array::from_fn(|i| batch8[i].as_slice());
+                        let digs = hash_leaf_8x(&refs);
+                        local[row_off + q..row_off + q + 8].copy_from_slice(&digs);
+                        q += 8;
+                    }
+                    while q < q_per_coset {
+                        let leaf_idx = (q << lb) | c;
+                        let dst = &mut batch8[0];
+                        for pos in 0..leaf_elems {
+                            let v = buf[q + (bitrevs[pos] << q_shift)];
+                            dst[3 * pos] = v.0[0];
+                            dst[3 * pos + 1] = v.0[1];
+                            dst[3 * pos + 2] = v.0[2];
+                        }
+                        let salt = leaf_salt_f2(seed32, tree_tag, leaf_idx);
+                        dst[leaf_elems * 3] = salt[0];
+                        dst[leaf_elems * 3 + 1] = salt[1];
+                        local[row_off + q] = hash_leaf(dst);
+                        q += 1;
+                    }
+                    shift = shift.mul(w_n);
+                }
+                (start, end, local)
+            }));
+        }
+        handles.into_iter().map(|h| h.join().unwrap()).collect()
+    });
+
+    for (start, end, local) in results {
+        for (ci, c) in (start..end).enumerate() {
+            let row_off = ci * q_per_coset;
+            for q in 0..q_per_coset {
+                leaf_digests[(q << lb) | c] = local[row_off + q];
+            }
+        }
+    }
+    Merkle3Tree::from_leaves_with_depth(leaf_digests, merkle_depth)
+}
+
+fn open_tree_ef_leaf(
+    f_mono: &[EF],
+    tree_tag: u8,
+    m: usize,
+    lb: usize,
+    k_fold: usize,
+    seed32: &[u8; 32],
+    leaf_idx: usize,
+    tw: &[F],
+) -> (Vec<EF>, [F; SALT_ELEMS]) {
+    let c = leaf_idx & ((1 << lb) - 1);
+    let q = leaf_idx >> lb;
+    let w_n = F::two_adic_generator(m + lb);
+    let shift = w_n.pow(c as u64);
+    let mut buf = vec![EF::ZERO; 1 << m];
+    eval_coset_ef(f_mono, m, shift, tw, &mut buf);
+    let leaf_elems = 1usize << k_fold;
+    let mut vals = vec![EF::ZERO; leaf_elems];
+    for pos in 0..leaf_elems {
+        let j = bitrev(pos, k_fold);
+        vals[pos] = buf[q + (j << (m - k_fold))];
+    }
+    (vals, leaf_salt_f2(seed32, tree_tag, leaf_idx))
+}
+
+// ===================================================================== WHIR Fold Step Helper
+
+fn run_fold_sc_step(
+    f_cur: &mut Vec<EF>,
+    w_cur: &mut Vec<EF>,
+    whir_claim: &mut EF,
+    tr: &mut Gl16Transcript,
+    fold_pow: u32,
+    bad_pow: bool,
+) -> ([EF; 2], u64, EF) {
+    let half = f_cur.len() / 2;
+    let mut y0 = EF::ZERO;
+    let mut y1 = EF::ZERO;
+    let mut y2 = EF::ZERO;
+    for i in 0..half {
+        let f0v = f_cur[2 * i];
+        let f1v = f_cur[2 * i + 1];
+        let w0v = w_cur[2 * i];
+        let w1v = w_cur[2 * i + 1];
+        y0 = y0.add(f0v.mul(w0v));
+        y1 = y1.add(f1v.mul(w1v));
+        y2 = y2.add(f1v.add(f1v).sub(f0v).mul(w1v.add(w1v).sub(w0v)));
+    }
+    let coeffs = interp_deg2(y0, y1, y2);
+    let send = [coeffs[0], coeffs[2]];
+    tr.absorb_efs(&send);
+
+    let nonce = if fold_pow > 0 {
+        if bad_pow {
+            let mut bad = 0u64;
+            loop {
+                let mut chk = tr.clone();
+                if !chk.check_pow(fold_pow, bad) {
+                    tr.advance_pow_unchecked(bad);
+                    break bad;
+                }
+                bad += 1;
+            }
+        } else {
+            tr.grind_pow(fold_pow)
+        }
+    } else {
+        0
+    };
+
+    let c1 = whir_claim.sub(send[0].add(send[0])).sub(send[1]);
+    let a = tr.squeeze_ef();
+    *whir_claim = eval_poly_ef(&[send[0], c1, send[1]], a);
+
+    let mut nf = Vec::with_capacity(half);
+    let mut nw = Vec::with_capacity(half);
+    for i in 0..half {
+        nf.push(f_cur[2 * i].add(a.mul(f_cur[2 * i + 1].sub(f_cur[2 * i]))));
+        nw.push(w_cur[2 * i].add(a.mul(w_cur[2 * i + 1].sub(w_cur[2 * i]))));
+    }
+    *f_cur = nf;
+    *w_cur = nw;
+    (send, nonce, a)
+}
+
+// ===================================================================== Prover (`L0a M16` + `L0b M20`)
+
+pub fn prove_inner_rv32(
+    trace_raw: &[[F; N_COLS]],
+    stmt: &PublicStatement,
+    zk_seed: u64,
+    cfg: &InnerWhirConfig,
+    defect: ProofDefect,
+) -> InnerRv32Proof {
+    let profile = cfg.profile;
+    assert_eq!(stmt.profile, profile, "stmt profile != cfg profile");
+    let log_rows = profile.log_rows;
+    let n_rows = profile.n_rows();
+    let n_blind = profile.n_blind();
+    let m0 = profile.m0_in();
+    let gkr_layers = profile.gkr4_layers();
+    let geoms = profile.round_geoms();
+    let n_rounds = profile.n_rounds;
+    assert_eq!(trace_raw.len(), n_rows);
+    assert!(profile.n_libra_total() <= LIBRA_MAX_SLOTS);
+
+    let seed32 = expand_zk_seed_u64(zk_seed);
+    let pub_stmt = PubStmtBytes::from_statement(stmt);
+
+    // 1. Apply Critic 1's Dual-Half B2 row blinding
+    let mut trace = trace_raw.to_vec();
+    let mut b2_rand = vec![F::ZERO; n_blind * N_COLS];
+    fill_randomizer(&seed32, b"B2RN", &mut b2_rand);
+    apply_b2_blinding(&mut trace, profile, &b2_rand);
+
+    // 2. Build B1 full hypercube f0_evals (len = 2^m0)
+    let mut f0_evals = vec![F::ZERO; 1usize << m0];
+    let mut b1_rand = vec![F::ZERO; 1usize << (m0 - 1)];
+    fill_randomizer(&seed32, b"B1RN", &mut b1_rand);
+    for i in 0..(1usize << (m0 - 1)) {
+        f0_evals[2 * i + 1] = b1_rand[i];
+    }
+    for r in 0..n_rows {
+        for c in 0..N_COLS {
+            let idx = (c << (log_rows + 1)) | (r << 1);
+            f0_evals[idx] = trace[r][c];
+        }
+    }
+
+    // Extract unified Libra masks (ZC + SH + GKR4 layers 1..=gkr_layers) from B1 X_0 = 1 half
+    let read_slot_ef = |slot: usize| -> EF {
+        let base = 1 | (slot << (m0 - LIBRA_LOG_SLOTS));
+        EF([f0_evals[base], f0_evals[base | 2], f0_evals[base | 4]])
+    };
+    let mut slot_cur = 0usize;
+    let n_lzc = profile.n_libra_zc();
+    let mut libra_zc = Vec::with_capacity(n_lzc);
+    for _ in 0..n_lzc {
+        libra_zc.push(read_slot_ef(slot_cur));
+        slot_cur += 1;
+    }
+    let n_lsh = profile.n_libra_sh();
+    let mut libra_sh = Vec::with_capacity(n_lsh);
+    for _ in 0..n_lsh {
+        libra_sh.push(read_slot_ef(slot_cur));
+        slot_cur += 1;
+    }
+    let mut libra_gkr: Vec<Vec<EF>> = Vec::with_capacity(gkr_layers);
+    for k in 1..=gkr_layers {
+        let cnt = gkr4_libra_layer_efs(k);
+        let mut layer_m = Vec::with_capacity(cnt);
+        for _ in 0..cnt {
+            layer_m.push(read_slot_ef(slot_cur));
+            slot_cur += 1;
+        }
+        libra_gkr.push(layer_m);
+    }
+    debug_assert_eq!(slot_cur, profile.n_libra_total());
+
+    let mut h_zc = libra_zc[0].scale(F(n_rows as u64));
+    for &c in &libra_zc[1..] {
+        h_zc = h_zc.add(c.scale(F((n_rows / 2) as u64)));
+    }
+    let mut h_sh = libra_sh[0].scale(F(n_rows as u64));
+    for &c in &libra_sh[1..] {
+        h_sh = h_sh.add(c.scale(F((n_rows / 2) as u64)));
+    }
+
+    // 3. Commit f0 via 3-ary DM-GL16 Merkle tree (Tree 0, AVX-512 accelerated!)
+    let mut f0_mono = f0_evals.clone();
+    evals_to_monomials_base(&mut f0_mono, m0);
+    let tree0 = build_tree0_3ary(&f0_mono, m0, profile.lb0, geoms[0].k, geoms[0].merkle3_depth, &seed32);
+    let rt0_in = tree0.root();
+
+    let mut tr = Gl16Transcript::init();
+    tr.absorb(&cfg.header_elems());
+    tr.absorb(&pub_stmt.to_transcript_elems());
+    tr.absorb_digest(&rt0_in);
+
+    // 4. Libra-Masked 4-ary 1-Phase GKR-LogUp (`leaf_idx = (g << log_rows) | row`)
+    let gamma_lu = tr.squeeze_ef();
+    let beta_lu = tr.squeeze_ef();
+    let pub_tabs = PublicRowTables::build(stmt, gamma_lu);
+    let (p_leaves, q_leaves) = build_gkr_leaves(&trace, &pub_tabs, profile, gamma_lu, beta_lu);
+
+    let gkr_def = match defect {
+        ProofDefect::GkrSumcheck => Gkr4Defect::SumcheckRound,
+        ProofDefect::GkrLayer0ZeroDenom => Gkr4Defect::ZeroDenomLayer0,
+        ProofDefect::GkrChildBoundary => Gkr4Defect::ChildBoundary,
+        ProofDefect::GkrLibraMaskEval => Gkr4Defect::LibraMaskEval,
+        _ => Gkr4Defect::None,
+    };
+    let (gkr4, gkr_out) =
+        prove_gkr4_logup(&p_leaves, &q_leaves, gkr_layers, Some(&libra_gkr), &mut tr, gkr_def);
+    // leaf_idx = (g << log_rows) | row => LSBs = row, MSBs = group!
+    let r_row_lu = &gkr_out.r_leaf[0..log_rows];
+    let r_group: [EF; LOG_GROUPS] = gkr_out.r_leaf[log_rows..log_rows + LOG_GROUPS].try_into().unwrap();
+
+    // 5. Batched Deg-8 Outer Zerocheck (AIR + GKR Leaf + Libra ZC)
+    tr.absorb_ef(h_zc);
+    let alpha_air = tr.squeeze_ef();
+    let mut tau = Vec::with_capacity(log_rows);
+    for _ in 0..log_rows {
+        tau.push(tr.squeeze_ef());
+    }
+    let lambda_lu = tr.squeeze_ef();
+    let kappa = tr.squeeze_ef();
+    let rho_zc = tr.squeeze_ef();
+
+    let leaf_target = gkr_out.p_leaf.add(lambda_lu.mul(gkr_out.q_leaf));
+    let mut zc_claim = kappa.mul(leaf_target).add(rho_zc.mul(h_zc));
+
+    let mut eq_tau_cur = build_eq_table(&tau);
+    let mut eq_lu_cur = build_eq_table(r_row_lu);
+    let mut cols_cur: Vec<[EF; N_COLS]> = (0..n_rows)
+        .map(|r| std::array::from_fn(|c| EF::from_base(trace[r][c])))
+        .collect();
+    let mut next_cur: Vec<[EF; N_NEXT]> = (0..n_rows)
+        .map(|r| {
+            let nr = shift_row(r, n_rows);
+            std::array::from_fn(|j| EF::from_base(trace[nr][NEXT_COLS[j]]))
+        })
+        .collect();
+    let mut pub_cur: Vec<PubRowEval> = (0..n_rows).map(|r| pub_tabs.at_row(r)).collect();
+
+    let mut r_zc = vec![EF::ZERO; log_rows];
+    let mut zc_sc = vec![[EF::ZERO; DEG_ZC]; log_rows];
+    let mut libra_prefix = libra_zc[0];
+    let mut libra_rem_sums = vec![EF::ZERO; log_rows];
+    for i in 0..log_rows {
+        let mut s = EF::ZERO;
+        for d in 1..=DEG_ZC {
+            s = s.add(libra_zc[1 + i * DEG_ZC + (d - 1)]);
+        }
+        libra_rem_sums[i] = s;
+    }
+
+    let n_threads = std::thread::available_parallelism().map(|n| n.get()).unwrap_or(4);
+
+    for round in 0..log_rows {
+        let half = 1usize << (log_rows - 1 - round);
+        let rem_bits = log_rows - 1 - round;
+        let mut suffix_libra = EF::ZERO;
+        if rem_bits > 0 {
+            let sc = F(1u64 << (rem_bits - 1));
+            for j in (round + 1)..log_rows {
+                suffix_libra = suffix_libra.add(libra_rem_sums[j].scale(sc));
+            }
+        }
+        let mult_rem = F(1u64 << rem_bits);
+
+        let eval_range = |b_start: usize, b_end: usize| -> [EF; 9] {
+            let mut ys = [EF::ZERO; 9];
+            let mut x_pt = vec![EF::ZERO; log_rows];
+            for k in 0..round {
+                x_pt[k] = r_zc[k];
+            }
+            for b in b_start..b_end {
+                for bit in 0..rem_bits {
+                    x_pt[round + 1 + bit] = if (b >> bit) & 1 == 1 { EF::ONE } else { EF::ZERO };
+                }
+                let i0 = 2 * b;
+                let i1 = i0 + 1;
+                let et0 = eq_tau_cur[i0];
+                let det = eq_tau_cur[i1].sub(et0);
+                let el0 = eq_lu_cur[i0];
+                let del = eq_lu_cur[i1].sub(el0);
+                let c0 = &cols_cur[i0];
+                let c1 = &cols_cur[i1];
+                let n0 = &next_cur[i0];
+                let n1 = &next_cur[i1];
+                let p0 = &pub_cur[i0];
+                let p1 = &pub_cur[i1];
+
+                let dc: [EF; N_COLS] = std::array::from_fn(|j| c1[j].sub(c0[j]));
+                let dn: [EF; N_NEXT] = std::array::from_fn(|j| n1[j].sub(n0[j]));
+                let dp = PubRowEval {
+                    rom_active: p1.rom_active.sub(p0.rom_active),
+                    rom_fp: p1.rom_fp.sub(p0.rom_fp),
+                    is_elf_init: p1.is_elf_init.sub(p0.is_elf_init),
+                    elf_init_addr: p1.elf_init_addr.sub(p0.elf_init_addr),
+                    ram_init_val: p1.ram_init_val.sub(p0.ram_init_val),
+                    is_extra_ram: p1.is_extra_ram.sub(p0.is_extra_ram),
+                    is_ram_step: p1.is_ram_step.sub(p0.is_ram_step),
+                    pub_in_active: p1.pub_in_active.sub(p0.pub_in_active),
+                    pub_in_fp: p1.pub_in_fp.sub(p0.pub_in_fp),
+                    pub_out_active: p1.pub_out_active.sub(p0.pub_out_active),
+                    pub_out_fp: p1.pub_out_fp.sub(p0.pub_out_fp),
+                };
+
+                let mut cur_et = et0;
+                let mut cur_el = el0;
+                let mut cur_c = *c0;
+                let mut cur_n = *n0;
+                let mut cur_p = *p0;
+
+                for t in 0..9 {
+                    x_pt[round] = EF::from_base(F(t as u64));
+                    let rc = eval_row_coords(&x_pt);
+                    let air_v = eval_rv32im_air(
+                        &rc, &cur_c, &cur_n, &cur_p, stmt.pc_init, stmt.exit_code, alpha_air,
+                    );
+                    let leaf_v = eval_rv32im_leaf_combined(
+                        &rc, &cur_c, &cur_n, &cur_p, gamma_lu, beta_lu, &r_group, lambda_lu,
+                    );
+                    ys[t] = ys[t].add(cur_et.mul(air_v).add(kappa.mul(cur_el.mul(leaf_v))));
+                    if t < 8 {
+                        cur_et = cur_et.add(det);
+                        cur_el = cur_el.add(del);
+                        for j in 0..N_COLS {
+                            cur_c[j] = cur_c[j].add(dc[j]);
+                        }
+                        for j in 0..N_NEXT {
+                            cur_n[j] = cur_n[j].add(dn[j]);
+                        }
+                        cur_p.rom_active = cur_p.rom_active.add(dp.rom_active);
+                        cur_p.rom_fp = cur_p.rom_fp.add(dp.rom_fp);
+                        cur_p.is_elf_init = cur_p.is_elf_init.add(dp.is_elf_init);
+                        cur_p.elf_init_addr = cur_p.elf_init_addr.add(dp.elf_init_addr);
+                        cur_p.ram_init_val = cur_p.ram_init_val.add(dp.ram_init_val);
+                        cur_p.is_extra_ram = cur_p.is_extra_ram.add(dp.is_extra_ram);
+                        cur_p.is_ram_step = cur_p.is_ram_step.add(dp.is_ram_step);
+                        cur_p.pub_in_active = cur_p.pub_in_active.add(dp.pub_in_active);
+                        cur_p.pub_in_fp = cur_p.pub_in_fp.add(dp.pub_in_fp);
+                        cur_p.pub_out_active = cur_p.pub_out_active.add(dp.pub_out_active);
+                        cur_p.pub_out_fp = cur_p.pub_out_fp.add(dp.pub_out_fp);
+                    }
+                }
+            }
+            ys
+        };
+
+        let mut ys = if half >= 64 {
+            let chunk = (half + n_threads - 1) / n_threads;
+            let parts: Vec<[EF; 9]> = std::thread::scope(|s| {
+                let mut hs = Vec::new();
+                for t in 0..n_threads {
+                    let st = t * chunk;
+                    let en = (st + chunk).min(half);
+                    if st >= en {
+                        continue;
+                    }
+                    let er = &eval_range;
+                    hs.push(s.spawn(move || er(st, en)));
+                }
+                hs.into_iter().map(|h| h.join().unwrap()).collect()
+            });
+            let mut acc = [EF::ZERO; 9];
+            for p in parts {
+                for t in 0..9 {
+                    acc[t] = acc[t].add(p[t]);
+                }
+            }
+            acc
+        } else {
+            eval_range(0, half)
+        };
+
+        for t in 0..9 {
+            let tf = EF::from_base(F(t as u64));
+            let mut g_cur = libra_prefix;
+            let mut pw = tf;
+            for d in 1..=DEG_ZC {
+                g_cur = g_cur.add(libra_zc[1 + round * DEG_ZC + (d - 1)].mul(pw));
+                pw = pw.mul(tf);
+            }
+            let libra_tot = g_cur.scale(mult_rem).add(suffix_libra);
+            ys[t] = ys[t].add(rho_zc.mul(libra_tot));
+        }
+
+        let mut coeffs = interp_deg8(&ys);
+        if defect == ProofDefect::ZcRound && round == 0 {
+            coeffs[0] = coeffs[0].add(EF::ONE);
+        }
+        let send = [
+            coeffs[0], coeffs[2], coeffs[3], coeffs[4],
+            coeffs[5], coeffs[6], coeffs[7], coeffs[8],
+        ];
+        zc_sc[round] = send;
+        tr.absorb_efs(&send);
+
+        let mut c1 = zc_claim.sub(send[0].add(send[0]));
+        for i in 1..8 {
+            c1 = c1.sub(send[i]);
+        }
+        let full_c = [send[0], c1, send[1], send[2], send[3], send[4], send[5], send[6], send[7]];
+        let ri = tr.squeeze_ef();
+        r_zc[round] = ri;
+        zc_claim = eval_poly_ef(&full_c, ri);
+
+        let mut pw = ri;
+        for d in 1..=DEG_ZC {
+            libra_prefix = libra_prefix.add(libra_zc[1 + round * DEG_ZC + (d - 1)].mul(pw));
+            pw = pw.mul(ri);
+        }
+
+        let mut net = Vec::with_capacity(half);
+        let mut nel = Vec::with_capacity(half);
+        let mut nc = Vec::with_capacity(half);
+        let mut nn = Vec::with_capacity(half);
+        let mut np = Vec::with_capacity(half);
+        for b in 0..half {
+            let i0 = 2 * b;
+            let i1 = i0 + 1;
+            net.push(eq_tau_cur[i0].add(ri.mul(eq_tau_cur[i1].sub(eq_tau_cur[i0]))));
+            nel.push(eq_lu_cur[i0].add(ri.mul(eq_lu_cur[i1].sub(eq_lu_cur[i0]))));
+            nc.push(std::array::from_fn(|j| {
+                cols_cur[i0][j].add(ri.mul(cols_cur[i1][j].sub(cols_cur[i0][j])))
+            }));
+            nn.push(std::array::from_fn(|j| {
+                next_cur[i0][j].add(ri.mul(next_cur[i1][j].sub(next_cur[i0][j])))
+            }));
+            let p0 = &pub_cur[i0];
+            let p1 = &pub_cur[i1];
+            np.push(PubRowEval {
+                rom_active: p0.rom_active.add(ri.mul(p1.rom_active.sub(p0.rom_active))),
+                rom_fp: p0.rom_fp.add(ri.mul(p1.rom_fp.sub(p0.rom_fp))),
+                is_elf_init: p0.is_elf_init.add(ri.mul(p1.is_elf_init.sub(p0.is_elf_init))),
+                elf_init_addr: p0.elf_init_addr.add(ri.mul(p1.elf_init_addr.sub(p0.elf_init_addr))),
+                ram_init_val: p0.ram_init_val.add(ri.mul(p1.ram_init_val.sub(p0.ram_init_val))),
+                is_extra_ram: p0.is_extra_ram.add(ri.mul(p1.is_extra_ram.sub(p0.is_extra_ram))),
+                is_ram_step: p0.is_ram_step.add(ri.mul(p1.is_ram_step.sub(p0.is_ram_step))),
+                pub_in_active: p0.pub_in_active.add(ri.mul(p1.pub_in_active.sub(p0.pub_in_active))),
+                pub_in_fp: p0.pub_in_fp.add(ri.mul(p1.pub_in_fp.sub(p0.pub_in_fp))),
+                pub_out_active: p0.pub_out_active.add(ri.mul(p1.pub_out_active.sub(p0.pub_out_active))),
+                pub_out_fp: p0.pub_out_fp.add(ri.mul(p1.pub_out_fp.sub(p0.pub_out_fp))),
+            });
+        }
+        eq_tau_cur = net;
+        eq_lu_cur = nel;
+        cols_cur = nc;
+        next_cur = nn;
+        pub_cur = np;
+    }
+
+    let mut col_eval = cols_cur[0];
+    if defect == ProofDefect::AirCol {
+        col_eval[0] = col_eval[0].add(EF::ONE);
+    }
+    let next_eval = next_cur[0];
+    let v_g_zc = eval_libra_zc(&libra_zc, &r_zc);
+    let mut all_out = Vec::with_capacity(N_COLS + N_NEXT + 1);
+    all_out.extend_from_slice(&col_eval);
+    all_out.extend_from_slice(&next_eval);
+    all_out.push(v_g_zc);
+    tr.absorb_efs(&all_out);
+
+    // 6. Deg-2 Outer Shift Sumcheck
+    tr.absorb_ef(h_sh);
+    let beta_sh = tr.squeeze_ef();
+    let rho_sh = tr.squeeze_ef();
+
+    let mut sh_target = EF::ZERO;
+    let mut bp = EF::ONE;
+    for j in 0..N_NEXT {
+        sh_target = sh_target.add(bp.mul(next_eval[j]));
+        bp = bp.mul(beta_sh);
+    }
+    let mut sh_claim = sh_target.add(rho_sh.mul(h_sh));
+
+    let mut shift_t = build_shift_t_table(&r_zc);
+    let mut sigma_cur: Vec<EF> = (0..n_rows)
+        .map(|r| {
+            let mut acc = EF::ZERO;
+            let mut bpow = EF::ONE;
+            for j in 0..N_NEXT {
+                acc = acc.add(bpow.scale(trace[r][NEXT_COLS[j]]));
+                bpow = bpow.mul(beta_sh);
+            }
+            acc
+        })
+        .collect();
+
+    let mut r_sh = vec![EF::ZERO; log_rows];
+    let mut sh_sc = vec![[EF::ZERO; 2]; log_rows];
+    let mut lsh_pref = libra_sh[0];
+    let mut lsh_rem = vec![EF::ZERO; log_rows];
+    for i in 0..log_rows {
+        lsh_rem[i] = libra_sh[1 + 2 * i].add(libra_sh[1 + 2 * i + 1]);
+    }
+    for round in 0..log_rows {
+        let half = 1usize << (log_rows - 1 - round);
+        let rem_bits = log_rows - 1 - round;
+        let mut suf = EF::ZERO;
+        if rem_bits > 0 {
+            let sc = F(1u64 << (rem_bits - 1));
+            for j in (round + 1)..log_rows {
+                suf = suf.add(lsh_rem[j].scale(sc));
+            }
+        }
+        let mult_rem = F(1u64 << rem_bits);
+
+        let mut y0 = EF::ZERO;
+        let mut y1 = EF::ZERO;
+        let mut y2 = EF::ZERO;
+        for b in 0..half {
+            let i0 = 2 * b;
+            let i1 = i0 + 1;
+            let t0 = shift_t[i0];
+            let t1 = shift_t[i1];
+            let s0 = sigma_cur[i0];
+            let s1 = sigma_cur[i1];
+            y0 = y0.add(t0.mul(s0));
+            y1 = y1.add(t1.mul(s1));
+            y2 = y2.add(t1.add(t1).sub(t0).mul(s1.add(s1).sub(s0)));
+        }
+        let b1 = libra_sh[1 + 2 * round];
+        let b2 = libra_sh[1 + 2 * round + 1];
+        for (t, y_slot) in [&mut y0, &mut y1, &mut y2].into_iter().enumerate() {
+            let tf = EF::from_base(F(t as u64));
+            let g_v = lsh_pref.add(b1.mul(tf)).add(b2.mul(tf.square()));
+            *y_slot = y_slot.add(rho_sh.mul(g_v.scale(mult_rem).add(suf)));
+        }
+
+        let mut coeffs = interp_deg2(y0, y1, y2);
+        if defect == ProofDefect::ShRound && round == 0 {
+            coeffs[0] = coeffs[0].add(EF::ONE);
+        }
+        let send = [coeffs[0], coeffs[2]];
+        sh_sc[round] = send;
+        tr.absorb_efs(&send);
+
+        let c1 = sh_claim.sub(send[0].add(send[0])).sub(send[1]);
+        let ri = tr.squeeze_ef();
+        r_sh[round] = ri;
+        sh_claim = eval_poly_ef(&[send[0], c1, send[1]], ri);
+        lsh_pref = lsh_pref.add(b1.mul(ri)).add(b2.mul(ri.square()));
+
+        let mut nt = Vec::with_capacity(half);
+        let mut ns = Vec::with_capacity(half);
+        for b in 0..half {
+            let i0 = 2 * b;
+            let i1 = i0 + 1;
+            nt.push(shift_t[i0].add(ri.mul(shift_t[i1].sub(shift_t[i0]))));
+            ns.push(sigma_cur[i0].add(ri.mul(sigma_cur[i1].sub(sigma_cur[i0]))));
+        }
+        shift_t = nt;
+        sigma_cur = ns;
+    }
+
+    let sigma_shift = sigma_cur[0];
+    let v_g_sh = eval_libra_sh(&libra_sh, &r_sh);
+    tr.absorb_efs(&[sigma_shift, v_g_sh]);
+
+    // 7. Initial WHIR claim + full weight table w_cur[0..2^m0] (including ALL Libra GKR layers!)
+    let gamma_col = tr.squeeze_ef();
+    let eta = tr.squeeze_ef();
+    let mut sigma_loc = EF::ZERO;
+    let mut gp = EF::ONE;
+    for c in 0..N_COLS {
+        sigma_loc = sigma_loc.add(gp.mul(col_eval[c]));
+        gp = gp.mul(gamma_col);
+    }
+
+    let mut whir_claim = sigma_loc.add(eta.mul(sigma_shift));
+    let mut ep = eta.square();
+    whir_claim = whir_claim.add(ep.mul(h_zc));
+    ep = ep.mul(eta);
+    whir_claim = whir_claim.add(ep.mul(v_g_zc));
+    ep = ep.mul(eta);
+    whir_claim = whir_claim.add(ep.mul(h_sh));
+    ep = ep.mul(eta);
+    whir_claim = whir_claim.add(ep.mul(v_g_sh));
+    for k in 0..gkr_layers {
+        ep = ep.mul(eta);
+        whir_claim = whir_claim.add(ep.mul(gkr_out.h_masks[k]));
+        ep = ep.mul(eta);
+        whir_claim = whir_claim.add(ep.mul(gkr_out.v_masks[k]));
+    }
+
+    let eq_rzc = build_eq_table(&r_zc);
+    let eq_rsh = build_eq_table(&r_sh);
+    let mut col_g = [EF::ONE; N_COLS];
+    for c in 1..N_COLS {
+        col_g[c] = col_g[c - 1].mul(gamma_col);
+    }
+    let mut col_b = [EF::ZERO; N_COLS];
+    let mut bpow = EF::ONE;
+    for j in 0..N_NEXT {
+        col_b[NEXT_COLS[j]] = bpow;
+        bpow = bpow.mul(beta_sh);
+    }
+
+    let mut w_cur = vec![EF::ZERO; 1usize << m0];
+    for r in 0..n_rows {
+        let er = eq_rzc[r];
+        let es = eq_rsh[r].mul(eta);
+        for c in 0..N_COLS {
+            let idx = (c << (log_rows + 1)) | (r << 1);
+            w_cur[idx] = er.mul(col_g[c]).add(es.mul(col_b[c]));
+        }
+    }
+
+    let mut set_slot_w = |slot: usize, w_ef: EF| {
+        let base = 1 | (slot << (m0 - LIBRA_LOG_SLOTS));
+        w_cur[base] = w_ef;
+        w_cur[base | 2] = w_ef.mul(EF::U);
+        w_cur[base | 4] = w_ef.mul(EF::U2);
+    };
+
+    let n_rows_f = F(n_rows as u64);
+    let half_rows_f = F((n_rows / 2) as u64);
+    let mut slot = 0usize;
+    let mut w_h = eta.square();
+    let mut w_v = w_h.mul(eta);
+
+    // ZC Libra weights
+    set_slot_w(slot, w_h.scale(n_rows_f).add(w_v));
+    slot += 1;
+    for i in 0..log_rows {
+        let mut rp = r_zc[i];
+        for _d in 1..=DEG_ZC {
+            set_slot_w(slot, w_h.scale(half_rows_f).add(w_v.mul(rp)));
+            rp = rp.mul(r_zc[i]);
+            slot += 1;
+        }
+    }
+    // SH Libra weights
+    w_h = w_v.mul(eta);
+    w_v = w_h.mul(eta);
+    set_slot_w(slot, w_h.scale(n_rows_f).add(w_v));
+    slot += 1;
+    for i in 0..log_rows {
+        let r1 = r_sh[i];
+        let r2 = r1.square();
+        set_slot_w(slot, w_h.scale(half_rows_f).add(w_v.mul(r1)));
+        set_slot_w(slot + 1, w_h.scale(half_rows_f).add(w_v.mul(r2)));
+        slot += 2;
+    }
+    // GKR4 Libra weights
+    for k in 1..=gkr_layers {
+        let n_vars = 2 * k - 1;
+        let n_scale = F(1u64 << n_vars);
+        let h_scale = F(1u64 << (n_vars - 1));
+        w_h = w_v.mul(eta);
+        w_v = w_h.mul(eta);
+        set_slot_w(slot, w_h.scale(n_scale).add(w_v));
+        slot += 1;
+        for &ri in &gkr_out.r_scs[k - 1] {
+            let mut rp = ri;
+            for _d in 1..=GKR4_DEG {
+                set_slot_w(slot, w_h.scale(h_scale).add(w_v.mul(rp)));
+                rp = rp.mul(ri);
+                slot += 1;
+            }
+        }
+    }
+    debug_assert_eq!(slot, profile.n_libra_total());
+
+    let mut f_cur: Vec<EF> = f0_evals.iter().map(|&v| EF::from_base(v)).collect();
+
+    // 8. Parametric Multi-Round WHIR (`2` rounds for L0a, `3` rounds for L0b!)
+    let mut round_sc: Vec<Vec<[EF; 2]>> = Vec::with_capacity(n_rounds);
+    let mut round_fold_pow: Vec<u64> = Vec::with_capacity(n_rounds);
+    let mut mid_roots: Vec<Digest5> = Vec::with_capacity(n_rounds - 1);
+    let mut mid_ood_y: Vec<EF> = Vec::with_capacity(n_rounds - 1);
+    let mut round_query_pow: Vec<u64> = Vec::with_capacity(n_rounds);
+    let mut tree0_openings: Vec<Tree0Opening> = Vec::new();
+    let mut tree_ef_openings: Vec<Vec<TreeEfOpening>> = Vec::with_capacity(n_rounds - 1);
+
+    let mut cur_tree0 = Some(tree0);
+    let mut cur_tree_ef: Option<Merkle3Tree> = None;
+    let mut cur_f_ef_mono: Option<Vec<EF>> = None;
+
+    for i in 0..n_rounds {
+        let g = geoms[i];
+        let mut r_sc = Vec::with_capacity(g.k);
+        let mut alphas_i = Vec::with_capacity(g.k);
+        let mut fp_nonce = 0u64;
+
+        for s in 0..g.k {
+            // 1 fold PoW per WHIR round at s == 0 (before squeezing alpha_{i,0}!)
+            let pow_bits = if s == 0 { cfg.fold_pow[i] } else { 0 };
+            let (send, nonce, a) = run_fold_sc_step(
+                &mut f_cur,
+                &mut w_cur,
+                &mut whir_claim,
+                &mut tr,
+                pow_bits,
+                defect == ProofDefect::PowFold && i == 0 && s == 0,
+            );
+            r_sc.push(send);
+            if s == 0 {
+                fp_nonce = nonce;
+            }
+            alphas_i.push(a);
+        }
+        round_sc.push(r_sc);
+        round_fold_pow.push(fp_nonce);
+
+        if !g.is_final {
+            let g_next = geoms[i + 1];
+            let mut f_next_mono = f_cur.clone();
+            evals_to_monomials_ef(&mut f_next_mono, g.m_next);
+            let next_tree = build_tree_ef_3ary(
+                &f_next_mono,
+                (i + 1) as u8,
+                g_next.m,
+                g_next.ell,
+                g_next.k,
+                g_next.merkle3_depth,
+                &seed32,
+            );
+            let rt_next = next_tree.root();
+            mid_roots.push(rt_next);
+            tr.absorb_digest(&rt_next);
+
+            let ood_z = tr.squeeze_ef();
+            let ood_pt = pow_vec_ef(ood_z, g.m_next);
+            let mut ood_y = eval_mono_mle(&f_next_mono, &ood_pt);
+            if defect == ProofDefect::OodVal && i == 0 {
+                ood_y = ood_y.add(EF::ONE);
+            }
+            mid_ood_y.push(ood_y);
+            tr.absorb_ef(ood_y);
+
+            let q_pow = if cfg.query_pow[i] > 0 {
+                if defect == ProofDefect::PowQuery && i == 0 {
+                    let mut bad = 0u64;
+                    loop {
+                        let mut chk = tr.clone();
+                        if !chk.check_pow(cfg.query_pow[i], bad) {
+                            tr.advance_pow_unchecked(bad);
+                            break bad;
+                        }
+                        bad += 1;
+                    }
+                } else {
+                    tr.grind_pow(cfg.query_pow[i])
+                }
+            } else {
+                0
+            };
+            round_query_pow.push(q_pow);
+
+            let q_idx = tr.squeeze_indices_raw(g.q, g.tree_h);
+            let gamma_i = tr.squeeze_ef();
+
+            let w_th = F::two_adic_generator(g.tree_h);
+            let mut folded_vals = Vec::with_capacity(g.q);
+
+            if i == 0 {
+                let tw0 = precompute_twiddles(g.m);
+                let t0 = cur_tree0.take().unwrap();
+                for (qi, &leaf_idx) in q_idx.iter().enumerate() {
+                    let (mut vals, salt) = open_tree0_leaf(&f0_mono, g.m, g.ell, g.k, &seed32, leaf_idx, &tw0);
+                    let mut sibs = t0.open(leaf_idx);
+                    let (fv, _) = fold_leaf_base_traced(&vals, leaf_idx, g.log_n, &alphas_i);
+                    if defect == ProofDefect::MerkleLeaf0 && qi == 0 {
+                        vals[0] = vals[0].add(F::ONE);
+                    }
+                    if defect == ProofDefect::MerkleSibling0 && qi == 0 {
+                        sibs[5][1][0] = sibs[5][1][0].add(F::ONE);
+                    }
+                    folded_vals.push(fv);
+                    tree0_openings.push(Tree0Opening { leaf: vals, salt, sibs });
+                }
+                // t0 dropped here!
+            } else {
+                let tw_i = precompute_twiddles(g.m);
+                let ti = cur_tree_ef.take().unwrap();
+                let fm = cur_f_ef_mono.take().unwrap();
+                let mut ops = Vec::with_capacity(g.q);
+                for &leaf_idx in &q_idx {
+                    let (vals, salt) = open_tree_ef_leaf(&fm, i as u8, g.m, g.ell, g.k, &seed32, leaf_idx, &tw_i);
+                    let sibs = ti.open(leaf_idx);
+                    let (fv, _) = fold_leaf_ef_traced(&vals, leaf_idx, g.log_n, &alphas_i);
+                    folded_vals.push(fv);
+                    ops.push(TreeEfOpening { leaf: vals, salt, sibs });
+                }
+                tree_ef_openings.push(ops);
+                // ti & fm dropped here!
+            }
+
+            // Add OOD + query constraints to w_cur and whir_claim
+            let eq_ood = build_eq_table(&ood_pt);
+            let mut gpow = gamma_i;
+            for idx_m in 0..(1 << g.m_next) {
+                w_cur[idx_m] = w_cur[idx_m].add(gpow.mul(eq_ood[idx_m]));
+            }
+            whir_claim = whir_claim.add(gpow.mul(ood_y));
+            gpow = gpow.mul(gamma_i);
+
+            for (j, &leaf_idx) in q_idx.iter().enumerate() {
+                let u_j = w_th.pow(leaf_idx as u64);
+                let eq_u = build_eq_table(&pow_vec_base(u_j, g.m_next));
+                for idx_m in 0..(1 << g.m_next) {
+                    w_cur[idx_m] = w_cur[idx_m].add(gpow.mul(eq_u[idx_m]));
+                }
+                whir_claim = whir_claim.add(gpow.mul(folded_vals[j]));
+                gpow = gpow.mul(gamma_i);
+            }
+
+            cur_tree_ef = Some(next_tree);
+            cur_f_ef_mono = Some(f_next_mono);
+        } else {
+            // Final round!
+            let mut a_final = f_cur.clone();
+            evals_to_monomials_ef(&mut a_final, profile.m_final());
+            tr.absorb_efs(&a_final);
+
+            let mut fin_sc = Vec::with_capacity(profile.m_final());
+            for _ in 0..profile.m_final() {
+                let (send, _, _) =
+                    run_fold_sc_step(&mut f_cur, &mut w_cur, &mut whir_claim, &mut tr, 0, false);
+                fin_sc.push(send);
+            }
+
+            let q_pow = if cfg.query_pow[i] > 0 { tr.grind_pow(cfg.query_pow[i]) } else { 0 };
+            round_query_pow.push(q_pow);
+            let q_idx = tr.squeeze_indices_raw(g.q, g.tree_h);
+
+            let tw_i = precompute_twiddles(g.m);
+            let ti = cur_tree_ef.take().unwrap();
+            let fm = cur_f_ef_mono.take().unwrap();
+            let mut ops = Vec::with_capacity(g.q);
+            for (qi, &leaf_idx) in q_idx.iter().enumerate() {
+                let (vals, salt) = open_tree_ef_leaf(&fm, i as u8, g.m, g.ell, g.k, &seed32, leaf_idx, &tw_i);
+                let mut sibs = ti.open(leaf_idx);
+                if defect == ProofDefect::MerkleSiblingLast && qi == 0 {
+                    sibs[7][0][2] = sibs[7][0][2].add(F::ONE);
+                }
+                ops.push(TreeEfOpening { leaf: vals, salt, sibs });
+            }
+            tree_ef_openings.push(ops);
+
+            return InnerRv32Proof {
+                profile_id: profile_to_id(profile),
+                fold_pow_bits: cfg.fold_pow.clone(),
+                query_pow_bits: cfg.query_pow.clone(),
+                rt0_in,
+                gkr4,
+                h_zc,
+                zc_sc,
+                col_eval,
+                next_eval,
+                v_g_zc,
+                h_sh,
+                sh_sc,
+                sigma_shift,
+                v_g_sh,
+                round_sc,
+                round_fold_pow,
+                mid_roots,
+                mid_ood_y,
+                round_query_pow,
+                a_final,
+                fin_sc,
+                tree0_openings,
+                tree_ef_openings,
+            };
+        }
+    }
+    unreachable!()
+}
+
+// ===================================================================== Independent Native Verifier + Trace Recorder
+
+pub fn verify_inner_rv32(
+    proof: &InnerRv32Proof,
+    stmt: &PublicStatement,
+    cfg: &InnerWhirConfig,
+) -> Result<InnerVerificationTrace, String> {
+    let profile = cfg.profile;
+    if stmt.profile != profile {
+        return Err(format!("stmt profile '{}' != cfg profile '{}'", stmt.profile.name, profile.name));
+    }
+    if proof.profile_id != profile_to_id(profile) {
+        return Err(format!("proof profile_id {} mismatch", proof.profile_id));
+    }
+    if proof.fold_pow_bits != cfg.fold_pow || proof.query_pow_bits != cfg.query_pow {
+        return Err("proof PoW config mismatch vs expected InnerWhirConfig".into());
+    }
+
+    let log_rows = profile.log_rows;
+    let gkr_layers = profile.gkr4_layers();
+    let geoms = profile.round_geoms();
+    let n_rounds = profile.n_rounds;
+
+    if proof.zc_sc.len() != log_rows || proof.sh_sc.len() != log_rows {
+        return Err("ZC/SH sumcheck round count mismatch".into());
+    }
+    if proof.round_sc.len() != n_rounds
+        || proof.round_fold_pow.len() != n_rounds
+        || proof.round_query_pow.len() != n_rounds
+        || proof.mid_roots.len() != n_rounds - 1
+        || proof.mid_ood_y.len() != n_rounds - 1
+        || proof.tree_ef_openings.len() != n_rounds - 1
+        || proof.a_final.len() != profile.final_len()
+        || proof.fin_sc.len() != profile.m_final()
+        || proof.tree0_openings.len() != geoms[0].q
+    {
+        return Err("InnerRv32Proof structural length mismatch".into());
+    }
+
+    // 0. Recompute & verify PROG_HASH_GL16 from ELF stream
+    let (computed_prog_hash, elf_stream_elems, elf_stream_perms) =
+        compute_prog_hash_gl16_traced(stmt.pc_init, &stmt.rom, &stmt.elf_init);
+    if computed_prog_hash != stmt.prog_hash_gl16 {
+        return Err("PROG_HASH_GL16 mismatch against ELF ROM/init".into());
+    }
+
+    let pub_stmt = PubStmtBytes::from_statement(stmt);
+    let pub_stmt_bytes = pub_stmt.to_bytes();
+    let _ = PubStmtBytes::from_bytes(&pub_stmt_bytes)?;
+
+    let mut tr = Gl16Transcript::init_with_trace(true);
+    tr.absorb(&cfg.header_elems());
+    tr.absorb(&pub_stmt.to_transcript_elems());
+    tr.absorb_digest(&proof.rt0_in);
+
+    let mut pow_checks = Vec::with_capacity(2 * n_rounds);
+
+    // 1. Verify Libra-Masked 4-ary 1-Phase GKR-LogUp
+    let gamma_lu = tr.squeeze_ef();
+    let beta_lu = tr.squeeze_ef();
+    let gkr4_out = verify_gkr4_logup(&proof.gkr4, gkr_layers, true, &mut tr)?;
+    let r_row_lu = &gkr4_out.r_leaf[0..log_rows];
+    let r_group: [EF; LOG_GROUPS] = gkr4_out.r_leaf[log_rows..log_rows + LOG_GROUPS].try_into().unwrap();
+
+    // 2. Verify Batched Deg-8 Outer Zerocheck
+    tr.absorb_ef(proof.h_zc);
+    let alpha_air = tr.squeeze_ef();
+    let mut tau = Vec::with_capacity(log_rows);
+    for _ in 0..log_rows {
+        tau.push(tr.squeeze_ef());
+    }
+    let lambda_lu = tr.squeeze_ef();
+    let kappa = tr.squeeze_ef();
+    let rho_zc = tr.squeeze_ef();
+
+    let leaf_target = gkr4_out.p_leaf.add(lambda_lu.mul(gkr4_out.q_leaf));
+    let mut zc_claim = kappa.mul(leaf_target).add(rho_zc.mul(proof.h_zc));
+    let mut r_zc = Vec::with_capacity(log_rows);
+    let mut zc_steps = Vec::with_capacity(log_rows);
+    for round in 0..log_rows {
+        let claim_in = zc_claim;
+        let send = proof.zc_sc[round];
+        tr.absorb_efs(&send);
+        let mut c1 = zc_claim.sub(send[0].add(send[0]));
+        for i in 1..DEG_ZC {
+            c1 = c1.sub(send[i]);
+        }
+        let full_c = vec![
+            send[0], c1, send[1], send[2], send[3], send[4], send[5], send[6], send[7],
+        ];
+        let ri = tr.squeeze_ef();
+        r_zc.push(ri);
+        zc_claim = eval_poly_ef(&full_c, ri);
+        zc_steps.push(SumcheckStepTrace {
+            claim_in,
+            full_coeffs: full_c,
+            challenge: ri,
+            claim_out: zc_claim,
+        });
+    }
+
+    let mut all_out = Vec::with_capacity(N_COLS + N_NEXT + 1);
+    all_out.extend_from_slice(&proof.col_eval);
+    all_out.extend_from_slice(&proof.next_eval);
+    all_out.push(proof.v_g_zc);
+    tr.absorb_efs(&all_out);
+
+    let rc = eval_row_coords(&r_zc);
+    let pub_elf = eval_pub_elf_at_point(stmt, &r_zc, gamma_lu);
+    let pub_row_eval = pub_row_eval_from_elf_and_io(
+        &rc,
+        &pub_elf,
+        pub_stmt.active_pub_in(),
+        pub_stmt.active_pub_out(),
+        &r_zc,
+        gamma_lu,
+    );
+    let eq_tau_val = eval_eq(&tau, &r_zc);
+    let eq_lu_val = eval_eq(r_row_lu, &r_zc);
+    let air_eval = eval_rv32im_air(
+        &rc,
+        &proof.col_eval,
+        &proof.next_eval,
+        &pub_row_eval,
+        stmt.pc_init,
+        stmt.exit_code,
+        alpha_air,
+    );
+    let leaf_eval = eval_rv32im_leaf_combined(
+        &rc,
+        &proof.col_eval,
+        &proof.next_eval,
+        &pub_row_eval,
+        gamma_lu,
+        beta_lu,
+        &r_group,
+        lambda_lu,
+    );
+    let expected_zc = eq_tau_val
+        .mul(air_eval)
+        .add(kappa.mul(eq_lu_val.mul(leaf_eval)))
+        .add(rho_zc.mul(proof.v_g_zc));
+    if zc_claim != expected_zc {
+        return Err("outer batched zerocheck terminal check failed".into());
+    }
+
+    // 3. Verify Deg-2 Outer Shift Sumcheck
+    tr.absorb_ef(proof.h_sh);
+    let beta_sh = tr.squeeze_ef();
+    let rho_sh = tr.squeeze_ef();
+
+    let mut sigma_next = EF::ZERO;
+    let mut bp = EF::ONE;
+    for j in 0..N_NEXT {
+        sigma_next = sigma_next.add(bp.mul(proof.next_eval[j]));
+        bp = bp.mul(beta_sh);
+    }
+    let mut sh_claim = sigma_next.add(rho_sh.mul(proof.h_sh));
+    let mut r_sh = Vec::with_capacity(log_rows);
+    let mut sh_steps = Vec::with_capacity(log_rows);
+    for round in 0..log_rows {
+        let claim_in = sh_claim;
+        let [c0, c2] = proof.sh_sc[round];
+        tr.absorb_efs(&[c0, c2]);
+        let c1 = sh_claim.sub(c0.add(c0)).sub(c2);
+        let ri = tr.squeeze_ef();
+        r_sh.push(ri);
+        sh_claim = eval_poly_ef(&[c0, c1, c2], ri);
+        sh_steps.push(SumcheckStepTrace {
+            claim_in,
+            full_coeffs: vec![c0, c1, c2],
+            challenge: ri,
+            claim_out: sh_claim,
+        });
+    }
+    tr.absorb_efs(&[proof.sigma_shift, proof.v_g_sh]);
+    let t_shift_val = eval_shift_t(&r_zc, &r_sh);
+    let expected_sh = t_shift_val.mul(proof.sigma_shift).add(rho_sh.mul(proof.v_g_sh));
+    if sh_claim != expected_sh {
+        return Err("outer shift sumcheck terminal check failed".into());
+    }
+
+    // 4. Initial WHIR claim (cols + shift + Libra ZC + Libra SH + ALL Libra GKR layers!)
+    let gamma_col = tr.squeeze_ef();
+    let eta = tr.squeeze_ef();
+    let mut sigma_loc = EF::ZERO;
+    let mut gp = EF::ONE;
+    for c in 0..N_COLS {
+        sigma_loc = sigma_loc.add(gp.mul(proof.col_eval[c]));
+        gp = gp.mul(gamma_col);
+    }
+    let mut whir_claim = sigma_loc.add(eta.mul(proof.sigma_shift));
+    let mut ep = eta.square();
+    whir_claim = whir_claim.add(ep.mul(proof.h_zc));
+    ep = ep.mul(eta);
+    whir_claim = whir_claim.add(ep.mul(proof.v_g_zc));
+    ep = ep.mul(eta);
+    whir_claim = whir_claim.add(ep.mul(proof.h_sh));
+    ep = ep.mul(eta);
+    whir_claim = whir_claim.add(ep.mul(proof.v_g_sh));
+    for k in 0..gkr_layers {
+        ep = ep.mul(eta);
+        whir_claim = whir_claim.add(ep.mul(gkr4_out.h_masks[k]));
+        ep = ep.mul(eta);
+        whir_claim = whir_claim.add(ep.mul(gkr4_out.v_masks[k]));
+    }
+
+    // 5. Replay WHIR transcript for all rounds (collecting alphas, ood_z, gammas, q_indices, PoWs)
+    let mut alphas: Vec<Vec<EF>> = Vec::with_capacity(n_rounds);
+    let mut ood_z: Vec<EF> = Vec::with_capacity(n_rounds - 1);
+    let mut gammas: Vec<EF> = Vec::with_capacity(n_rounds - 1);
+    let mut q_indices: Vec<Vec<usize>> = Vec::with_capacity(n_rounds);
+
+    for i in 0..n_rounds {
+        let g = geoms[i];
+        if proof.round_sc[i].len() != g.k {
+            return Err(format!("WHIR R{} sc len {} != {}", i, proof.round_sc[i].len(), g.k));
+        }
+        let mut alphas_i = Vec::with_capacity(g.k);
+        for s in 0..g.k {
+            tr.absorb_efs(&proof.round_sc[i][s]);
+            if s == 0 && cfg.fold_pow[i] > 0 {
+                if !tr.check_pow(cfg.fold_pow[i], proof.round_fold_pow[i]) {
+                    return Err(format!("WHIR R{} fold PoW failed", i));
+                }
+                pow_checks.push(PowCheckTrace {
+                    label: "fold_pow",
+                    round: i,
+                    bits: cfg.fold_pow[i],
+                    nonce: proof.round_fold_pow[i],
+                    state0_out: tr.state[0],
+                });
+            }
+            alphas_i.push(tr.squeeze_ef());
+        }
+        alphas.push(alphas_i);
+
+        if !g.is_final {
+            tr.absorb_digest(&proof.mid_roots[i]);
+            let oz = tr.squeeze_ef();
+            ood_z.push(oz);
+            tr.absorb_ef(proof.mid_ood_y[i]);
+            if cfg.query_pow[i] > 0 {
+                if !tr.check_pow(cfg.query_pow[i], proof.round_query_pow[i]) {
+                    return Err(format!("WHIR R{} query PoW failed", i));
+                }
+                pow_checks.push(PowCheckTrace {
+                    label: "query_pow",
+                    round: i,
+                    bits: cfg.query_pow[i],
+                    nonce: proof.round_query_pow[i],
+                    state0_out: tr.state[0],
+                });
+            }
+            q_indices.push(tr.squeeze_indices_raw(g.q, g.tree_h));
+            gammas.push(tr.squeeze_ef());
+        } else {
+            tr.absorb_efs(&proof.a_final);
+        }
+    }
+
+    let mut alphas_fin = Vec::with_capacity(profile.m_final());
+    for s in 0..profile.m_final() {
+        tr.absorb_efs(&proof.fin_sc[s]);
+        alphas_fin.push(tr.squeeze_ef());
+    }
+    let last_r = n_rounds - 1;
+    if cfg.query_pow[last_r] > 0 {
+        if !tr.check_pow(cfg.query_pow[last_r], proof.round_query_pow[last_r]) {
+            return Err(format!("WHIR R{} final query PoW failed", last_r));
+        }
+        pow_checks.push(PowCheckTrace {
+            label: "query_pow",
+            round: last_r,
+            bits: cfg.query_pow[last_r],
+            nonce: proof.round_query_pow[last_r],
+            state0_out: tr.state[0],
+        });
+    }
+    q_indices.push(tr.squeeze_indices_raw(geoms[last_r].q, geoms[last_r].tree_h));
+    let transcript_perms = tr.take_trace();
+
+    // Build z_full = [alphas[0], ..., alphas[n_rounds-1], alphas_fin]
+    let mut z_full = Vec::with_capacity(profile.m0_in());
+    for a in &alphas {
+        z_full.extend_from_slice(a);
+    }
+    z_full.extend_from_slice(&alphas_fin);
+    debug_assert_eq!(z_full.len(), profile.m0_in());
+
+    // 6. Verify all trees & replay WHIR sumcheck claims + accumulate w_final!
+    let mut round_steps: Vec<Vec<SumcheckStepTrace>> = Vec::with_capacity(n_rounds);
+    let mut query_traces: Vec<Vec<TreeQueryTrace>> = Vec::with_capacity(n_rounds);
+    let mut w_extra = EF::ZERO;
+    let mut z_offset = 0usize;
+
+    for i in 0..n_rounds {
+        let g = geoms[i];
+        z_offset += g.k;
+        let z_suffix = &z_full[z_offset..];
+
+        let mut steps_i = Vec::with_capacity(g.k);
+        for s in 0..g.k {
+            let claim_in = whir_claim;
+            let [c0, c2] = proof.round_sc[i][s];
+            let c1 = whir_claim.sub(c0.add(c0)).sub(c2);
+            let a = alphas[i][s];
+            whir_claim = eval_poly_ef(&[c0, c1, c2], a);
+            steps_i.push(SumcheckStepTrace {
+                claim_in,
+                full_coeffs: vec![c0, c1, c2],
+                challenge: a,
+                claim_out: whir_claim,
+            });
+        }
+        round_steps.push(steps_i);
+
+        let w_th = F::two_adic_generator(g.tree_h);
+        let root_i = if i == 0 { proof.rt0_in } else { proof.mid_roots[i - 1] };
+        let mut q_tr = Vec::with_capacity(g.q);
+
+        if !g.is_final {
+            let gamma_i = gammas[i];
+            let mut sum_s = EF::ZERO;
+            let mut sum_w = EF::ZERO;
+            let mut gpow = gamma_i.square();
+
+            for j in 0..g.q {
+                let idx = q_indices[i][j];
+                let (leaf_digest, leaf_perms, merkle_trits, merkle_perms, folded_val) = if i == 0 {
+                    let op = &proof.tree0_openings[j];
+                    if op.leaf.len() != g.leaf_elems || op.sibs.len() != g.merkle3_depth {
+                        return Err("Tree 0 opening shape mismatch".into());
+                    }
+                    let mut buf = Vec::with_capacity(g.leaf_elems + SALT_ELEMS);
+                    buf.extend_from_slice(&op.leaf);
+                    buf.extend_from_slice(&op.salt);
+                    let (ld, lp) = hash_leaf_traced(&buf);
+                    let (ok, _, mt, mp) = Merkle3Tree::verify_path_traced(root_i, idx, ld, &op.sibs);
+                    if !ok {
+                        return Err(format!("Tree 0 3-ary Merkle path failed at query {}", j));
+                    }
+                    let (fv, _) = fold_leaf_base_traced(&op.leaf, idx, g.log_n, &alphas[i]);
+                    (ld, lp, mt, mp, fv)
+                } else {
+                    let op = &proof.tree_ef_openings[i - 1][j];
+                    if op.leaf.len() != g.leaf_elems || op.sibs.len() != g.merkle3_depth {
+                        return Err(format!("Tree {} opening shape mismatch", i));
+                    }
+                    let mut buf = Vec::with_capacity(g.leaf_elems * 3 + SALT_ELEMS);
+                    for &v in &op.leaf {
+                        buf.extend_from_slice(&v.0);
+                    }
+                    buf.extend_from_slice(&op.salt);
+                    let (ld, lp) = hash_leaf_traced(&buf);
+                    let (ok, _, mt, mp) = Merkle3Tree::verify_path_traced(root_i, idx, ld, &op.sibs);
+                    if !ok {
+                        return Err(format!("Tree {} 3-ary Merkle path failed at query {}", i, j));
+                    }
+                    let (fv, _) = fold_leaf_ef_traced(&op.leaf, idx, g.log_n, &alphas[i]);
+                    (ld, lp, mt, mp, fv)
+                };
+
+                let u_j = w_th.pow(idx as u64);
+                let eq_u = eval_eq(&pow_vec_base(u_j, g.m_next), z_suffix);
+                sum_s = sum_s.add(gpow.mul(folded_val));
+                sum_w = sum_w.add(gpow.mul(eq_u));
+                gpow = gpow.mul(gamma_i);
+
+                q_tr.push(TreeQueryTrace {
+                    round: i,
+                    query_pos: j,
+                    leaf_idx: idx,
+                    leaf_digest,
+                    leaf_perms,
+                    merkle_trits,
+                    merkle_perms,
+                    folded_val,
+                    u_j,
+                });
+            }
+
+            let w_ood = gamma_i.mul(eval_eq(&pow_vec_ef(ood_z[i], g.m_next), z_suffix));
+            w_extra = w_extra.add(w_ood).add(sum_w);
+            whir_claim = whir_claim.add(gamma_i.mul(proof.mid_ood_y[i])).add(sum_s);
+        } else {
+            // Final tree check: every opened leaf folds to a_final(u_j)
+            let ops = &proof.tree_ef_openings[i - 1];
+            if ops.len() != g.q {
+                return Err(format!("Final tree opening count {} != {}", ops.len(), g.q));
+            }
+            for j in 0..g.q {
+                let idx = q_indices[i][j];
+                let op = &ops[j];
+                if op.leaf.len() != g.leaf_elems || op.sibs.len() != g.merkle3_depth {
+                    return Err(format!("Final tree opening shape mismatch at query {}", j));
+                }
+                let mut buf = Vec::with_capacity(g.leaf_elems * 3 + SALT_ELEMS);
+                for &v in &op.leaf {
+                    buf.extend_from_slice(&v.0);
+                }
+                buf.extend_from_slice(&op.salt);
+                let (ld, lp) = hash_leaf_traced(&buf);
+                let (ok, _, mt, mp) = Merkle3Tree::verify_path_traced(root_i, idx, ld, &op.sibs);
+                if !ok {
+                    return Err(format!("Final tree 3-ary Merkle path failed at query {}", j));
+                }
+                let (fv, _) = fold_leaf_ef_traced(&op.leaf, idx, g.log_n, &alphas[i]);
+                let u_j = w_th.pow(idx as u64);
+                let a_eval = eval_poly_at_base(&proof.a_final, u_j);
+                if fv != a_eval {
+                    return Err(format!("Final tree fold != a_final(u_j) at query {}", j));
+                }
+                q_tr.push(TreeQueryTrace {
+                    round: i,
+                    query_pos: j,
+                    leaf_idx: idx,
+                    leaf_digest: ld,
+                    leaf_perms: lp,
+                    merkle_trits: mt,
+                    merkle_perms: mp,
+                    folded_val: fv,
+                    u_j,
+                });
+            }
+        }
+        query_traces.push(q_tr);
+    }
+
+    // Final sumcheck steps
+    let mut fin_steps = Vec::with_capacity(profile.m_final());
+    for s in 0..profile.m_final() {
+        let claim_in = whir_claim;
+        let [c0, c2] = proof.fin_sc[s];
+        let c1 = whir_claim.sub(c0.add(c0)).sub(c2);
+        let a = alphas_fin[s];
+        whir_claim = eval_poly_ef(&[c0, c1, c2], a);
+        fin_steps.push(SumcheckStepTrace {
+            claim_in,
+            full_coeffs: vec![c0, c1, c2],
+            challenge: a,
+            claim_out: whir_claim,
+        });
+    }
+
+    // 7. Terminal WHIR equation
+    let w0_val = eval_w0_rv32im(
+        profile,
+        &z_full,
+        &r_zc,
+        &r_sh,
+        &gkr4_out.r_scs,
+        gamma_col,
+        beta_sh,
+        eta,
+    );
+    let w_final_val = w0_val.add(w_extra);
+    let f_fin_val = eval_mono_mle(&proof.a_final, &alphas_fin);
+    if whir_claim != w_final_val.mul(f_fin_val) {
+        return Err("WHIR terminal equation whir_claim != w_final * f_fin failed".into());
+    }
+
+    let query_perms: usize = query_traces
+        .iter()
+        .flat_map(|v| v.iter())
+        .map(|q| q.leaf_perms.len() + q.merkle_perms.len())
+        .sum();
+    let total_dm_gl16_perms = elf_stream_perms.len() + transcript_perms.len() + query_perms;
+
+    Ok(InnerVerificationTrace {
+        profile,
+        pub_stmt,
+        pub_stmt_bytes,
+        elf_stream_elems,
+        elf_stream_perms,
+        transcript_perms,
+        gkr4: gkr4_out,
+        pow_checks,
+        zc_steps,
+        sh_steps,
+        round_steps,
+        fin_steps,
+        pub_elf,
+        pub_row_eval,
+        tau,
+        r_zc,
+        r_sh,
+        alphas,
+        alphas_fin,
+        ood_z,
+        gammas,
+        q_indices,
+        query_traces,
+        w0_val,
+        w_final_val,
+        f_fin_val,
+        total_dm_gl16_perms,
+    })
+}
+
+// ===================================================================== Guest Loader (`fibonacci`, `rollup_transfer`, `sha256_preimage`)
+
+pub fn default_guests_dir() -> std::path::PathBuf {
+    std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("../../rv32im/guests/build")
+}
+
+pub fn load_guest_instance(
+    which: &str,
+    profile_override: Option<InnerProfile>,
+) -> (crate::elf::ElfImage, crate::emu::ExecutionTrace, PublicStatement, Vec<[F; N_COLS]>) {
+    use crate::elf::ElfImage;
+    use crate::emu::{emulate_elf, pack_sha256_witness};
+    use crate::rv32im_air::build_rv32im_trace;
+
+    let (elf_name, pub_in, priv_wit, default_prof): (&str, Vec<u32>, Vec<u32>, InnerProfile) = match which {
+        "fib" | "fibonacci" => ("fibonacci.elf", vec![10], vec![], InnerProfile::L0A_M16),
+        "rollup" | "rollup_transfer" => (
+            "rollup_transfer.elf",
+            vec![100_000, 50_000, 25_000, 10_000, 50, 10_000],
+            vec![3, 0, 1, 10_000, 1, 2, 20_000, 2, 3, 5_000],
+            InnerProfile::L0A_M16,
+        ),
+        "sha256" | "sha256_preimage" => (
+            "sha256_preimage.elf",
+            vec![],
+            pack_sha256_witness(b"abc"),
+            InnerProfile::L0B_M20,
+        ),
+        other => panic!("unknown guest '{}': expected 'fib', 'rollup', or 'sha256'", other),
+    };
+
+    let profile = profile_override.unwrap_or(default_prof);
+    let path = default_guests_dir().join(elf_name);
+    let elf = ElfImage::from_file(&path).unwrap_or_else(|e| panic!("load {}: {}", path.display(), e));
+    let exec = emulate_elf(&elf, &pub_in, &priv_wit, 100_000)
+        .unwrap_or_else(|e| panic!("emulate {}: {}", elf_name, e));
+    assert_eq!(exec.exit_code, 0, "{} exited with {}", elf_name, exec.exit_code);
+
+    // Extra NIST FIPS 180-4 digest sanity check for sha256_preimage("abc")
+    if elf_name == "sha256_preimage.elf" {
+        let expected_abc: [u32; 8] = [
+            0xba7816bf, 0x8f01cfea, 0x414140de, 0x5dae2223,
+            0xb00361a3, 0x96177a9c, 0xb410ff61, 0xf20015ad,
+        ];
+        for (i, &w) in expected_abc.iter().enumerate() {
+            assert_eq!(exec.pub_outputs.get(&(i as u32)), Some(&w), "SHA-256('abc') word {} mismatch", i);
+        }
+    }
+
+    let ctx = [F(0x1111_2222_3333), F(0x4444_5555_6666), F(0x7777_8888_9999), F(0xaaaa_bbbb_cccc)];
+    let stmt = PublicStatement::from_elf_and_io(
+        &elf,
+        profile,
+        &pub_in,
+        &exec.pub_outputs,
+        exec.exit_code,
+        ctx,
+    )
+    .unwrap();
+    let trace = build_rv32im_trace(&elf, &exec, &stmt);
+    (elf, exec, stmt, trace)
+}
+
+// ===================================================================== Comprehensive Test Suite
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::rv32im_air::{verify_trace_direct, verify_zerocheck_degree, C_PC};
+    use std::time::Instant;
+
+    #[test]
+    fn test_l0a_fibonacci_and_rollup_degree_and_zk_blinding() {
+        for prog in ["fib", "rollup"] {
+            let (_elf, exec, stmt, trace) = load_guest_instance(prog, Some(InnerProfile::L0A_M16));
+            verify_trace_direct(&trace, &stmt).expect("direct trace verify failed");
+            verify_zerocheck_degree(&trace, &stmt).expect("zerocheck degree audit failed");
+
+            let cfg = InnerWhirConfig::dev_pow8(InnerProfile::L0A_M16);
+            let tp = Instant::now();
+            let proof1 = prove_inner_rv32(&trace, &stmt, 0x1111_2222_3333_4444, &cfg, ProofDefect::None);
+            let prove_ms = tp.elapsed().as_secs_f64() * 1000.0;
+
+            let raw = proof1.to_bytes();
+            let dec = InnerRv32Proof::from_bytes(&raw).expect("from_bytes failed");
+            assert_eq!(proof1, dec);
+
+            let tv = Instant::now();
+            let vt1 = verify_inner_rv32(&dec, &stmt, &cfg).expect("honest L0a verify failed");
+            let verify_ms = tv.elapsed().as_secs_f64() * 1000.0;
+
+            eprintln!(
+                "[L0a-M16 {} dev8] cycles={} rom={} init={} | proof={} B | prove={:.1} ms | verify={:.2} ms | perms={}",
+                prog, exec.steps.len(), stmt.rom.len(), stmt.elf_init.len(),
+                raw.len(), prove_ms, verify_ms, vt1.total_dm_gl16_perms,
+            );
+
+            // Critic 1 Full B1-B3 ZK Blinding Test!
+            // Prove the EXACT SAME ELF + witness with a second fresh seed and verify:
+            //   1. Layer-0 (pl0, ql0, pr0, qr0) are ALL completely different!
+            //   2. Even the RATIONAL RATIOS pl0/ql0, pr0/qr0, AND ql0/qr0 are completely different!
+            //      (Proving neither the left-half rational sum NOR the denominator ratio leaks!)
+            //   3. Every GKR4 layer's Libra h_mask, v_mask, and sumcheck polynomial is randomized!
+            //   4. Tree roots, col_eval, next_eval, ZC/SH sumchecks, and a_final are all randomized!
+            let proof2 = prove_inner_rv32(&trace, &stmt, 0x9999_8888_7777_6666, &cfg, ProofDefect::None);
+            let vt2 = verify_inner_rv32(&proof2, &stmt, &cfg).expect("seed2 verify failed");
+
+            assert_ne!(proof1.rt0_in, proof2.rt0_in);
+            assert_ne!(proof1.mid_roots, proof2.mid_roots);
+            assert_ne!(proof1.gkr4.pl0, proof2.gkr4.pl0, "ZK FAIL: pl0 leaked!");
+            assert_ne!(proof1.gkr4.ql0, proof2.gkr4.ql0, "ZK FAIL: ql0 leaked!");
+            assert_ne!(proof1.gkr4.pr0, proof2.gkr4.pr0, "ZK FAIL: pr0 leaked!");
+            assert_ne!(proof1.gkr4.qr0, proof2.gkr4.qr0, "ZK FAIL: qr0 leaked!");
+
+            // Check rational ratios pl0/ql0, pr0/qr0, ql0/qr0!
+            let ratio_l1 = proof1.gkr4.pl0.mul(proof1.gkr4.ql0.inv());
+            let ratio_l2 = proof2.gkr4.pl0.mul(proof2.gkr4.ql0.inv());
+            assert_ne!(ratio_l1, ratio_l2, "ZK FAIL: pl0/ql0 ratio is deterministic (unblinded)!");
+            let ratio_r1 = proof1.gkr4.pr0.mul(proof1.gkr4.qr0.inv());
+            let ratio_r2 = proof2.gkr4.pr0.mul(proof2.gkr4.qr0.inv());
+            assert_ne!(ratio_r1, ratio_r2, "ZK FAIL: pr0/qr0 ratio is deterministic (unblinded)!");
+            let den_ratio1 = proof1.gkr4.ql0.mul(proof1.gkr4.qr0.inv());
+            let den_ratio2 = proof2.gkr4.ql0.mul(proof2.gkr4.qr0.inv());
+            assert_ne!(den_ratio1, den_ratio2, "ZK FAIL: ql0/qr0 denominator ratio leaked!");
+
+            // Check Libra GKR4 sumcheck polynomials are completely independent
+            for k in 0..InnerProfile::L0A_M16.gkr4_layers() {
+                assert_ne!(proof1.gkr4.layers[k].h_mask, proof2.gkr4.layers[k].h_mask);
+                assert_ne!(proof1.gkr4.layers[k].v_mask, proof2.gkr4.layers[k].v_mask);
+                assert_ne!(proof1.gkr4.layers[k].sc_polys[0], proof2.gkr4.layers[k].sc_polys[0]);
+            }
+            assert_ne!(proof1.h_zc, proof2.h_zc);
+            assert_ne!(proof1.zc_sc[0], proof2.zc_sc[0]);
+            assert_ne!(proof1.h_sh, proof2.h_sh);
+            assert_ne!(proof1.sh_sc[0], proof2.sh_sc[0]);
+            assert_ne!(proof1.col_eval, proof2.col_eval);
+            assert_ne!(proof1.next_eval, proof2.next_eval);
+            assert_ne!(proof1.a_final, proof2.a_final);
+            assert_eq!(vt1.total_dm_gl16_perms, vt2.total_dm_gl16_perms);
+        }
+    }
+
+    #[test]
+    fn test_l0b_sha256_preimage_4810_cycles() {
+        let (_elf, exec, stmt, trace) = load_guest_instance("sha256", Some(InnerProfile::L0B_M20));
+        assert_eq!(exec.steps.len(), 4810, "expected 4,810 cycles for sha256_preimage('abc')");
+        verify_trace_direct(&trace, &stmt).expect("L0b direct trace verify failed");
+
+        let cfg = InnerWhirConfig::dev_pow8(InnerProfile::L0B_M20);
+        let tp = Instant::now();
+        let proof = prove_inner_rv32(&trace, &stmt, 0xCAFE_BABE_1234_5678, &cfg, ProofDefect::None);
+        let prove_ms = tp.elapsed().as_secs_f64() * 1000.0;
+
+        let raw = proof.to_bytes();
+        let dec = InnerRv32Proof::from_bytes(&raw).expect("L0b from_bytes failed");
+        assert_eq!(proof, dec);
+
+        let tv = Instant::now();
+        let vt = verify_inner_rv32(&dec, &stmt, &cfg).expect("honest L0b sha256 verify failed");
+        let verify_ms = tv.elapsed().as_secs_f64() * 1000.0;
+
+        assert_eq!(vt.profile, InnerProfile::L0B_M20);
+        assert_eq!(vt.gkr4.layers, 8);
+        assert_eq!(vt.alphas.len(), 3);
+        assert_eq!(vt.query_traces.len(), 3);
+
+        // Quick tamper check on L0b (final tree + OOD + pub_out)
+        {
+            let mut bad_stmt = stmt.clone();
+            bad_stmt.pub_outputs[0].1 ^= 1;
+            assert!(verify_inner_rv32(&dec, &bad_stmt, &cfg).is_err());
+        }
+        {
+            let mut bad = proof.clone();
+            bad.mid_ood_y[1] = bad.mid_ood_y[1].add(EF::ONE);
+            assert!(verify_inner_rv32(&bad, &stmt, &cfg).is_err());
+        }
+        {
+            let mut bad = proof.clone();
+            bad.tree_ef_openings[1][0].sibs[10][0][0] =
+                bad.tree_ef_openings[1][0].sibs[10][0][0].add(F::ONE);
+            assert!(verify_inner_rv32(&bad, &stmt, &cfg).is_err());
+        }
+
+        eprintln!(
+            "[L0b-M20 sha256 dev8] cycles={} rom={} init={} | proof={} B | prove={:.1} ms | verify={:.2} ms | perms={}",
+            exec.steps.len(), stmt.rom.len(), stmt.elf_init.len(),
+            raw.len(), prove_ms, verify_ms, vt.total_dm_gl16_perms,
+        );
+    }
+
+    #[test]
+    fn test_16_adversarial_proof_defects_and_trace_mutations() {
+        let (_elf, _exec, stmt, trace) = load_guest_instance("rollup", Some(InnerProfile::L0A_M16));
+        let cfg = InnerWhirConfig::dev_pow8(InnerProfile::L0A_M16);
+        let proof = prove_inner_rv32(&trace, &stmt, 42, &cfg, ProofDefect::None);
+        assert!(verify_inner_rv32(&proof, &stmt, &cfg).is_ok());
+
+        // 1-6: Statement tampers
+        {
+            let mut s = stmt.clone();
+            s.prog_hash_gl16[0] = s.prog_hash_gl16[0].add(F::ONE);
+            assert!(verify_inner_rv32(&proof, &s, &cfg).is_err(), "defect 1: PROG_HASH_GL16");
+        }
+        {
+            let mut s = stmt.clone();
+            s.pc_init = s.pc_init.wrapping_add(4);
+            assert!(verify_inner_rv32(&proof, &s, &cfg).is_err(), "defect 2: pc_init");
+        }
+        {
+            let mut s = stmt.clone();
+            s.exit_code = 1;
+            assert!(verify_inner_rv32(&proof, &s, &cfg).is_err(), "defect 3: exit_code");
+        }
+        {
+            let mut s = stmt.clone();
+            s.pub_outputs[0].1 = s.pub_outputs[0].1.wrapping_add(1);
+            assert!(verify_inner_rv32(&proof, &s, &cfg).is_err(), "defect 4: pub_out");
+        }
+        {
+            let mut s = stmt.clone();
+            s.ctx[0] = s.ctx[0].add(F::ONE);
+            assert!(verify_inner_rv32(&proof, &s, &cfg).is_err(), "defect 5: ctx");
+        }
+        // 6-13: Proof defect injections via prover
+        for (label, def) in [
+            ("GkrSumcheck", ProofDefect::GkrSumcheck),
+            ("GkrLayer0ZeroDenom", ProofDefect::GkrLayer0ZeroDenom),
+            ("GkrChildBoundary", ProofDefect::GkrChildBoundary),
+            ("GkrLibraMaskEval", ProofDefect::GkrLibraMaskEval),
+            ("ZcRound", ProofDefect::ZcRound),
+            ("AirCol", ProofDefect::AirCol),
+            ("ShRound", ProofDefect::ShRound),
+            ("PowFold", ProofDefect::PowFold),
+            ("PowQuery", ProofDefect::PowQuery),
+            ("OodVal", ProofDefect::OodVal),
+            ("MerkleLeaf0", ProofDefect::MerkleLeaf0),
+            ("MerkleSibling0", ProofDefect::MerkleSibling0),
+            ("MerkleSiblingLast", ProofDefect::MerkleSiblingLast),
+        ] {
+            let bad = prove_inner_rv32(&trace, &stmt, 42, &cfg, def);
+            assert!(
+                verify_inner_rv32(&bad, &stmt, &cfg).is_err(),
+                "adversarial ProofDefect '{}' was wrongly accepted!",
+                label
+            );
+        }
+
+        // 14-16: Direct witness trace mutations (PC corruption, register value corruption, broken B2 pair!)
+        {
+            let mut bad_tr = trace.clone();
+            bad_tr[5][C_PC] = bad_tr[5][C_PC].add(F(4));
+            assert!(verify_trace_direct(&bad_tr, &stmt).is_err(), "mutated PC accepted by direct trace");
+            let bad_p = prove_inner_rv32(&bad_tr, &stmt, 42, &cfg, ProofDefect::None);
+            assert!(verify_inner_rv32(&bad_p, &stmt, &cfg).is_err(), "mutated PC proof accepted!");
+        }
+        {
+            let mut bad_tr = trace.clone();
+            bad_tr[10][crate::rv32im_air::C_NEW_RD] = bad_tr[10][crate::rv32im_air::C_NEW_RD].add(F::ONE);
+            assert!(verify_trace_direct(&bad_tr, &stmt).is_err(), "mutated NEW_RD accepted");
+            let bad_p = prove_inner_rv32(&bad_tr, &stmt, 42, &cfg, ProofDefect::None);
+            assert!(verify_inner_rv32(&bad_p, &stmt, &cfg).is_err(), "mutated NEW_RD proof accepted!");
+        }
+        {
+            // Tamper a_final directly on serialized proof
+            let mut bad_p = proof.clone();
+            bad_p.a_final[0] = bad_p.a_final[0].add(EF::ONE);
+            assert!(verify_inner_rv32(&bad_p, &stmt, &cfg).is_err(), "tampered a_final accepted!");
+        }
+    }
+}

@@ -2,12 +2,13 @@
 //   - Hardened `DM-GL16` Poseidon2 (`t = 16, r = 11, c = 5`, `R_F = 8, R_P = 26`, S-box `x^7`)
 //   - Exact `M_E^{-1} = (1/175) * ((5 I_4 - J_4) ⊗ circ(-4, 3, -11, 17))`
 //   - Exact Sherman-Morrison `M_I^{-1}` (`1/40959` closed form, 0 scalar muls for lanes 1..15!)
-//   - 6-Row `DM-GL16` Engine (`PERM_START` + 4 `is_full2` rows w/ 1-hot `f0..f3` + 1 `is_part` row for all 26 partial rounds!)
-//   - 8 EF Registers (`R0..R7`) + Direct-VLIW Parallel `RAM LOAD(R1/R2/R5/R0)/STORE(R0/R5)`
-//     + 1-cycle fused `BF_STEP`/`MAC`/`ADD`/`SUB`/`MUL` + `ROT_LO`/`SWAP_HI` + `DM_ABSORB`/`DM_FEEDFWD`
-//     + `SET_SCALAR` + `RANGE_36` + `PUB_CONSUME` + `LOOP_DEC` + `HALT`
-//   - Analytic `init` (`0..1023`) + `tail` (`N-1024..N-1`) windows: `2,048` EF RAM init/final + full `4,096` `T_U12` supply
-//   - Boot window (`1024..2047`): hashes `N_ROM = 660` ROM instructions into `S[0..5] == REC_CPU_ROM_HASH[0..5]` at `BOOT_END_ROW = 2047`
+//   - 6-Row `DM-GL16` Engine (`PERM_START` / `MERKLE3_STEP` / `bootP` + 4 `is_full2` rows w/ 1-hot `f0..f3` + 1 `is_part` row for all 26 partial rounds!)
+//   - 8 EF Registers (`R0..R7`) + Direct-VLIW Parallel `RAM LOAD(R1/R2)/STORE(R0)`
+//     + 1-cycle fused `BF_STEP`/`MAC`/`ADD`/`SUB`/`MUL` + `ROT_6` + `SET_R0`/`ADV_EF` + `NOP`/`ASSERT_ZERO`/`ASSERT_EQ_PTR0`
+//     + `PERM_START`/`DM_ABSORB`/`MERKLE3_STEP`/`SET_SCALAR` + `RANGE_36`/`PUB_CONSUME`/`LOOP_DEC`/`HALT`
+//   - Analytic `isTbl` (`0..2047`) window: `2,048` EF RAM init/final + full `4,096` `T_U12` supply
+//   - `ROM_EMIT4` Boot window (`2048..3071`, `128` blocks x `8` rows): hashes `N_ROM = 1,408` ROM instructions
+//     (ascending `PC = 1..1408`) into `S[0..4] == REC_CPU_ROM_HASH[0..4]` at `EXEC_START_ROW = 3072`
 //   - Zerocheck-Batched 4-Fraction GKR-LogUp Leaf (`m_0..m_3` deg 1, `d_0..d_3` strictly deg 1 -> `eq_leaf*(P + lam*Q)` deg 5 <= 9!)
 import {
   P, INV_2, fMod, fAdd, fSub, fMul, fInv,
@@ -24,16 +25,15 @@ export const R_P = 26;
 export const N_COLS = 64;
 export const N_NEXT = 32;
 export const DEG_ZC = 9;
-export const DEFAULT_LOG_ROWS = 15; // 32,768 rows (also supports 14 = 16,384 and 12 = 4,096 for toy traces)
-export const N_ROM = 577;           // PC = 1..577 (64 boot blocks x 10 absorb w/ 1 overlap = 640 words -> 1,024 rows exact, lands on PC=1!)
-export const BOOT_RATE = 10;
-export const BOOT_BLOCKS = 64;
+export const DEFAULT_LOG_ROWS = 15; // 32,768 rows (also supports 12 = 4,096 for toy tests, 16 = 65,536 for IVC Hop 1)
+export const BOOT_BLOCKS = 128;
+export const N_ROM = BOOT_BLOCKS * RATE; // 1,408 instructions (PC = 1..1408), 128 blocks x 8 rows = 1,024 rows exact!
 export const BOOT_START_ROW = 2048;
 export const BOOT_END_ROW = 3071;
 export const EXEC_START_ROW = 3072;
 
-export const DOMAIN_ROM = 0x524543435055524fn; // "RECCPURO"
-export const DOMAIN_NODE_3 = 0x524543334e4f4433n;
+export const DOMAIN_ROM = 0x524543435055524fn;    // "RECCPURO"
+export const DOMAIN_NODE_3 = 0x524543334e4f4433n; // "REC3NOD3"
 
 export const TAG_ROM = 1n;
 export const TAG_RAM = 2n;
@@ -83,7 +83,7 @@ export const COL = {
   //   is_full2: T[0..15] = 32..47, f0..f3 = 48..51
   //   is_part : y[0..24] = 32..56
   //   is_cpu  :
-  S0: 32, S1: 33, RB0: 34, RB1: 35, RB2: 36,
+  S0: 32, S1: 33, RB0: 34, RB1: 35, F3_V0: 35, TAG12: 36,
   MEM_LD: 37, MEM_ST: 38, USE_PTR1: 39, INC_PTR: 40, IMM: 41,
   F1_A: 42, F1_V0: 43, F1_V1: 44, F1_V2: 45, F1_TS: 46,
   F2_A: 47, F2_V0: 48, F2_V1: 49, F2_V2: 50, F2_TS: 51,
@@ -101,22 +101,22 @@ export const LD_REG = {R1: 0, R2: 1};
 export const ST_REG = {R0: 0};
 
 export const OP = {
-  MAC:         {cls: 0, s0: 0, s1: 0}, // R0 += R1*R2 (shares 1 E3_MUL with MUL & BF_STEP!)
-  ADD:         {cls: 0, s0: 1, s1: 0},
-  SUB:         {cls: 0, s0: 0, s1: 1},
-  MUL:         {cls: 0, s0: 1, s1: 1},
-  NOP:         {cls: 1, s0: 0, s1: 0},
-  BF_STEP:     {cls: 1, s0: 1, s1: 0}, // R0 = (R1+R2) + (R3*R4[0])*(R1-R2)
-  ROT_6:       {cls: 1, s0: 0, s1: 1}, // (R0,R3,R4,R5,R6,R7) <- (R7,R0,R3,R4,R5,R6)
-  SET_R0:      {cls: 1, s0: 1, s1: 1}, // R0 <- (imm, 0, 0) (VLIW-compatible with LOAD/STORE!)
-  PERM_START:  {cls: 2, s0: 0, s1: 0},
-  DM_ABSORB:   {cls: 2, s0: 1, s1: 0},
-  DM_FEEDFWD:  {cls: 2, s0: 0, s1: 1},
-  SET_SCALAR:  {cls: 2, s0: 1, s1: 1}, // (rb0,rb1): 00=idx, 10=lc, 01=ptr0, 11=ptr1
-  RANGE_36:    {cls: 3, s0: 0, s1: 0},
-  PUB_CONSUME: {cls: 3, s0: 1, s1: 0},
-  LOOP_DEC:    {cls: 3, s0: 0, s1: 1},
-  HALT:        {cls: 3, s0: 1, s1: 1}, // Hardcoded at PC = 0!
+  MAC:          {cls: 0, s0: 0, s1: 0}, // R0 += R1*R2 (VLIW LOAD/STORE)
+  ADD:          {cls: 0, s0: 1, s1: 0}, // R0 = R1 + R2 (VLIW LOAD/STORE)
+  SUB:          {cls: 0, s0: 0, s1: 1}, // R0 = R1 - R2 (VLIW LOAD/STORE)
+  MUL:          {cls: 0, s0: 1, s1: 1}, // R0 = R1 * R2 (VLIW LOAD/STORE)
+  NOP:          {cls: 1, s0: 0, s1: 0}, // rb1=0: NOP (VLIW LOAD/STORE); rb1=1: ASSERT_ZERO (usePtr1=0) / ASSERT_EQ_PTR0 (usePtr1=1)
+  BF_STEP:      {cls: 1, s0: 1, s1: 0}, // R0 = (R1+R2) + (R3*R4[0])*(R1-R2) (VLIW LOAD/STORE)
+  ROT_6:        {cls: 1, s0: 0, s1: 1}, // (R0,R3,R4,R5,R6,R7) <- (R7,R0,R3,R4,R5,R6)
+  SET_R0:       {cls: 1, s0: 1, s1: 1}, // rb0=0: R0 <- (imm,0,0) (VLIW LOAD R1/STORE); rb0=1: ADV_EF (witness R0_next, VLIW LOAD R2/STORE)
+  PERM_START:   {cls: 2, s0: 0, s1: 0}, // S_next = M_E(S), enter perm_step=1, is_full2=1
+  DM_ABSORB:    {cls: 2, s0: 1, s1: 0}, // S[0..8] += R5..R7 (also computes final Davies-Meyer feedforward S[0..4] += R5_R6[0..4]!)
+  MERKLE3_STEP: {cls: 2, s0: 0, s1: 1}, // Fused 6-row/level 3-ary DM Merkle step (folded feedforward + mux + save R5_R6 + ptr0/ptr1 + M_E)
+  SET_SCALAR:   {cls: 2, s0: 1, s1: 1}, // (rb0,rb1): 00=idx, 10=lc, 01=ptr0, 11=ptr1 <- imm
+  RANGE_36:     {cls: 3, s0: 0, s1: 0}, // R0[0] = l0 + 2^12*l1 + 2^24*l2 via 3x T_U12
+  PUB_CONSUME:  {cls: 3, s0: 1, s1: 0}, // emit (TAG_PUB, idx, R0[0]), idx++
+  LOOP_DEC:     {cls: 3, s0: 0, s1: 1}, // if lc==0 then pc++ else lc--, pc=imm
+  HALT:         {cls: 3, s0: 1, s1: 1}, // Hardcoded at PC = 0!
 };
 
 export function packInstr({
@@ -288,31 +288,34 @@ export function dmGl16Permute(input) {
   return st;
 }
 
-// romWords is 1-indexed (PC = 1..N_ROM): romWords[pc - 1]
+// 3-ary Davies-Meyer compression (matches dm_gl16.rs::compress3 w/ hardened R_P = 26):
+// x = [c0(5), c1(5), c2(5), DOMAIN_NODE_3], out[i] = P_16(x)[i] + x[i] for i = 0..4
+export function compress3(c0, c1, c2) {
+  const x = [...c0, ...c1, ...c2, DOMAIN_NODE_3];
+  const s = dmGl16Permute(x);
+  return [0, 1, 2, 3, 4].map((i) => fAdd(s[i], x[i]));
+}
+
+// romWords is 1-indexed (PC = 1..N_ROM): romWords[pc - 1], add-into-rate sponge (128 blocks x 11 = 1,408 words)
 export function computeRomHash(romWords, nRom = N_ROM) {
-  if (nRom !== 577) throw new Error(`nRom must be 577 for 64-block decrementing boot`);
+  if (nRom !== N_ROM) throw new Error(`nRom must be ${N_ROM} for 128-block ROM_EMIT4 boot`);
   let st = new Array(16).fill(0n);
   st[11] = DOMAIN_ROM;
-  let pc = nRom;
   for (let blk = 0; blk < BOOT_BLOCKS; blk++) {
-    for (let j = 0; j < BOOT_RATE; j++) {
-      const w = pc - 1 < romWords.length ? romWords[pc - 1] : packInstr({op: OP.NOP});
-      const s0 = st[0];
-      for (let k = 0; k < 9; k++) st[k] = st[k + 1];
-      st[9] = fAdd(s0, w);
-      pc--;
+    for (let j = 0; j < RATE; j++) {
+      const idx = blk * RATE + j;
+      const w = idx < romWords.length ? romWords[idx] : packInstr({op: OP.NOP});
+      st[j] = fAdd(st[j], w);
     }
     st = dmGl16Permute(st);
-    pc++; // bootPerm increments pc by +1 -> net -9/block -> 577 - 64*9 = 1!
   }
   return st.slice(0, 5);
 }
 
 // ========================================================================= Analytic Row Indicators
-// ZERO lo10_1, ZERO hi12_1, ZERO eqBootLast, ZERO eqCpuEnd!
 //   0..2047        (2,048 rows) : isTbl     (2,048 RAM_INIT/FINAL + full 4,096 T_U12: F0=clk, F3=clk+2048!)
-//   2048..3071     (1,024 rows) : isBootWin (64 blocks x 16 rows: 10 dec-absorb + 1 inc-perm_start + 5 perm -> PC 577 -> 1!)
-//   3072..N-1      (N-3072 rows): isExecWin (eqExecStart=row 3072 checks S[0..4]==romHash & PC==1; HALT at PC=0 wraps to row 0!)
+//   2048..3071     (1,024 rows) : isBootWin (128 blocks x 8 rows: sub=0,1 ROM_EMIT4, sub=2 BOOT_PERM_EMIT3, sub=3..7 perm -> 1,408 ROM words!)
+//   3072..N-1      (N-3072 rows): isExecWin (eqExecStart=row 3072 checks S[0..4]==romHash & PC==1 & LC==0; HALT at PC=0 wraps to row 0!)
 export function evalRowIndicators(rZc) {
   const L = rZc.length;
   const one = efOne();
@@ -343,15 +346,15 @@ export function evalRowIndicators(rZc) {
   const eqBootStart = efMul(lo10_0, isBootWin);            // row 2048
   const eqExecStart = efMul(lo10_0, isExecStartWin);       // row 3072
 
-  return {clk, isTbl, isBootWin, isExecWin, eqBootStart, eqExecStart};
+  return {clk, r0: rZc[0], r1: rZc[1], isTbl, isBootWin, isExecWin, eqBootStart, eqExecStart};
 }
 
 // ========================================================================= Exact AIR Evaluator (JS Reference)
 // Matches CashVM `buildRecCpuAirBlob()` 100% bit-for-bit (forward Horner accumulation: acc = acc * alpha + c_i).
-export function evalRecCpuAir(rZc, col, nxt, romHash, alphaAir, {nRom = N_ROM} = {}) {
+export function evalRecCpuAir(rZc, col, nxt, romHash, alphaAir) {
   const one = efOne();
   const om = (x) => efSub(one, x);
-  const {clk, isTbl, isBootWin, isExecWin, eqBootStart, eqExecStart} = evalRowIndicators(rZc);
+  const {clk, r0, r1, isTbl, isBootWin, isExecWin, eqBootStart, eqExecStart} = evalRowIndicators(rZc);
 
   const cs = [];
   const push = (v) => cs.push(v);
@@ -379,7 +382,7 @@ export function evalRecCpuAir(rZc, col, nxt, romHash, alphaAir, {nRom = N_ROM} =
   for (const cf of [cAlu, cBf, cDm, cSum]) push(efMul(cf, efSub(cf, one)));
   push(efMul(om(isExec), cSum));
 
-  // Precompute Boot & Execution sub-selectors (needed by merged Group 2b `anyPerm` right after Group 2!)
+  // Precompute Boot (`128 x 8` analytic mod-8) & Execution sub-selectors
   const s0 = col[COL.S0], s1 = col[COL.S1];
   const rb0 = col[COL.RB0], rb1 = col[COL.RB1];
   const memLd = col[COL.MEM_LD], memSt = col[COL.MEM_ST];
@@ -388,26 +391,40 @@ export function evalRecCpuAir(rZc, col, nxt, romHash, alphaAir, {nRom = N_ROM} =
   const isMem = efAdd(memLd, memSt);
 
   const isBootCpu = efMul(isBootWin, isCpu);
-  const bootAbs   = efMul(isBootCpu, s0);
-  const bootPerm  = efSub(isBootCpu, bootAbs);
+  const bootP     = efMul(isBootCpu, r1);                  // sub = 2 (BOOT_PERM_EMIT3)
+  const bootAB    = efSub(isBootCpu, bootP);               // sub = 0, 1 (ROM_EMIT4_A/B)
+  const bootB     = efMul(bootAB, r0);                     // sub = 1 (ROM_EMIT4_B)
+  const bootA     = efSub(bootAB, bootB);                  // sub = 0 (ROM_EMIT4_A)
 
   const sub11 = efMul(s0, s1);
   const sub10 = efSub(s0, sub11);
   const sub01 = efSub(s1, sub11);
   const sub00 = efAdd(efSub(efSub(one, s0), s1), sub11);
 
-  const opRot    = efMul(cBf, sub01);
-  const opAbsorb = efMul(cDm, sub10);
-  const opFeed   = efMul(cDm, sub01);
-  const opSetSc  = efMul(cDm, sub11);
-  const opAF     = efAdd(opAbsorb, opFeed);
-  const opPerm   = efSub(efSub(cDm, opAF), opSetSc);
-  const opPub    = efMul(cSys, sub10);
-  const opLoop   = efMul(cSys, sub01);
-  const opHalt   = efMul(cSys, sub11);
-  const opRange  = efSub(efSub(efSub(cSys, opPub), opLoop), opHalt);
+  const opRot     = efMul(cBf, sub01);
+  const opAbsorb  = efMul(cDm, sub10);
+  const opM3      = efMul(cDm, sub01);
+  const opSetSc   = efMul(cDm, sub11);
+  const opPerm    = efSub(efSub(efSub(cDm, opAbsorb), opM3), opSetSc);
+  const opPub     = efMul(cSys, sub10);
+  const opLoop    = efMul(cSys, sub01);
+  const opHalt    = efMul(cSys, sub11);
+  const opRange   = efSub(efSub(efSub(cSys, opPub), opLoop), opHalt);
 
-  // ---------------- Group 2: DM-GL16 Full-Round Mode (41) + Merged PERM_START (19, reusing M_E^{-1}(nxt)!) ----------------
+  // MERKLE3_STEP child mux x[0..15] (deg <= 2 in col! Shared by Group 2b and Group 6 R5_R6 save)
+  const t0 = dtB0, t1 = dtB1, t01 = efAdd(t0, t1);
+  const m3X = new Array(16);
+  for (let j = 0; j < 5; j++) {
+    const cur = efAdd(col[j], col[20 + j]);
+    const sb0 = col[COL.F1_A + j];
+    const sb1 = col[COL.F2_A + j];
+    m3X[j]      = efAdd(cur, efMul(t01, efSub(sb0, cur)));
+    m3X[5 + j]  = efAdd(sb0, efAdd(efMul(t0, efSub(cur, sb0)), efMul(t1, efSub(sb1, sb0))));
+    m3X[10 + j] = efAdd(sb1, efMul(t1, efSub(cur, sb1)));
+  }
+  m3X[15] = efFromBase(DOMAIN_NODE_3);
+
+  // ---------------- Group 2: DM-GL16 Full-Round Mode (41) + Merged Group 2b anyPerm (19) ----------------
   const f0 = col[48], f1 = col[49], f2 = col[50], f3 = col[51];
   for (const fk of [f0, f1, f2, f3]) push(efMul(isFull2, efMul(fk, efSub(fk, one))));
   push(efMul(isFull2, efSub(efAdd(efAdd(f0, f1), efAdd(f2, f3)), one)));
@@ -435,9 +452,18 @@ export function evalRecCpuAir(rZc, col, nxt, romHash, alphaAir, {nRom = N_ROM} =
     push(efMul(isFull2, efSub(sbox7EF(efAdd(MT[i], rcB)), MeInvNxt[i])));
   }
 
-  // Group 2b: Merged PERM_START (bootPerm + opPerm: 19 constraints, algebraically S == M_E^{-1}(S_next)!)
-  const anyPerm = efAdd(bootPerm, opPerm);
-  for (let i = 0; i < 16; i++) push(efMul(anyPerm, efSub(col[i], MeInvNxt[i])));
+  // Group 2b: Merged PERM_START + BOOT_PERM_EMIT3 + MERKLE3_STEP (19 constraints, reuses M_E^{-1}(S_next)!)
+  const w0 = col[COL.INSTR_PACK], w1 = col[COL.F1_V0], w2 = col[COL.F2_V0], w3 = col[COL.F3_V0];
+  const bootPDelta = [w0, w1, w2];
+  const anyPerm = efAdd(efAdd(bootP, opPerm), opM3);
+  for (let i = 0; i < 16; i++) {
+    let c = efAdd(
+      efMul(anyPerm, efSub(col[i], MeInvNxt[i])),
+      efMul(opM3, efSub(m3X[i], col[i])),
+    );
+    if (i >= 8 && i <= 10) c = efAdd(c, efMul(bootP, bootPDelta[i - 8]));
+    push(c);
+  }
   push(efMul(anyPerm, efSub(nxt[COL.PERM_STEP], one)));
   push(efMul(anyPerm, efSub(nxt[COL.IS_FULL2], one)));
   push(efMul(anyPerm, nxt[COL.IS_PART]));
@@ -461,8 +487,7 @@ export function evalRecCpuAir(rZc, col, nxt, romHash, alphaAir, {nRom = N_ROM} =
     push(efMul(isPart, efSub(efSub(nxt[i], sSm), efScale(st[i], 1n << BigInt(i - 1)))));
   }
 
-  // ---------------- Group 4: Single Contiguous Table Window (0..2047) & Boot Start (26 constraints) ----------------
-  // 7 isTbl-factored constraints (F1_V0..F1_TS merged with opRange/opPub in Group 6!)
+  // ---------------- Group 4: Single Contiguous Table Window (0..2047) & Boot Start (24 constraints) ----------------
   push(efMul(isTbl, efSub(col[COL.PC], clk)));
   push(efMul(isTbl, efSub(col[COL.F1_A], clk)));
   push(efMul(isTbl, efSub(col[COL.F2_A], col[COL.F1_A])));
@@ -471,42 +496,43 @@ export function evalRecCpuAir(rZc, col, nxt, romHash, alphaAir, {nRom = N_ROM} =
   push(efMul(isTbl, efSub(col[COL.M1], one)));
   push(efMul(isTbl, efAdd(col[COL.M2], one)));
 
-  // 19 eqBootStart-factored constraints (row 2048: PC = 577!)
+  // 17 eqBootStart-factored constraints (row 2048: S[0..10]=0, S[11]=DOMAIN_ROM, S[12..15]=0, nonCpu=0)
   for (let c = 0; c < 16; c++) {
     const target = c === 11 ? efSub(col[c], efFromBase(DOMAIN_ROM)) : col[c];
     push(efMul(eqBootStart, target));
   }
-  push(efMul(eqBootStart, efSub(col[COL.PC], efFromBase(BigInt(nRom)))));
   push(efMul(eqBootStart, nonCpu));
-  push(efMul(eqBootStart, col[COL.LOOP_CNT]));
 
-  // ---------------- Group 5: 16-Row-Per-Block Boot Window + Merged nonCpu M0..M3 (25 constraints) ----------------
-  // (s0 booleanity merged with isExec in Group 6 via (isBootCpu + isExec) * s0 * (s0 - 1) == 0!)
-  push(efMul(efAdd(nonCpu, bootPerm), col[COL.M0]));
-  const gM123 = efAdd(nonCpu, isBootCpu);
-  push(efMul(gM123, col[COL.M1]));
-  push(efMul(gM123, col[COL.M2]));
-  push(efMul(gM123, col[COL.M3]));
+  // ---------------- Group 5: 128x8 ROM_EMIT4 Boot Window + nonCpu M0..M3 + eqExecStart (17 constraints) ----------------
+  // 4 M0..M3 zeros (nonCpu on M0..M2, nonCpu+bootP on M3)
+  push(efMul(nonCpu, col[COL.M0]));
+  push(efMul(nonCpu, col[COL.M1]));
+  push(efMul(nonCpu, col[COL.M2]));
+  push(efMul(efAdd(nonCpu, bootP), col[COL.M3]));
 
-  // 11 bootAbs-factored (S[0..8]<-S[1..9], S[9]<-S[0]+instr_pack, lc++; pc-- merged into unified PC!)
-  for (let k = 0; k < 9; k++) push(efMul(bootAbs, efSub(nxt[k], col[k + 1])));
-  push(efMul(bootAbs, efSub(nxt[9], efAdd(col[0], col[COL.INSTR_PACK]))));
-  push(efMul(bootAbs, efSub(nxt[COL.LOOP_CNT], efAdd(col[COL.LOOP_CNT], one))));
+  // 5 isBootCpu-factored constraints: analytic PC = 11*blk + 1 + 4*r0 + 8*r1 (scaled x8), F1..F3_A, TAG12==1
+  const pc8Err = efAddBase(
+    efSub(
+      efScale(col[COL.PC], 8n),
+      efAdd(efScale(clk, 11n), efAdd(efScale(r0, 21n), efScale(r1, 42n))),
+    ),
+    22520n,
+  );
+  push(efMul(isBootCpu, pc8Err));
+  push(efMul(isBootCpu, efSub(efSub(col[COL.F1_A], col[COL.PC]), one)));
+  push(efMul(isBootCpu, efSub(efSub(col[COL.F2_A], col[COL.PC]), efFromBase(2n))));
+  push(efMul(isBootCpu, efSub(efSub(col[COL.F3_A], col[COL.PC]), efFromBase(3n))));
+  push(efMul(isBootCpu, efSub(col[COL.TAG12], one)));
 
-  // 2 bootPerm-factored (lc == 10, lc_next == 0)
-  push(efMul(bootPerm, efSub(col[COL.LOOP_CNT], efFromBase(BigInt(BOOT_RATE)))));
-  push(efMul(bootPerm, nxt[COL.LOOP_CNT]));
-
-  // 8 eqExecStart-factored (row 3072: S[0..4]==romHash, nonCpu==0, pc==1, lc==0!)
+  // 8 eqExecStart-factored constraints (row 3072: S[0..4]==romHash, nonCpu==0, pc==1, lc==0)
   for (let k = 0; k < 5; k++) push(efMul(eqExecStart, efSub(col[k], efFromBase(romHash[k]))));
   push(efMul(eqExecStart, nonCpu));
   push(efMul(eqExecStart, efSub(col[COL.PC], one)));
   push(efMul(eqExecStart, col[COL.LOOP_CNT]));
 
-  // ---------------- Group 6: Razor-Sharp Direct-VLIW 8-EF-Reg Execution + Unified Transitions (96 constraints) ----------------
-  // 13 execution/boot constraints: (isBootCpu+isExec)*s0*(s0-1) + 12 isExec-factored (10 bools + memLd*memSt + instrPack)
-  push(efMul(efAdd(isBootCpu, isExec), efMul(s0, efSub(s0, one))));
-  for (const v of [s1, rb0, rb1, memLd, memSt, usePtr1, incPtr, dtB0, dtB1, dtB2]) {
+  // ---------------- Group 6: Direct-VLIW Execution + MERKLE3_STEP + ADV_EF + ASSERT_ZERO + Unified Transitions (79 constraints) ----------------
+  // 13 isExec-factored: 11 bools (s0..dtB2) + memLd*memSt + instrPack
+  for (const v of [s0, s1, rb0, rb1, memLd, memSt, usePtr1, incPtr, dtB0, dtB1, dtB2]) {
     push(efMul(isExec, efMul(v, efSub(v, one))));
   }
   push(efMul(isExec, efMul(memLd, memSt)));
@@ -522,19 +548,20 @@ export function evalRecCpuAir(rZc, col, nxt, romHash, alphaAir, {nRom = N_ROM} =
   );
   push(efMul(isExec, efSub(col[COL.INSTR_PACK], packExp)));
 
-  // 1 conflict guard: (cDm + cSys + opRot) * isMem == 0
-  push(efMul(efAdd(efAdd(cDm, cSys), opRot), isMem));
-
-  // 4 Execution LogUp numerators
+  // 8 guards + LogUp numerators + global TAG12/F3_V0 invariants
   const execLd  = efMul(isExec, memLd);
   const execSt  = efMul(isExec, memSt);
   const execMem = efAdd(execLd, execSt);
+  push(efMul(efAdd(efAdd(cDm, cSys), opRot), isMem));
+  push(efMul(opM3, efMul(t0, t1)));
+  push(efMul(efAdd(isTbl, isExec), efSub(efAdd(col[COL.TAG12], efAdd(col[COL.M1], col[COL.M2])), efFromBase(2n))));
+  push(efMul(efAdd(efAdd(isTbl, execMem), opRange), col[COL.F3_V0]));
   push(efAdd(efMul(isExec, col[COL.M0]), efSub(isExec, opHalt)));
   push(efAdd(efAdd(efMul(isExec, col[COL.M1]), execMem), efAdd(opRange, opPub)));
   push(efAdd(efSub(efMul(isExec, col[COL.M2]), execMem), opRange));
   push(efAdd(efAdd(efMul(isExec, col[COL.M3]), execMem), opRange));
 
-  // 4 RAM address & timestamp constraints
+  // 7 RAM address, timestamp & value constraints
   const ptrVal = efAdd(efMul(om(usePtr1), col[COL.PTR0]), efMul(usePtr1, col[COL.PTR1]));
   const memAddr = efAdd(ptrVal, imm);
   push(efMul(execMem, efSub(col[COL.F1_A], memAddr)));
@@ -545,8 +572,6 @@ export function evalRecCpuAir(rZc, col, nxt, romHash, alphaAir, {nRom = N_ROM} =
     efAdd(efScale(dtB0, 4096n), efAdd(efScale(dtB1, 8192n), efScale(dtB2, 16384n))),
   );
   push(efMul(execMem, efSub(efSub(clk, col[COL.F1_TS]), dtRecon)));
-
-  // 3 merged RAM value constraints (LOAD: f2_v == f1_v; STORE: f2_v == R0 -> execMem*f2_v - execLd*f1_v - execSt*R0 == 0!)
   for (let L = 0; L < 3; L++) {
     push(efSub(efSub(efMul(execMem, col[COL.F2_V0 + L]), efMul(execLd, col[COL.F1_V0 + L])), efMul(execSt, col[L])));
   }
@@ -562,11 +587,15 @@ export function evalRecCpuAir(rZc, col, nxt, romHash, alphaAir, {nRom = N_ROM} =
   const rw = [0, 1, 2].map((L) => efMul(R3[L], R4_0));
   const Pbf = e3MulEF(diff12, rw);
 
-  // Unified R0, R1, R2 WITH DM_ABSORB, DM_FEEDFWD, and OP_ROT_6 ALL merged in! (9 constraints)
-  //   gateR0  = isExec - opPerm (covers ALU/BF/RAM/SYS + DM_ABSORB/FEEDFWD + OP_ROT_6!)
-  //   gateR12 = gateR0 (identical! R1 & R2 preserved on opRot, updated by LOAD / DM_ABSORB / DM_FEEDFWD)
-  const gateR0  = efSub(isExec, opPerm);
-  const gateR12 = gateR0;
+  // Unified R0, R1, R2 WITH ALU, BF_STEP, ROT_6, SET_R0, ADV_EF, DM_ABSORB, LOAD, AND ROM_EMIT4 bootA/bootB! (9 constraints)
+  //   gateR0  = isExec - opPerm - opM3 + bootAB (also equals gateMode!)
+  //   opAdv   = cBf * sub11 * rb0 (leaves R0_next unconstrained for witness EF load!)
+  const gateR0  = efAdd(efSub(efSub(isExec, opPerm), opM3), bootAB);
+  const s11Rb0  = efMul(sub11, rb0);
+  const s11Imm  = efSub(sub11, s11Rb0);
+  const opAdv   = efMul(cBf, s11Rb0);
+  const gateR0R = efSub(gateR0, opAdv);
+  const bootAW  = [w0, w1, w2];
   for (let L = 0; L < 3; L++) {
     const r1p2 = efAdd(R1[L], R2[L]);
     const r1m2 = diff12[L];
@@ -577,55 +606,77 @@ export function evalRecCpuAir(rZc, col, nxt, romHash, alphaAir, {nRom = N_ROM} =
     );
     const dBf = efAdd(
       efAdd(efMul(sub10, efSub(efAdd(r1p2, Pbf[L]), R0[L])), efMul(sub01, efSub(col[26 + L], R0[L]))),
-      efMul(sub11, efSub(immL, R0[L])),
+      efMul(s11Imm, efSub(immL, R0[L])),
     );
-    const delta = efAdd(efAdd(efMul(cAlu, dAlu), efMul(cBf, dBf)), efMul(opAF, col[20 + L]));
-    push(efSub(efMul(gateR0, efSub(nxt[L], R0[L])), delta));
+    const delta = efAdd(
+      efAdd(efMul(cAlu, dAlu), efMul(cBf, dBf)),
+      efAdd(efMul(opAbsorb, col[20 + L]), efMul(bootA, bootAW[L])),
+    );
+    push(efSub(efMul(gateR0R, efSub(nxt[L], R0[L])), delta));
   }
   const wLdR2 = efMul(execLd, rb0);
   const wLdR1 = efSub(execLd, wLdR2);
   for (let L = 0; L < 3; L++) {
-    const dmTerm = efMul(L < 2 ? opAF : opAbsorb, col[23 + L]);
-    push(efSub(efSub(efMul(gateR12, efSub(nxt[3 + L], col[3 + L])), efMul(wLdR1, efSub(col[COL.F1_V0 + L], col[3 + L]))), dmTerm));
+    let bootTerm = efZero();
+    if (L === 0) bootTerm = efMul(bootA, w3);
+    else if (L === 1) bootTerm = efMul(bootB, w0);
+    else bootTerm = efMul(bootB, w1);
+    push(efSub(
+      efSub(efMul(gateR0, efSub(nxt[3 + L], col[3 + L])), efMul(wLdR1, efSub(col[COL.F1_V0 + L], col[3 + L]))),
+      efAdd(efMul(opAbsorb, col[23 + L]), bootTerm),
+    ));
   }
   for (let L = 0; L < 3; L++) {
-    const dmTerm = efMul(opAbsorb, col[26 + L]);
-    push(efSub(efSub(efMul(gateR12, efSub(nxt[6 + L], col[6 + L])), efMul(wLdR2, efSub(col[COL.F1_V0 + L], col[6 + L]))), dmTerm));
+    let bootTerm = efZero();
+    if (L === 0) bootTerm = efMul(bootB, w2);
+    else if (L === 1) bootTerm = efMul(bootB, w3);
+    push(efSub(
+      efSub(efMul(gateR0, efSub(nxt[6 + L], col[6 + L])), efMul(wLdR2, efSub(col[COL.F1_V0 + L], col[6 + L]))),
+      efAdd(efMul(opAbsorb, col[26 + L]), bootTerm),
+    ));
   }
 
-  // Unified R3, R4 WITH OP_ROT_6 + DM_ABSORB/FEEDFWD + bootAbs ALL merged in! (6 constraints)
-  //   R3_next = R0 on opRot; R4_next = R3 on opRot
-  push(efSub(efMul(gateR0, efSub(nxt[9], col[9])), efMul(opRot, efSub(col[0], col[9]))));
-  const gateS10_14 = efAdd(gateR0, bootAbs);
-  for (let L = 1; L < 3; L++) {
-    push(efSub(efMul(gateS10_14, efSub(nxt[9 + L], col[9 + L])), efMul(opRot, efSub(col[L], col[9 + L]))));
+  // Unified R3, R4 (6 constraints: covers bootAB preservation + OP_ROT_6!)
+  for (let L = 0; L < 3; L++) {
+    push(efSub(efMul(gateR0, efSub(nxt[9 + L], col[9 + L])), efMul(opRot, efSub(col[L], col[9 + L]))));
   }
   for (let L = 0; L < 3; L++) {
-    push(efSub(efMul(gateS10_14, efSub(nxt[12 + L], col[12 + L])), efMul(opRot, efSub(col[9 + L], col[12 + L]))));
+    push(efSub(efMul(gateR0, efSub(nxt[12 + L], col[12 + L])), efMul(opRot, efSub(col[9 + L], col[12 + L]))));
   }
 
-  // Unified R5, R6, R7 WITH OP_ROT_6 + nonCpu + isBootCpu + opPerm/Abs/Feed ALL merged in! (9 constraints)
-  //   (1 - isTbl)*(nxt[R_k] - col[R_k]) - opRot*(col[R_{k-1}] - col[R_k]) == 0
+  // Unified R5, R6, R7 WITH OP_ROT_6 + MERKLE3_STEP x[0..4] save into R5_R6! (9 constraints)
   const omTbl = om(isTbl);
   for (let L = 0; L < 3; L++) {
-    push(efSub(efMul(omTbl, efSub(nxt[20 + L], col[20 + L])), efMul(opRot, efSub(col[12 + L], col[20 + L]))));
+    push(efSub(
+      efSub(efMul(omTbl, efSub(nxt[20 + L], col[20 + L])), efMul(opRot, efSub(col[12 + L], col[20 + L]))),
+      efMul(opM3, efSub(m3X[L], col[20 + L])),
+    ));
   }
   for (let i = 23; i < 29; i++) {
-    push(efSub(efMul(omTbl, efSub(nxt[i], col[i])), efMul(opRot, efSub(col[i - 3], col[i]))));
+    let c = efSub(efMul(omTbl, efSub(nxt[i], col[i])), efMul(opRot, efSub(col[i - 3], col[i])));
+    if (i < 25) c = efSub(c, efMul(opM3, efSub(m3X[i - 20], col[i])));
+    push(c);
   }
 
-  // Unified F1_V0..F1_TS + OP_PUB_CONSUME + OP_RANGE_36 (10 constraints total!)
-  //   (isTbl + opRange + opPub) * F1_V0 - opPub * R0[0] == 0
-  //   (isTbl + opRange + opPub) * F1_V1..F1_TS == 0
-  //   opPub * (F1_A - IDX) == 0
-  const gTblRngPub = efAdd(efAdd(isTbl, opRange), opPub);
-  push(efSub(efMul(gTblRngPub, col[COL.F1_V0]), efMul(opPub, R0[0])));
-  for (const c of [COL.F1_V1, COL.F1_V2, COL.F1_TS]) push(efMul(gTblRngPub, col[c]));
+  // ASSERT_ZERO / ASSERT_EQ_PTR0 (3 constraints: opAssertZ = cBf * rb1; rb1=0 on all other cBf ops!)
+  const opAssertZ = efMul(cBf, rb1);
+  push(efMul(opAssertZ, efSub(R0[0], efMul(usePtr1, col[COL.PTR0]))));
+  push(efMul(opAssertZ, R0[1]));
+  push(efMul(opAssertZ, R0[2]));
+
+  // Unified F1_V0..F1_TS + OP_PUB_CONSUME + isBootCpu F1_V1..F1_TS (5 constraints)
+  const gTRP = efAdd(efAdd(isTbl, opRange), opPub);
+  const gTRPB = efAdd(gTRP, isBootCpu);
+  push(efSub(efMul(gTRP, col[COL.F1_V0]), efMul(opPub, R0[0])));
+  for (const c of [COL.F1_V1, COL.F1_V2, COL.F1_TS]) push(efMul(gTRPB, col[c]));
   push(efMul(opPub, efSub(col[COL.F1_A], col[COL.IDX])));
 
+  // OP_RANGE_36 + isBootCpu F2_V1..F2_TS (5 constraints)
   const r36Recon = efAdd(col[COL.F1_A], efAdd(efScale(col[COL.F2_A], 4096n), efScale(col[COL.F3_A], 16777216n)));
   push(efMul(opRange, efSub(R0[0], r36Recon)));
-  for (const c of [COL.F2_V0, COL.F2_V1, COL.F2_V2, COL.F2_TS]) push(efMul(opRange, col[c]));
+  push(efMul(opRange, col[COL.F2_V0]));
+  const gRngB = efAdd(opRange, isBootCpu);
+  for (const c of [COL.F2_V1, COL.F2_V2, COL.F2_TS]) push(efMul(gRngB, col[c]));
 
   // OP_LOOP_DEC (5 constraints)
   const invLc = col[COL.F1_V0], lcZero = col[COL.F1_V1];
@@ -637,18 +688,17 @@ export function evalRecCpuAir(rZc, col, nxt, romHash, alphaAir, {nRom = N_ROM} =
   const loopNxtPc = efAdd(efMul(lcZero, efAdd(col[COL.PC], one)), efMul(omLcZ, imm));
   push(efMul(opLoop, efSub(nxt[COL.PC], loopNxtPc)));
 
-  // Unified mode (3 constraints)
-  const gateMode = efAdd(efSub(isExec, opPerm), bootAbs);
-  push(efMul(gateMode, nxt[COL.PERM_STEP]));
-  push(efMul(gateMode, nxt[COL.IS_FULL2]));
-  push(efMul(gateMode, nxt[COL.IS_PART]));
+  // Unified mode (3 constraints; gateMode === gateR0!)
+  push(efMul(gateR0, nxt[COL.PERM_STEP]));
+  push(efMul(gateR0, nxt[COL.IS_FULL2]));
+  push(efMul(gateR0, nxt[COL.IS_PART]));
 
-  // Unified OP_HALT + PC + 4 scalar transitions (6 constraints; opHalt included in sPc so PC==0 => nxt[PC]==0!)
+  // Unified OP_HALT + PC + 4 scalar transitions (6 constraints; uses isExecWin directly!)
   push(efMul(opHalt, col[COL.PC]));
-  const gatePc = efAdd(efSub(efSub(isExec, opLoop), opHalt), bootPerm);
-  push(efAdd(efSub(efMul(efAdd(efAdd(efAdd(nonCpu, gatePc), bootAbs), opHalt), efSub(nxt[COL.PC], col[COL.PC])), gatePc), bootAbs));
+  const gatePcInc = efSub(efSub(isExec, opLoop), opHalt);
+  const gateExNoLoop = efSub(isExecWin, opLoop);
+  push(efSub(efMul(gateExNoLoop, efSub(nxt[COL.PC], col[COL.PC])), gatePcInc));
 
-  // Direct 3-MUL opSetSc scalar selector (ZERO rb00..rb11!)
   const setRb1 = efMul(opSetSc, rb1);
   const setRb0 = efMul(opSetSc, rb0);
   const wSc11 = efMul(setRb1, rb0);
@@ -657,23 +707,28 @@ export function evalRecCpuAir(rZc, col, nxt, romHash, alphaAir, {nRom = N_ROM} =
   const wSc00 = efSub(efSub(opSetSc, setRb0), wSc01);
 
   push(efSub(
-    efSub(efMul(gateMode, efSub(nxt[COL.IDX], col[COL.IDX])), opPub),
+    efSub(efMul(gateR0, efSub(nxt[COL.IDX], col[COL.IDX])), opPub),
     efMul(wSc00, efSub(imm, col[COL.IDX])),
   ));
-  const gateLc = efSub(efAdd(nonCpu, isExec), opLoop);
   push(efSub(
-    efMul(gateLc, efSub(nxt[COL.LOOP_CNT], col[COL.LOOP_CNT])),
+    efMul(gateExNoLoop, efSub(nxt[COL.LOOP_CNT], col[COL.LOOP_CNT])),
     efMul(wSc10, efSub(imm, col[COL.LOOP_CNT])),
   ));
-  const gatePtr = efAdd(nonCpu, isExec);
   const execInc = efMul(execMem, incPtr);
+  const tritVal = efAdd(t0, efScale(t1, 2n));
   push(efSub(
-    efSub(efMul(gatePtr, efSub(nxt[COL.PTR0], col[COL.PTR0])), efMul(execInc, om(usePtr1))),
-    efMul(wSc01, efSub(imm, col[COL.PTR0])),
+    efSub(
+      efSub(efMul(isExecWin, efSub(nxt[COL.PTR0], col[COL.PTR0])), efMul(execInc, om(usePtr1))),
+      efMul(wSc01, efSub(imm, col[COL.PTR0])),
+    ),
+    efMul(opM3, efMul(tritVal, col[COL.PTR1])),
   ));
   push(efSub(
-    efSub(efMul(gatePtr, efSub(nxt[COL.PTR1], col[COL.PTR1])), efMul(execInc, usePtr1)),
-    efMul(wSc11, efSub(imm, col[COL.PTR1])),
+    efSub(
+      efSub(efMul(isExecWin, efSub(nxt[COL.PTR1], col[COL.PTR1])), efMul(execInc, usePtr1)),
+      efMul(wSc11, efSub(imm, col[COL.PTR1])),
+    ),
+    efMul(opM3, efScale(col[COL.PTR1], 2n)),
   ));
 
   let acc = efZero();
@@ -683,7 +738,7 @@ export function evalRecCpuAir(rZc, col, nxt, romHash, alphaAir, {nRom = N_ROM} =
 
 // ========================================================================= Zerocheck-Batched 4-Fraction GKR Leaf
 export function evalRecCpuLeaf(rZc, col, gamma, beta, lam) {
-  const {isTbl} = evalRowIndicators(rZc);
+  const {isTbl, isBootWin} = evalRowIndicators(rZc);
   const g1 = gamma;
   const g2 = efSq(g1);
   const g3 = efMul(g2, g1);
@@ -691,7 +746,7 @@ export function evalRecCpuLeaf(rZc, col, gamma, beta, lam) {
   const g5 = efMul(g4, g1);
 
   const m0 = col[COL.M0], m1 = col[COL.M1], m2 = col[COL.M2], m3 = col[COL.M3];
-  const tag12 = efSub(efFromBase(2n), efAdd(m1, m2));
+  const tag12 = col[COL.TAG12];
 
   const d0 = efSub(beta, efAdd(
     efAdd(efFromBase(1n), efScale(isTbl, 3n)),
@@ -711,7 +766,10 @@ export function evalRecCpuLeaf(rZc, col, gamma, beta, lam) {
       efAdd(efMul(g4, col[COL.F2_V2]), efMul(g5, col[COL.F2_TS])),
     ),
   ));
-  const d3 = efSub(beta, efAdd(efFromBase(4n), efMul(g1, col[COL.F3_A])));
+  const d3 = efSub(beta, efAdd(
+    efSub(efFromBase(4n), efScale(isBootWin, 3n)),
+    efAdd(efMul(g1, col[COL.F3_A]), efMul(g2, col[COL.F3_V0])),
+  ));
 
   const d01 = efMul(d0, d1);
   const d23 = efMul(d2, d3);
@@ -726,9 +784,9 @@ export function evalRecCpuLeaf(rZc, col, gamma, beta, lam) {
 
 // IN 3 evaluator output: {airV, leafEqComb = eq(r_leaf, r_zc) * (P + lam * Q)}
 // Plus full Zerocheck terminal = eq(tau, r_zc) * airV + gammaLeaf * leafEqComb (when tau & gammaLeaf supplied)
-export function evalRecCpuCombined(rZc, rLeaf, col, nxt, romHash, chals, {tau = null, nRom = N_ROM} = {}) {
+export function evalRecCpuCombined(rZc, rLeaf, col, nxt, romHash, chals, {tau = null} = {}) {
   const {alphaAir, gamma, beta, lam, gammaLeaf} = chals;
-  const air = evalRecCpuAir(rZc, col, nxt, romHash, alphaAir, {nRom});
+  const air = evalRecCpuAir(rZc, col, nxt, romHash, alphaAir);
   const leaf = evalRecCpuLeaf(rZc, col, gamma, beta, lam);
   const eqLeaf = evalEqJS(rLeaf, rZc);
   const leafEqComb = efMul(eqLeaf, leaf.leafComb);
@@ -744,69 +802,113 @@ export function buildToyTrace({logRows = 12} = {}) {
   const execStart = EXEC_START_ROW;
   const execEnd = nRows;
 
+  // Deterministic 3-level 3-ary Merkle test vectors (trits [2, 0, 1] -> leafIdx = 2 + 0*3 + 1*9 = 11!)
+  const merkleLeaf = [101n, 202n, 303n, 404n, 505n];
+  const merkleLevels = [
+    {trit: 2, sib0: [11n, 12n, 13n, 14n, 15n], sib1: [21n, 22n, 23n, 24n, 25n]},
+    {trit: 0, sib0: [31n, 32n, 33n, 34n, 35n], sib1: [41n, 42n, 43n, 44n, 45n]},
+    {trit: 1, sib0: [51n, 52n, 53n, 54n, 55n], sib1: [61n, 62n, 63n, 64n, 65n]},
+  ];
+  let expectedMerkleRoot = merkleLeaf;
+  let expectedLeafIdx = 0n, p3 = 1n;
+  for (const lv of merkleLevels) {
+    const ch = lv.trit === 0
+      ? [expectedMerkleRoot, lv.sib0, lv.sib1]
+      : lv.trit === 1
+        ? [lv.sib0, expectedMerkleRoot, lv.sib1]
+        : [lv.sib0, lv.sib1, expectedMerkleRoot];
+    expectedMerkleRoot = compress3(ch[0], ch[1], ch[2]);
+    expectedLeafIdx += BigInt(lv.trit) * p3;
+    p3 *= 3n;
+  }
+
+  // Witness advice queue for ADV_EF instructions
+  const advEfQueue = [
+    [101n, 202n, 303n], // leaf[0..2] -> R0
+    [404n, 505n, 0n],   // leaf[3..4] -> stored to RAM, loaded into R1
+    [777n, 888n, 999n], // arbitrary EF test for ADV_EF || STORE
+  ];
+  let advIdx = 0;
+  let merkleIdx = 0;
+
   // Program (1-indexed: PC = 1..prog.length; PC = 0 is hardcoded HALT!)
-  // Exercises EVERY opcode & VLIW combination!
+  // Exercises EVERY opcode, VLIW combination, ADV_EF, ASSERT_ZERO, ASSERT_EQ_PTR0, and 3-level MERKLE3_STEP!
   const prog = [
-    // PC 1: SET_SCALAR idx = 0 (clears DM-GL16 boot digest lane 15)
-    {op: OP.SET_SCALAR, reg: 0, imm: 0n},
-    // PC 2: SET_SCALAR ptr0 = 10
-    {op: OP.SET_SCALAR, reg: 2, imm: 10n},
-    // PC 3: SET_SCALAR ptr1 = 1025
-    {op: OP.SET_SCALAR, reg: 3, imm: 1025n},
-    // PC 4: SET_R0 = 123456789
+    // PC 1..3: Setup scalars
+    {op: OP.SET_SCALAR, reg: 0, imm: 0n},          // idx = 0
+    {op: OP.SET_SCALAR, reg: 2, imm: 10n},         // ptr0 = 10
+    {op: OP.SET_SCALAR, reg: 3, imm: 1025n},       // ptr1 = 1025
+    // PC 4..6: SET_R0 + RANGE_36 + PUB_CONSUME
     {op: OP.SET_R0, imm: 123456789n},
-    // PC 5: RANGE_36 on R0[0]
     {op: OP.RANGE_36},
-    // PC 6: PUB_CONSUME word 0 (idx=0 -> 1)
     {op: OP.PUB_CONSUME},
-    // PC 7: SET_R0 = 42 || STORE R0 (123456789) -> [ptr0++] (addr 10!)
+    // PC 7..11: VLIW STORE + ROT_6
     {op: OP.SET_R0, imm: 42n, memSt: 1, usePtr1: 0, incPtr: 1},
-    // PC 8: SET_R0 = 7 || STORE R0 (42) -> [ptr0++] (addr 11!)
     {op: OP.SET_R0, imm: 7n, memSt: 1, usePtr1: 0, incPtr: 1},
-    // PC 9: ROT_6 -> R3 = 7
     {op: OP.ROT_6},
-    // PC 10: SET_R0 = 13
     {op: OP.SET_R0, imm: 13n},
-    // PC 11: ROT_6 -> R4 = 7, R3 = 13
     {op: OP.ROT_6},
-    // PC 12: SET_SCALAR ptr0 = 10
+    // PC 12..19: VLIW LOAD + ALU (ADD, SUB, MUL, MAC) + BF_STEP
     {op: OP.SET_SCALAR, reg: 2, imm: 10n},
-    // PC 13: NOP || LOAD R1 <- [ptr0++] (reads 123456789)
     {op: OP.NOP, reg: LD_REG.R1, memLd: 1, usePtr1: 0, incPtr: 1},
-    // PC 14: NOP || LOAD R2 <- [ptr0++] (reads 42)
     {op: OP.NOP, reg: LD_REG.R2, memLd: 1, usePtr1: 0, incPtr: 1},
-    // PC 15: VLIW ADD (R0 = R1 + R2) || STORE R0 -> [ptr0++]
     {op: OP.ADD, memSt: 1, usePtr1: 0, incPtr: 1},
-    // PC 16: VLIW SUB (R0 = R1 - R2) || STORE R0 -> [ptr0++]
     {op: OP.SUB, memSt: 1, usePtr1: 0, incPtr: 1},
-    // PC 17: VLIW MUL (R0 = R1 * R2) || STORE R0 -> [ptr1++]
     {op: OP.MUL, memSt: 1, usePtr1: 1, incPtr: 1},
-    // PC 18: VLIW MAC (R0 += R1 * R2) || LOAD R1 <- [ptr0]
     {op: OP.MAC, reg: LD_REG.R1, memLd: 1, usePtr1: 0, incPtr: 0},
-    // PC 19: VLIW BF_STEP || STORE R0 -> [ptr1++]
     {op: OP.BF_STEP, memSt: 1, usePtr1: 1, incPtr: 1},
-    // PC 20..22: ROT_6 x 3 -> populates R5, R6, R7!
+    // PC 20..24: ROT_6 x 3 + DM_ABSORB + PERM_START
     {op: OP.ROT_6},
     {op: OP.ROT_6},
     {op: OP.ROT_6},
-    // PC 23: DM_ABSORB (S[0..8] += R5..R7)
     {op: OP.DM_ABSORB},
-    // PC 24: PERM_START (full 6-row DM-GL16 R_P=26 permutation!)
     {op: OP.PERM_START},
-    // PC 25: DM_FEEDFWD (S[0..4] += R5, R6[0..1])
-    {op: OP.DM_FEEDFWD},
-    // PC 26: PUB_CONSUME word 1 (idx=1 -> 2)
+    // PC 25: PUB_CONSUME word 1
     {op: OP.PUB_CONSUME},
-    // PC 27: SET_SCALAR loop_cnt = 3
-    {op: OP.SET_SCALAR, reg: 1, imm: 3n},
-    // PC 28: Loop body: BF_STEP || STORE R0 -> [ptr0++]
+    // PC 26..28: Loop test (LOOP_DEC)
+    {op: OP.SET_SCALAR, reg: 1, imm: 2n},
     {op: OP.BF_STEP, memSt: 1, usePtr1: 0, incPtr: 1},
-    // PC 29: LOOP_DEC -> jump to PC 28 while loop_cnt != 0
-    {op: OP.LOOP_DEC, imm: 28n},
-    // PC 30: SET_SCALAR loop_cnt = 1 (branch to hardcoded HALT at PC = 0!)
-    {op: OP.SET_SCALAR, reg: 1, imm: 1n},
-    // PC 31: LOOP_DEC -> jump to PC 0 (HALT!)
-    {op: OP.LOOP_DEC, imm: 0n},
+    {op: OP.LOOP_DEC, imm: 27n},
+    // PC 29..43: Real 3-level 3-ary MERKLE3_STEP path test!
+    //   1. Zero R5, R6 (via SET_R0 0 + ROT_6 x 4)
+    {op: OP.SET_R0, imm: 0n},
+    {op: OP.ROT_6}, // R3 = 0
+    {op: OP.SET_R0, imm: 0n},
+    {op: OP.ROT_6}, // R4 = 0, R3 = 0
+    {op: OP.SET_R0, imm: 0n},
+    {op: OP.ROT_6}, // R5 = 0
+    {op: OP.SET_R0, imm: 0n},
+    {op: OP.ROT_6}, // R6 = 0, R5 = 0
+    //   2. Load leaf digest [101,202,303,404,505] into S[0..4] = (R0, R1[0..1]) via ADV_EF!
+    {op: OP.SET_SCALAR, reg: 2, imm: 50n},         // ptr0 = 50
+    {op: OP.SET_R0, reg: 1},                       // ADV_EF: R0 <- [101, 202, 303]
+    {op: OP.SET_R0, reg: 1, memSt: 1, usePtr1: 0, incPtr: 1}, // ADV_EF || STORE [50] = [101,202,303]; R0 <- [404,505,0]
+    {op: OP.SET_R0, reg: 1, memSt: 1, usePtr1: 0, incPtr: 1}, // ADV_EF || STORE [51] = [404,505,0]; R0 <- [777,888,999]
+    {op: OP.NOP, reg: LD_REG.R1, memLd: 1, usePtr1: 0, imm: P - 1n}, // LOAD R1 <- [51] = [404,505,0] (ptr0-1 = 51)
+    {op: OP.NOP, reg: LD_REG.R2, memLd: 1, usePtr1: 0, imm: P - 2n}, // LOAD R2 <- [50] = [101,202,303]
+    {op: OP.SET_R0, imm: 0n},                      // R0 = 0
+    {op: OP.ASSERT_ZERO ? OP.NOP : OP.NOP, reg: 2},// ASSERT_ZERO (rb1=1, usePtr1=0): verifies R0 == (0,0,0)!
+    // Put [101,202,303] into R0 via ADD (R1=[404,505,0]?, wait: R2=[101,202,303], let's load 0 into R1? No, just load [0] into R1!)
+    {op: OP.SET_SCALAR, reg: 2, imm: 0n},          // ptr0 = 0 (RAM[0] = [0,0,0])
+    {op: OP.NOP, reg: LD_REG.R1, memLd: 1, usePtr1: 0}, // R1 = [0,0,0]
+    {op: OP.ADD},                                  // R0 = R1 + R2 = [101,202,303]
+    {op: OP.NOP, reg: LD_REG.R1, memLd: 1, usePtr1: 0, imm: 51n}, // R1 = [404,505,0] -> S[0..4] == merkleLeaf!
+    //   3. Initialize ptr0 = 0, ptr1 = 1, loop_cnt = 2 (3 iterations: lc = 2, 1, 0 -> 3 levels!)
+    {op: OP.SET_SCALAR, reg: 2, imm: 0n},          // ptr0 = 0
+    {op: OP.SET_SCALAR, reg: 3, imm: 1n},          // ptr1 = 1
+    {op: OP.SET_SCALAR, reg: 1, imm: 2n},          // loop_cnt = 2
+    //   4. Loop body (PC 52): MERKLE3_STEP + LOOP_DEC -> PC 52
+    {op: OP.MERKLE3_STEP},                         // PC 52
+    {op: OP.LOOP_DEC, imm: 52n},                   // PC 53
+    //   5. Final Davies-Meyer feedforward: DM_ABSORB computes S[0..4] += R5_R6[0..4] == expectedMerkleRoot!
+    {op: OP.DM_ABSORB},                            // PC 54
+    //   6. Check root[0..2] == expectedMerkleRoot[0..2] via PUB_CONSUME & check ptr0 == expectedLeafIdx (11) via ASSERT_EQ_PTR0!
+    {op: OP.PUB_CONSUME},                          // PC 55: consumes root[0]
+    {op: OP.SET_R0, imm: expectedLeafIdx},         // PC 56: R0 = (11, 0, 0)
+    {op: OP.NOP, reg: 2, usePtr1: 1},              // PC 57: ASSERT_EQ_PTR0 (rb1=1, usePtr1=1): verifies R0 == (ptr0, 0, 0)!
+    //   7. Branch to hardcoded HALT at PC = 0!
+    {op: OP.SET_SCALAR, reg: 1, imm: 1n},          // PC 58
+    {op: OP.LOOP_DEC, imm: 0n},                    // PC 59
   ];
 
   const romWords = prog.map(packInstr);
@@ -814,12 +916,12 @@ export function buildToyTrace({logRows = 12} = {}) {
   const romHash = computeRomHash(romWords, N_ROM);
 
   const rows = Array.from({length: nRows}, () => new Array(N_COLS).fill(0n));
-  const romMult = new BigInt64Array(N_ROM + 1); // 1-indexed PC = 1..577
+  const romMult = new BigInt64Array(N_ROM + 1); // 1-indexed PC = 1..1408
   const u12Mult = new BigInt64Array(4096);
   const ramState = Array.from({length: 2048}, () => ({v: [0n, 0n, 0n], ts: 0n}));
   const pubConsumed = [];
 
-  function emitPerm5(r0, sStart, saved) {
+  function emitPerm5(r0Idx, sStart, saved) {
     let st = [...sStart];
     const emitFull2 = (rowIdx, pStep, fIdx, rcA, rcB) => {
       const row = rows[rowIdx];
@@ -835,10 +937,10 @@ export function buildToyTrace({logRows = 12} = {}) {
       const SB = Array.from({length: 16}, (_, i) => sbox7F(fAdd(MT[i], rcB[i])));
       st = applyMeF(SB);
     };
-    emitFull2(r0,     1, 0, RC_INIT[0],  RC_INIT[1]);
-    emitFull2(r0 + 1, 2, 1, RC_INIT[2],  RC_INIT[3]);
+    emitFull2(r0Idx,     1, 0, RC_INIT[0],  RC_INIT[1]);
+    emitFull2(r0Idx + 1, 2, 1, RC_INIT[2],  RC_INIT[3]);
     {
-      const row = rows[r0 + 2];
+      const row = rows[r0Idx + 2];
       for (let i = 0; i < 16; i++) row[i] = st[i];
       row[COL.PC] = saved.pc;
       row[COL.PERM_STEP] = 3n;
@@ -853,50 +955,88 @@ export function buildToyTrace({logRows = 12} = {}) {
       st[0] = sbox7F(fAdd(st[0], RC_INT[R_P - 1]));
       st = applyMiF(st);
     }
-    emitFull2(r0 + 3, 4, 2, RC_FINAL[0], RC_FINAL[1]);
-    emitFull2(r0 + 4, 5, 3, RC_FINAL[2], RC_FINAL[3]);
+    emitFull2(r0Idx + 3, 4, 2, RC_FINAL[0], RC_FINAL[1]);
+    emitFull2(r0Idx + 4, 5, 3, RC_FINAL[2], RC_FINAL[3]);
     return st;
   }
 
-  // 1. Boot Window (2048..3071: 64 blocks x 16 rows = 1,024 rows exact, PC 577 -> 1!)
-  const romRowIdx = new Int32Array(N_ROM + 1);
+  // 1. Execution Window FIRST? No, Boot Window structure is fixed; fill Boot multiplicities after Execution!
+  const romSlotLoc = new Array(N_ROM + 1); // [rowIdx, fracIdx 0..3]
   let bootFinalS = null;
   {
     let r = BOOT_START_ROW;
     let st = new Array(16).fill(0n);
     st[11] = DOMAIN_ROM;
-    let pc = BigInt(N_ROM), lc = 0n;
     for (let blk = 0; blk < BOOT_BLOCKS; blk++) {
-      for (let j = 0; j < BOOT_RATE; j++) {
-        const pcNum = Number(pc);
-        const w = romWords[pcNum - 1];
+      const basePc = blk * RATE + 1;
+      // sub = 0 (bootA): emit 4 words basePc..basePc+3, absorb into S[0..3]
+      {
         const row = rows[r];
         for (let i = 0; i < 16; i++) row[i] = st[i];
-        row[COL.PC] = pc;
-        row[COL.LOOP_CNT] = lc;
-        row[COL.S0] = 1n;
-        row[COL.INSTR_PACK] = w;
-        romRowIdx[pcNum] = r; // latest row absorbing pcNum gets full multiplicity
-        const s0 = st[0];
-        for (let k = 0; k < 9; k++) st[k] = st[k + 1];
-        st[9] = fAdd(s0, w);
-        pc -= 1n; lc += 1n; r++;
+        row[COL.PC] = BigInt(basePc);
+        row[COL.F1_A] = BigInt(basePc + 1);
+        row[COL.F2_A] = BigInt(basePc + 2);
+        row[COL.F3_A] = BigInt(basePc + 3);
+        row[COL.TAG12] = TAG_ROM;
+        const ws = [0, 1, 2, 3].map((k) => romWords[basePc - 1 + k]);
+        row[COL.INSTR_PACK] = ws[0];
+        row[COL.F1_V0] = ws[1];
+        row[COL.F2_V0] = ws[2];
+        row[COL.F3_V0] = ws[3];
+        for (let k = 0; k < 4; k++) {
+          romSlotLoc[basePc + k] = [r, k];
+          st[k] = fAdd(st[k], ws[k]);
+        }
+        r++;
       }
-      const row = rows[r];
-      for (let i = 0; i < 16; i++) row[i] = st[i];
-      row[COL.PC] = pc;
-      row[COL.LOOP_CNT] = lc;
-      const sMe = applyMeF(st);
-      pc += 1n; // bootPerm increments pc by +1!
-      r++;
-      st = emitPerm5(r, sMe, {pc, hi: new Array(12).fill(0n)});
-      lc = 0n; r += 5;
+      // sub = 1 (bootB): emit 4 words basePc+4..basePc+7, absorb into S[4..7]
+      {
+        const row = rows[r];
+        for (let i = 0; i < 16; i++) row[i] = st[i];
+        row[COL.PC] = BigInt(basePc + 4);
+        row[COL.F1_A] = BigInt(basePc + 5);
+        row[COL.F2_A] = BigInt(basePc + 6);
+        row[COL.F3_A] = BigInt(basePc + 7);
+        row[COL.TAG12] = TAG_ROM;
+        const ws = [4, 5, 6, 7].map((k) => romWords[basePc - 1 + k]);
+        row[COL.INSTR_PACK] = ws[0];
+        row[COL.F1_V0] = ws[1];
+        row[COL.F2_V0] = ws[2];
+        row[COL.F3_V0] = ws[3];
+        for (let k = 0; k < 4; k++) {
+          romSlotLoc[basePc + 4 + k] = [r, k];
+          st[4 + k] = fAdd(st[4 + k], ws[k]);
+        }
+        r++;
+      }
+      // sub = 2 (bootP): emit 3 words basePc+8..basePc+10, absorb into S[8..10], enter M_E(S_abs)
+      {
+        const row = rows[r];
+        for (let i = 0; i < 16; i++) row[i] = st[i];
+        row[COL.PC] = BigInt(basePc + 8);
+        row[COL.F1_A] = BigInt(basePc + 9);
+        row[COL.F2_A] = BigInt(basePc + 10);
+        row[COL.F3_A] = BigInt(basePc + 11);
+        row[COL.TAG12] = TAG_ROM;
+        const ws = [8, 9, 10].map((k) => romWords[basePc - 1 + k]);
+        row[COL.INSTR_PACK] = ws[0];
+        row[COL.F1_V0] = ws[1];
+        row[COL.F2_V0] = ws[2];
+        for (let k = 0; k < 3; k++) {
+          romSlotLoc[basePc + 8 + k] = [r, k];
+          st[8 + k] = fAdd(st[8 + k], ws[k]);
+        }
+        const sMe = applyMeF(st);
+        r++;
+        st = emitPerm5(r, sMe, {pc: 0n, hi: new Array(12).fill(0n)});
+        r += 5;
+      }
     }
     bootFinalS = st;
   }
 
   // 2. Execution Window (3072..nRows-1; starts at PC = 1, halts at PC = 0 wrapping seamlessly into row 0!)
-  let finalS = null, finalHi = null;
+  let finalS = null, finalHi = null, computedMerkleRoot = null;
   {
     let r = execStart;
     let S = [...bootFinalS];
@@ -941,6 +1081,7 @@ export function buildToyTrace({logRows = 12} = {}) {
       row[COL.INC_PTR] = BigInt(incPtr);
       row[COL.IMM] = fMod(imm);
       row[COL.INSTR_PACK] = packInstr(ins);
+      row[COL.TAG12] = TAG_RAM; // default when M1 = M2 = 0 (updated below for PUB / RANGE)
 
       if (op !== OP.HALT) {
         romMult[pcNum] += 1n;
@@ -970,6 +1111,7 @@ export function buildToyTrace({logRows = 12} = {}) {
         row[COL.DT_B1] = BigInt((dtHi >> 1) & 1);
         row[COL.DT_B2] = BigInt((dtHi >> 2) & 1);
         row[COL.M1] = P - 1n; row[COL.M2] = 1n; row[COL.M3] = P - 1n;
+        row[COL.TAG12] = TAG_RAM;
         u12Mult[dtLo] += 1n;
         ramState[addr] = {v: newVal, ts: BigInt(r + 1)};
         if (memLd) loadedVal = [...cell.v];
@@ -982,6 +1124,12 @@ export function buildToyTrace({logRows = 12} = {}) {
       if (loadedVal) setReg((reg & 1) ? 2 : 1, loadedVal);
 
       if (op === OP.NOP) {
+        if ((reg >> 1) & 1) {
+          const exp0 = usePtr1 ? curP0 : 0n;
+          if (curRegs[0][0] !== exp0 || curRegs[0][1] !== 0n || curRegs[0][2] !== 0n) {
+            throw new Error(`ASSERT_${usePtr1 ? 'EQ_PTR0' : 'ZERO'} failed at pc=${pcNum}: R0=${curRegs[0]} exp0=${exp0}`);
+          }
+        }
         pc += 1n; r++;
       } else if (op === OP.ADD) {
         setReg(0, [fAdd(curRegs[1][0], curRegs[2][0]), fAdd(curRegs[1][1], curRegs[2][1]), fAdd(curRegs[1][2], curRegs[2][2])]);
@@ -1006,7 +1154,11 @@ export function buildToyTrace({logRows = 12} = {}) {
         setReg(5, curRegs[4]); setReg(6, curRegs[5]); setReg(7, curRegs[6]);
         pc += 1n; r++;
       } else if (op === OP.SET_R0) {
-        setReg(0, [fMod(imm), 0n, 0n]);
+        if (reg & 1) {
+          setReg(0, advEfQueue[advIdx++] ?? [0n, 0n, 0n]);
+        } else {
+          setReg(0, [fMod(imm), 0n, 0n]);
+        }
         pc += 1n; r++;
       } else if (op === OP.PERM_START) {
         const sMe = applyMeF(S);
@@ -1015,10 +1167,32 @@ export function buildToyTrace({logRows = 12} = {}) {
         r += 5;
       } else if (op === OP.DM_ABSORB) {
         for (let i = 0; i < 9; i++) S[i] = fAdd(S[i], hi[i]);
+        if (pcNum === 54) computedMerkleRoot = S.slice(0, 5);
         pc += 1n; r++;
-      } else if (op === OP.DM_FEEDFWD) {
-        for (let i = 0; i < 5; i++) S[i] = fAdd(S[i], hi[i]);
+      } else if (op === OP.MERKLE3_STEP) {
+        const lv = merkleLevels[merkleIdx++];
+        const t0v = lv.trit === 1 ? 1n : 0n;
+        const t1v = lv.trit === 2 ? 1n : 0n;
+        row[COL.DT_B0] = t0v;
+        row[COL.DT_B1] = t1v;
+        for (let j = 0; j < 5; j++) {
+          row[COL.F1_A + j] = lv.sib0[j];
+          row[COL.F2_A + j] = lv.sib1[j];
+        }
+        const cur = [0, 1, 2, 3, 4].map((j) => fAdd(S[j], hi[j]));
+        const ch = lv.trit === 0
+          ? [cur, lv.sib0, lv.sib1]
+          : lv.trit === 1
+            ? [lv.sib0, cur, lv.sib1]
+            : [lv.sib0, lv.sib1, cur];
+        const x = [...ch[0], ...ch[1], ...ch[2], DOMAIN_NODE_3];
+        for (let j = 0; j < 5; j++) hi[j] = x[j]; // save x[0..4] into R5, R6[0..1]
+        hi[10] = fAdd(curP0, fMul(BigInt(lv.trit), curP1));
+        hi[11] = fMul(curP1, 3n);
+        const sMe = applyMeF(x);
         pc += 1n; r++;
+        S = emitPerm5(r, sMe, {pc, hi});
+        r += 5;
       } else if (op === OP.SET_SCALAR) {
         if ((reg & 3) === 0) S[15] = fMod(imm);
         else if ((reg & 3) === 1) hi[9] = fMod(imm);
@@ -1031,10 +1205,12 @@ export function buildToyTrace({logRows = 12} = {}) {
         if ((v >> 36n) !== 0n) throw new Error('RANGE_36 overflow');
         row[COL.F1_A] = BigInt(l0); row[COL.F2_A] = BigInt(l1); row[COL.F3_A] = BigInt(l2);
         row[COL.M1] = P - 1n; row[COL.M2] = P - 1n; row[COL.M3] = P - 1n;
+        row[COL.TAG12] = TAG_U12;
         u12Mult[l0] += 1n; u12Mult[l1] += 1n; u12Mult[l2] += 1n;
         pc += 1n; r++;
       } else if (op === OP.PUB_CONSUME) {
         row[COL.F1_A] = curIdx; row[COL.F1_V0] = curRegs[0][0]; row[COL.M1] = P - 1n;
+        row[COL.TAG12] = TAG_PUB;
         pubConsumed.push([curIdx, curRegs[0][0]]);
         S[15] = fAdd(curIdx, 1n);
         pc += 1n; r++;
@@ -1052,10 +1228,12 @@ export function buildToyTrace({logRows = 12} = {}) {
     finalS = S; finalHi = hi;
   }
 
-  for (let i = 1; i <= N_ROM; i++) rows[romRowIdx[i]][COL.M0] = fMod(romMult[i]);
+  for (let i = 1; i <= N_ROM; i++) {
+    const [rIdx, fIdx] = romSlotLoc[i];
+    rows[rIdx][COL.M0 + fIdx] = fMod(romMult[i]);
+  }
 
   // 3. Single Contiguous Table Window (0..2047: 2,048 RAM_INIT/FINAL + 4,096 T_U12!)
-  // Row 0 also holds finalS/finalHi so HALT at row N-1 wraps cleanly with ZERO eqCpuEnd!
   for (let i = 0; i < 16; i++) rows[0][i] = finalS[i];
   for (let i = 0; i < 12; i++) rows[0][20 + i] = finalHi[i];
   for (let addr = 0; addr < 2048; addr++) {
@@ -1063,8 +1241,12 @@ export function buildToyTrace({logRows = 12} = {}) {
     ri[COL.PC] = BigInt(addr); ri[COL.F1_A] = BigInt(addr); ri[COL.F2_A] = BigInt(addr);
     ri[COL.F2_V0] = c0.v[0]; ri[COL.F2_V1] = c0.v[1]; ri[COL.F2_V2] = c0.v[2]; ri[COL.F2_TS] = c0.ts;
     ri[COL.F3_A] = BigInt(2048 + addr);
+    ri[COL.TAG12] = TAG_RAM;
     ri[COL.M0] = fMod(u12Mult[addr]); ri[COL.M1] = 1n; ri[COL.M2] = P - 1n; ri[COL.M3] = fMod(u12Mult[2048 + addr]);
   }
 
-  return {rows, romHash, romWords, pubConsumed, logRows, nRows};
+  return {
+    rows, romHash, romWords, pubConsumed, logRows, nRows,
+    expectedMerkleRoot, computedMerkleRoot, expectedLeafIdx,
+  };
 }
