@@ -171,6 +171,16 @@ Exported via `node onchain/encode.mjs --prod`:
 | Fresh-UTXO `submitblock` 1-block connect | **PASS** (`ACCEPTED` at height `110`, `2efe38e9...`) | **PASS** (`ACCEPTED` at height `110`, `76423149...`) |
 | Live-UTXO `13/13` tampers (policy + consensus script failures) | **13/13 REJECTED** (`OP_EQUALVERIFY` / `OP_NUMEQUALVERIFY` / `OP_VERIFY` + `blk-bad-inputs`) | **13/13 REJECTED** (`OP_EQUALVERIFY` / `OP_NUMEQUALVERIFY` / `OP_VERIFY` + `blk-bad-inputs`) |
 
+### 5.2 Three-Tier BCH Comparison (`Standard` vs. `Consensus-Valid Nonstandard` vs. `bch-spec`)
+
+Same `128.63`-bit conservative `[BCIKS20]` Johnson `REC3-RV32IM-v1` proof (`rollup_transfer.elf` & `fibonacci.elf`, `--prod --token`, `0` ELF bytes on L1, `0 B` dummy padding, `0 B` malleability) measured across all three BCH limit tiers:
+
+| BCH Tier | Txs | Inputs | Total Size | Lock `R` | `TCAT`? | Live BCHN `v29.1.0` / VM Result |
+|---|---:|---:|---:|---:|---|---|
+| **Standard today (`<= 100 KB` relay, `10 KB` in)** | `3` (1 block) | `29` | **`225,438 B`** | `70 B` × 3 | Yes | **LIVE BCHN `v29.1.0`:** 0-conf relay & 1-block mine, `45.34 ms` (rollup) / `45.69 ms` (fib), `13/13` tampers rejected |
+| **Nonstandard today (`<= 1 MB` consensus, `10 KB` in)** | **`1`** | **`26`** | **`222,085 B`** | **`72 B`** | **None** | **LIVE BCHN `v29.1.0`:** `-acceptnonstdtxn=0` rejects ONLY `"64: tx-size"`; consensus `submitblock` ACCEPTED in **`49.38 ms`** (rollup) / **`46.81 ms`** (fib), `10/10` live tampers rejected (`blk-bad-inputs`); `-acceptnonstdtxn=1` relays & mines (`txids ef5a9a0e... / 2e6806ba...`) |
+| **`bch-spec` (`100 KB` inputs, `base=10,000`)** | **`1`** | **`7`** | **`148,411 B`** (`-34.2%`) | **`70 B`** | **None** | **Patched `createVirtualMachineBchSpec(false)`:** `7/7` PASS (`95.85%`, max `97.75%`), `13/13` tampers rejected *(under `TXv5 base=41`, `800 ops/B` density floor is `208.7 KB`)* |
+
 ---
 
 ## 6. Reproduction Commands
@@ -188,7 +198,15 @@ node onchain/test-tx.mjs
 node onchain/node-smoke.mjs --program rollup --prod --token --dry-run
 node onchain/node-smoke.mjs --program fib    --prod --token --dry-run
 
-# 4. Live unmodified BCHN v29.1.0 regtest smoke checks (Genesis -> Funding -> TX1->TX2->TX3 in 1 block + 13 live tampers)
+# 4. Live unmodified BCHN v29.1.0 regtest smoke checks — Standard 3-Tx TCAT (1 block + 13 live tampers)
 BCHN_BIN=~/BCH-infra/bitcoin-cash-node-29.1.0/bin node onchain/node-smoke.mjs --program rollup --prod --token --reps 5
 BCHN_BIN=~/BCH-infra/bitcoin-cash-node-29.1.0/bin node onchain/node-smoke.mjs --program fib    --prod --token --reps 5
+
+# 5. Live unmodified BCHN v29.1.0 regtest smoke checks — 1-Tx Consensus-Valid Nonstandard (222.1 KB, 26 inputs, 10 live tampers)
+node onchain/test-nonstd.mjs
+BCHN_BIN=~/BCH-infra/bitcoin-cash-node-29.1.0/bin node onchain/node-smoke-nonstd.mjs --program rollup --prod --token --reps 5
+BCHN_BIN=~/BCH-infra/bitcoin-cash-node-29.1.0/bin node onchain/node-smoke-nonstd.mjs --program fib    --prod --token --reps 5
+
+# 6. Proposed bch-spec (100 KB per-input limit) 1-Tx measurement (148.4 KB, 7 inputs, 13 tampers)
+node onchain/test-bchspec.mjs
 ```
