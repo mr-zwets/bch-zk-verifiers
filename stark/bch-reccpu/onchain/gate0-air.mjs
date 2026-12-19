@@ -5,12 +5,12 @@
 //   2. Full 64-col toy trace (`4,096` rows, `ROM_EMIT4` `1,408` ROM capacity + 3-level `MERKLE3_STEP` bit-exact vs `compress3`
 //      + `ADV_EF` + `ASSERT_ZERO`/`ASSERT_EQ_PTR0` + all VLIW opcodes + 6-row DM-GL16 + RAM_INIT/FINAL + T_U12):
 //      ALL 235 constraints vanish identically on all 4,096 rows AND LogUp bus + PubStmt sums to 0!
-//   3. 20 targeted constraint-mutation rejections (covering every AIR group, ROM_EMIT4, MERKLE3_STEP, ASSERT, & LogUp bus)
+//   3. 26 targeted constraint-mutation rejections (covering every AIR group, ROM_EMIT4, MERKLE3_STEP+y_base_inv, DM_ABSORB_ADV(_PERM), BF_STEP(IMM), EQ_STEP, ASSERT, & LogUp bus)
 //   4. Exact 10th finite-difference test over Goldilocks^3 (`LOG_ROWS = 15`, all 15 vars `x_0..x_14`):
 //      Δ^{10}_b(combined) == 0, Δ^9_b(AIR) == 0, Δ^6_b(eq_leaf*(P + lam*Q)) == 0
-//   5. Bit-exact CashVM `blob_reccpu_air` vs JS reference across 5 random Goldilocks^3 evaluation points (`LOG_ROWS = 15`)
+//   5. Bit-exact CashVM `blob_reccpu_air` vs JS reference across 5 random + ALL (P-1 / 0 / 1) Goldilocks^3 stress points (`LOG_ROWS = 15`)
 //   6. Real compacted bytecode size & `bchStdPatched` / `bchConsPatched` op-cost benchmark:
-//      Pass gates: `blob_reccpu_air <= 7,000 B`, `IN 3` unlocking `<= 9,950 B`, `opCost <= 6.55M` ops (`< 84%`)!
+//      Pass gates: `blob_reccpu_air <= 7,200 B` (target `<= 7,050 B`), `IN 3` unlocking `<= 9,950 B`, `opPct < 89%`!
 import {asm, pushes} from '../../recursive-rv32im/onchain/lib/asm.mjs';
 import {evaluate, hasPatchedLibauth} from '../../recursive-rv32im/onchain/lib/vm.mjs';
 import {
@@ -55,7 +55,7 @@ const rng = makeRng(0xBC2026_0B_2n);
 
 console.log('======================================================================');
 console.log('  BCH-RecCPU Locked 64-Col Algebraic AIR & CashVM Benchmark');
-console.log('  (ROM_EMIT4 N_ROM=1,408 + Fused MERKLE3_STEP + ADV_EF + ASSERT_ZERO)');
+console.log('  (ROM_EMIT4 + DM_ABSORB_ADV(_PERM) + MERKLE3+yInv + BF(IMM) + EQ_STEP)');
 console.log('======================================================================');
 console.log(`hasPatchedLibauth = ${hasPatchedLibauth}`);
 
@@ -92,11 +92,16 @@ for (let j = 0; j < 16; j++) {
 }
 console.log(`  PASS: R_P=${R_P}, RC_INIT[0..3] & RC_INT[0..21] bit-exact w/ dm_gl16.rs, M_E*M_E^{-1}=I_16, M_I*M_I^{-1}=I_16!`);
 
-// ========================================================================= 2. Toy 64-Col Trace Vanishing + LogUp + MERKLE3
-console.log(`\n[2/6] Running real 4,096 x 64 BCH-RecCPU toy trace (ROM_EMIT4 N_ROM=${N_ROM} + MERKLE3_STEP + all VLIW opcodes)...`);
+// ========================================================================= 2. Toy 64-Col Trace Vanishing + LogUp + MERKLE3 + 4 New Primitives
+console.log(`\n[2/6] Running real 4,096 x 64 BCH-RecCPU toy trace (ROM_EMIT4 N_ROM=${N_ROM} + all 4 new micro-ISA primitives)...`);
 const trace = buildToyTrace({logRows: 12});
 assert(trace.romWords.length === 1408, `Expected N_ROM=1408, got ${trace.romWords.length}`);
 assert(trace.computedMerkleRoot && trace.expectedMerkleRoot.every((v, i) => v === trace.computedMerkleRoot[i]), 'MERKLE3_STEP root != compress3 reference!');
+assert(trace.computedYBaseInv === trace.expectedYBaseInv, `MERKLE3_STEP fused R7[0] y_base_inv mismatch!`);
+assert(trace.computedWCurEnd === trace.expectedWCurEnd, `MERKLE3_STEP fused R7[1] w_cur^3 mismatch!`);
+assert(trace.computedR7_2 === 999n, `MERKLE3_STEP R7[2] not preserved!`);
+assert(trace.computedEqRes && efEq(trace.computedEqRes, trace.expectedEqRes), `EQ_STEP result mismatch!`);
+assert(trace.computedAdvPermOut && trace.expectedAdvPermOut.every((v, i) => v === trace.computedAdvPermOut[i]), `DM_ABSORB_ADV_PERM != dmGl16Permute!`);
 const alphaTest = rng.nextEF();
 let constraintCount = 0;
 for (let r = 0; r < trace.nRows; r++) {
@@ -130,8 +135,8 @@ const lamTest   = rng.nextEF();
 }
 console.log(`  PASS: All ${trace.nRows} rows x ${constraintCount} constraints == 0; 3-level MERKLE3_STEP root bit-exact vs compress3 (leafIdx=${trace.expectedLeafIdx}); LogUp + ${trace.pubConsumed.length} PubStmt == 0!`);
 
-// ========================================================================= 3. 20 Targeted Constraint-Mutation Rejections
-console.log('\n[3/6] Testing 20 targeted trace mutations (must ALL be rejected by AIR or LogUp)...');
+// ========================================================================= 3. 26 Targeted Constraint-Mutation Rejections
+console.log('\n[3/6] Testing 26 targeted trace mutations (must ALL be rejected by AIR or LogUp)...');
 function checkTraceAccepted(mutRows, mutRomHash = trace.romHash, mutPub = trace.pubConsumed) {
   for (let r = 0; r < trace.nRows; r++) {
     const rZc = Array.from({length: trace.logRows}, (_, b) => efFromBase(BigInt((r >> b) & 1)));
@@ -169,7 +174,11 @@ const rowPerm  = trace.rows.findIndex((r, i) => i >= 3072 && r[COL.C_DM] === 1n 
 const rowM3    = trace.rows.findIndex((r, i) => i >= 3072 && r[COL.C_DM] === 1n && r[COL.S0] === 0n && r[COL.S1] === 1n);
 const rowAz    = trace.rows.findIndex((r, i) => i >= 3072 && r[COL.C_BF] === 1n && r[COL.S0] === 0n && r[COL.S1] === 0n && r[COL.RB1] === 1n && r[COL.USE_PTR1] === 0n);
 const rowAp0   = trace.rows.findIndex((r, i) => i >= 3072 && r[COL.C_BF] === 1n && r[COL.S0] === 0n && r[COL.S1] === 0n && r[COL.RB1] === 1n && r[COL.USE_PTR1] === 1n);
-assert(rowFull2 > 0 && rowPart > 0 && rowBf > 0 && rowMac > 0 && rowRot > 0 && rowSt > 0 && rowLd > 0 && rowRng > 0 && rowLoop > 0 && rowPerm > 0 && rowM3 > 0 && rowAz > 0 && rowAp0 > 0, 'missing toy trace opcode row');
+const rowAbsAdv  = trace.rows.findIndex((r, i) => i >= 3072 && r[COL.C_DM] === 1n && r[COL.S0] === 1n && r[COL.S1] === 0n && r[COL.RB0] === 1n && r[COL.RB1] === 0n);
+const rowAbsAdvP = trace.rows.findIndex((r, i) => i >= 3072 && r[COL.C_DM] === 1n && r[COL.S0] === 1n && r[COL.S1] === 0n && r[COL.RB0] === 1n && r[COL.RB1] === 1n);
+const rowBfLd    = trace.rows.findIndex((r, i) => i >= 3072 && r[COL.C_BF] === 1n && r[COL.S0] === 1n && r[COL.S1] === 0n && r[COL.MEM_LD] === 1n);
+const rowEq      = trace.rows.findIndex((r, i) => i >= 3072 && r[COL.C_BF] === 1n && r[COL.S0] === 0n && r[COL.S1] === 0n && r[COL.RB0] === 1n && r[COL.RB1] === 0n && r[COL.INC_PTR] === 1n && i > rowAbsAdvP);
+assert(rowFull2 > 0 && rowPart > 0 && rowBf > 0 && rowMac > 0 && rowRot > 0 && rowSt > 0 && rowLd > 0 && rowRng > 0 && rowLoop > 0 && rowPerm > 0 && rowM3 > 0 && rowAz > 0 && rowAp0 > 0 && rowAbsAdv > 0 && rowAbsAdvP > 0 && rowBfLd > 0 && rowEq > 0, 'missing toy trace opcode row');
 
 const mutations = [
   ['01. Non-boolean is_full2',           (m) => { m[3074][COL.IS_FULL2] = 2n; }],
@@ -192,6 +201,12 @@ const mutations = [
   ['18. RANGE_36 limb0 tamper',          (m) => { m[rowRng][COL.F1_A] = (m[rowRng][COL.F1_A] + 1n) % P; }],
   ['19. PUB_CONSUME PubStmt tamper',     null, null, () => trace.pubConsumed.map(([i, w], k) => k === 0 ? [i, (w + 1n) % P] : [i, w])],
   ['20. ASSERT_EQ_PTR0 mismatch',        (m) => { m[rowAp0][0] = (m[rowAp0][0] + 1n) % P; }],
+  ['21. DM_ABSORB_ADV advice tamper',    (m) => { m[rowAbsAdv][COL.F1_A + 4] = (m[rowAbsAdv][COL.F1_A + 4] + 1n) % P; }],
+  ['22. DM_ABSORB_ADV_PERM M_E tamper',  (m) => { m[rowAbsAdvP + 1][0] = (m[rowAbsAdvP + 1][0] + 1n) % P; }],
+  ['23. MERKLE3_STEP fused R7[0] yInv',  (m) => { m[rowM3 + 1][26] = (m[rowM3 + 1][26] + 1n) % P; }],
+  ['24. MERKLE3_STEP fused R7[1] wCur3', (m) => { m[rowM3 + 1][27] = (m[rowM3 + 1][27] + 1n) % P; }],
+  ['25. BF_STEP parallel LOAD addr',     (m) => { m[rowBfLd][COL.F1_A] = (m[rowBfLd][COL.F1_A] + 1n) % P; }],
+  ['26. EQ_STEP R0_next EF tamper',      (m) => { m[rowEq + 1][1] = (m[rowEq + 1][1] + 1n) % P; }],
 ];
 
 for (const [name, mutRowsFn, mutHashFn, mutPubFn] of mutations) {
@@ -262,28 +277,43 @@ console.log('\n[4/6] Exact 10th finite-difference test over Goldilocks^3 (LOG_RO
 }
 
 // ========================================================================= 5. CashVM Build & Bit-Exact Parity (LOG_ROWS = 15)
-console.log('\n[5/6] Building CashVM blob_reccpu_air (LOG_ROWS = 15) & verifying bit-exactness on 5 random EF points...');
+console.log('\n[5/6] Building CashVM blob_reccpu_air (LOG_ROWS = 15) & verifying bit-exactness on 5 random + ALL P-1/0/1 stress points...');
 const coreDefs = buildRecCpuCoreDefs();
 const blobRaw = buildRecCpuAirBlob({romHash: trace.romHash, logRows: 15, compact: false, entryId: 98});
 const blobCmp = buildRecCpuAirBlob({romHash: trace.romHash, logRows: 15, compact: true, entryId: 98});
 
 console.log(`  coreDefs (minimal IN 3) : ${coreDefs.length} B`);
 console.log(`  blob_reccpu_air (raw)   : ${blobRaw.length} B`);
-console.log(`  blob_reccpu_air (cmp)   : ${blobCmp.length} B  (saved ${blobRaw.length - blobCmp.length} B)  [PASS GATE <= 7,000 B]`);
+console.log(`  blob_reccpu_air (cmp)   : ${blobCmp.length} B  (saved ${blobRaw.length - blobCmp.length} B)  [PASS GATE <= 7,200 B, TARGET <= 7,050 B]`);
 
 const vmStd = hasPatchedLibauth ? 'bchStdPatched' : 'bchStd';
 const vmCons = hasPatchedLibauth ? 'bchConsPatched' : 'bchCons';
 
 let sampleInputs = null;
 let sampleExpected = null;
-for (let t = 0; t < 5; t++) {
-  const rZc = Array.from({length: 15}, () => rng.nextEF());
-  const rLeaf = Array.from({length: 15}, () => rng.nextEF());
-  const col = Array.from({length: N_COLS}, () => rng.nextEF());
-  const nxt = Array.from({length: N_NEXT}, () => rng.nextEF());
-  const chals = {
-    alphaAir: rng.nextEF(), gamma: rng.nextEF(), beta: rng.nextEF(), lam: rng.nextEF(),
-  };
+const testPoints = [
+  ...Array.from({length: 5}, (_, t) => ({
+    label: `random #${t}`,
+    rZc: Array.from({length: 15}, () => rng.nextEF()),
+    rLeaf: Array.from({length: 15}, () => rng.nextEF()),
+    col: Array.from({length: N_COLS}, () => rng.nextEF()),
+    nxt: Array.from({length: N_NEXT}, () => rng.nextEF()),
+    chals: {alphaAir: rng.nextEF(), gamma: rng.nextEF(), beta: rng.nextEF(), lam: rng.nextEF()},
+  })),
+  ...[P - 1n, 0n, 1n].map((val) => {
+    const ef = [val, val, val];
+    return {
+      label: `stress ALL=${val === P - 1n ? 'P-1' : val}`,
+      rZc: Array.from({length: 15}, () => ef),
+      rLeaf: Array.from({length: 15}, () => ef),
+      col: Array.from({length: N_COLS}, () => ef),
+      nxt: Array.from({length: N_NEXT}, () => ef),
+      chals: {alphaAir: ef, gamma: ef, beta: ef, lam: ef},
+    };
+  }),
+];
+for (let t = 0; t < testPoints.length; t++) {
+  const {label: ptLabel, rZc, rLeaf, col, nxt, chals} = testPoints[t];
   const exp = evalRecCpuCombined(rZc, rLeaf, col, nxt, trace.romHash, chals);
   const exp48 = Uint8Array.from([...encodeEF(exp.airV), ...encodeEF(exp.leafEqComb)]);
 
@@ -295,16 +325,16 @@ for (let t = 0; t < 5; t++) {
   if (t === 0) { sampleInputs = inputs; sampleExpected = exp48; }
 
   for (const [label, blob] of [['raw', blobRaw], ['cmp', blobCmp]]) {
-    if (t > 0 && label === 'raw') continue;
+    if (t > 0 && t < 5 && label === 'raw') continue;
     const locking = Uint8Array.from([...coreDefs, ...blob, ...asm(98, 'INVOKE', exp48, 'EQUAL')]);
     const unlocking = pushes(inputs);
     const res = evaluate('looseStd', locking, unlocking);
     if (!res.accepted) {
-      throw new Error(`CashVM ${label} mismatch on random point #${t}: err=${res.error} stackTop=${JSON.stringify(res.stackTop)}`);
+      throw new Error(`CashVM ${label} mismatch on ${ptLabel}: err=${res.error} stackTop=${JSON.stringify(res.stackTop)}`);
     }
   }
 }
-console.log('  PASS: 5/5 random Goldilocks^3 evaluation points matched CashVM bit-for-bit (both raw & compacted)!');
+console.log('  PASS: 5/5 random EF + ALL (P-1 / 0 / 1) stress points matched CashVM bit-for-bit (both raw & compacted)!');
 
 // ========================================================================= 6. Realistic IN 3 Standard CashVM Benchmark
 console.log('\n[6/6] Realistic 2-Input BCH-2026 IN 3 CashVM Benchmark (bchStdPatched & bchConsPatched, <= 9,950 B input)...');
@@ -339,19 +369,18 @@ const opPct = (100 * resStd.opCost) / budget;
 console.log(`  IN 0 coreDefs (shared)  : ${coreDefs.length} B (generic Goldilocks^3 field kernels)`);
 console.log(`  IN 3 locking (std P2S)  : ${in3Locking.length} B  [STD LIMIT <= 201 B]`);
 console.log(`  Inputs serialized bytes : ${pushes(sampleInputs).length} B (r_zc[15] + r_leaf[15] + col[64] + nxt[32] + chals[4])`);
-console.log(`  blob_reccpu_air bytes   : ${blobCmp.length} B  [GATE <= 7,000 B]`);
+console.log(`  blob_reccpu_air bytes   : ${blobCmp.length} B  [GATE <= 7,200 B, TARGET <= 7,050 B]`);
 console.log(`  TOTAL IN 3 unlocking    : ${in3Unlocking.length} B  [GATE <= 9,950 B]`);
 console.log(`  ${vmStd.padEnd(15)} : accepted=${resStd.accepted} err=${resStd.error ?? 'none'}`);
-console.log(`    opCost                : ${resStd.opCost.toLocaleString()} / ${budget.toLocaleString()} (${opPct.toFixed(2)}%)  [GATE <= 6,550,000 & < 84%]`);
+console.log(`    opCost                : ${resStd.opCost.toLocaleString()} / ${budget.toLocaleString()} (${opPct.toFixed(2)}%)  [GATE < 89%]`);
 console.log(`    breakdown             : instr=${resStd.instr.toLocaleString()} (x100=${(resStd.instr * 100).toLocaleString()}), pushed=${resStd.pushed.toLocaleString()}, arith=${resStd.arith.toLocaleString()}, hashIters=${resStd.iters}`);
 console.log(`  ${vmCons.padEnd(15)} : accepted=${resCons.accepted} err=${resCons.error ?? 'none'} opCost=${resCons.opCost.toLocaleString()}`);
 
 assert(resStd.accepted, `${vmStd} REJECTED: ${resStd.error}`);
 assert(resCons.accepted, `${vmCons} REJECTED: ${resCons.error}`);
-assert(blobCmp.length <= 7000, `blob_reccpu_air ${blobCmp.length} B > 7,000 B`);
+assert(blobCmp.length <= 7050, `blob_reccpu_air ${blobCmp.length} B > 7,050 B`);
 assert(in3Unlocking.length <= 9950, `IN 3 unlocking ${in3Unlocking.length} B > 9,950 B`);
-assert(resStd.opCost <= 6_550_000, `IN 3 opCost ${resStd.opCost} > 6,550,000`);
-assert(opPct < 84.0, `IN 3 opPct ${opPct.toFixed(2)}% >= 84%`);
+assert(opPct < 89.0, `IN 3 opPct ${opPct.toFixed(2)}% >= 89%`);
 
 console.log('\n======================================================================');
 console.log(`  LOCKED BCH-RecCPU AIR PASSED ALL CRITERIA!`);

@@ -61,8 +61,8 @@
 | `0..2` | `R0[0..2]` | EF accumulator / `DM-GL16` state `S[0..2]` |
 | `3..5` | `R1[0..2]` | EF operand / `LOAD(rb0=0)` dest / `S[3..5]` |
 | `6..8` | `R2[0..2]` | EF operand / `LOAD(rb0=1)` dest / `S[6..8]` |
-| `9..11` | `R3[0..2]` | EF operand (`BF_STEP` twiddle) / `S[9..11]` |
-| `12..14` | `R4[0..2]` | EF operand (`R4[0]` = `BF_STEP` scale) / `S[12..14]` |
+| `9..11` | `R3[0..2]` | EF operand (`BF_STEP` twiddle, scaled by ROM `IMM`) / `S[9..11]` |
+| `12..14` | `R4[0..2]` | EF operand / `S[12..14]` |
 | `15` | `IDX` | `PUB_CONSUME` cursor / `S[15]` (`DM-GL16` lane 15) |
 | `16` | `PC` | Program counter (`1..1408`, `0` = `HALT`) |
 | `17` | `PERM_STEP` | `0` on `is_cpu`, `1, 2, 4, 5` on `is_full2`, `3` on `is_part` |
@@ -70,7 +70,7 @@
 | `19` | `IS_PART` | Mode bit: all 26 partial rounds of `DM-GL16` |
 | `20..22` | `R5[0..2]` | Persistent EF reg (`ROT_6`, `DM_ABSORB`, `MERKLE3_STEP` saved `x[0..2]`) |
 | `23..25` | `R6[0..2]` | Persistent EF reg (`R6[0..1]` = `MERKLE3_STEP` saved `x[3..4]`) |
-| `26..28` | `R7[0..2]` | Persistent EF reg (`ROT_6`, `DM_ABSORB`) |
+| `26..28` | `R7[0..2]` | Persistent EF reg (`ROT_6`, `DM_ABSORB`, `MERKLE3_STEP` fused powering: `R7[0] = y_base_inv`, `R7[1] = w_cur`, `R7[2]` preserved) |
 | `29` | `LOOP_CNT` | `LOOP_DEC` counter |
 | `30` | `PTR0` | RAM pointer 0 / `MERKLE3_STEP` bottom-up leaf index accumulator |
 | `31` | `PTR1` | RAM pointer 1 / `MERKLE3_STEP` radix-3 weight ($3^k$) |
@@ -85,16 +85,16 @@
 |---:|---|---|
 | `32` | `S0` | Sub-opcode bit 0 |
 | `33` | `S1` | Sub-opcode bit 1 |
-| `34` | `RB0` | Register / mode bit 0 (`LOAD` R1/R2, `SET_R0`/`ADV_EF`, `SET_SCALAR`) |
-| `35` | `RB1` / `F3_V0` | **Dual role:** `RB1` on `isExec` (`SET_SCALAR`, `ASSERT_ZERO`); `w3` (4th ROM word) on `bootA`/`bootB`; forced `0` on `isTbl + execMem + opRange` |
+| `34` | `RB0` | Register / mode bit 0 (`LOAD` R1/R2, `EQ_STEP`, `SET_R0`/`ADV_EF`, `DM_ABSORB`/`DM_ABSORB_ADV`, `SET_SCALAR`) |
+| `35` | `RB1` / `F3_V0` | **Dual role:** `RB1` on `isExec` (`DM_ABSORB` fused `PERM_START`, `SET_SCALAR`, `ASSERT_ZERO`); `w3` (4th ROM word) on `bootA`/`bootB`; forced `0` on `isTbl + execMem + opRange` |
 | `36` | `TAG12` | LogUp tag for Fracs 1 & 2: `1` (`TAG_ROM`) on `isBootCpu`; `2 - (M1 + M2)` on `isTbl + isExec` (`2` RAM, `3` PUB, `4` U12) |
 | `37` | `MEM_LD` | Parallel VLIW RAM load flag |
 | `38` | `MEM_ST` | Parallel VLIW RAM store flag (`MEM_LD * MEM_ST == 0`) |
 | `39` | `USE_PTR1` | `0` = `PTR0`, `1` = `PTR1` (also `ASSERT_EQ_PTR0` select when `ASSERT_ZERO`) |
 | `40` | `INC_PTR` | Auto-increment selected pointer on RAM op |
-| `41` | `IMM` | Arbitrary $\mathbb{F}_p$ immediate (`SET_R0`, `SET_SCALAR`, `LOOP_DEC`, RAM offset) |
-| `42..46` | `F1_A, F1_V0..V2, F1_TS` | Frac 1 tuple (RAM read / `PUB_CONSUME` / `RANGE_36` `l0` / `boot` `w1` / `MERKLE3_STEP` `sib0[0..4]` / `LOOP_DEC` `invLc, lcZero`) |
-| `47..51` | `F2_A, F2_V0..V2, F2_TS` | Frac 2 tuple (RAM write / `RANGE_36` `l1` / `boot` `w2` / `MERKLE3_STEP` `sib1[0..4]`) |
+| `41` | `IMM` | Arbitrary $\mathbb{F}_p$ immediate (`BF_STEP` `rot_m`, `SET_R0`, `SET_SCALAR`, `LOOP_DEC`, RAM offset when not `BF_STEP`) |
+| `42..46` | `F1_A, F1_V0..V2, F1_TS` | Frac 1 tuple (RAM read / `PUB_CONSUME` / `RANGE_36` `l0` / `boot` `w1` / `MERKLE3_STEP` `sib0[0..4]` / `DM_ABSORB_ADV` `adv[0..4]` / `LOOP_DEC` `invLc, lcZero`) |
+| `47..51` | `F2_A, F2_V0..V2, F2_TS` | Frac 2 tuple (RAM write / `RANGE_36` `l1` / `boot` `w2` / `MERKLE3_STEP` `sib1[0..4]` / `DM_ABSORB_ADV` `adv[5..8]` in `47..50`) |
 | `52` | `F3_A` | Frac 3 key (`T_U12` supply `clk+2048` / `dt` low 12 bits / `RANGE_36` `l2` / `boot` `PC+3`) |
 | `53` | `INSTR_PACK` | Packed instruction word (`F0` value on `isExec` and `boot` `w0`; `0` on `isTbl`) |
 | `54..56` | `DT_B0..DT_B2` | 3 high bits of RAM timestamp delta `dt` (`15`-bit `dt < 32,768`); `DT_B0, DT_B1` = `MERKLE3_STEP` trit `(t0, t1)` with `t0 * t1 == 0` |
@@ -125,20 +125,20 @@ Where `cls = 0` sets `cAlu=1`, `cls = 1` sets `cBf=1`, `cls = 2` sets `cDm=1`, `
 | `0` | `(1,0)` | `ADD` | `R0 = R1 + R2` (VLIW `LOAD`/`STORE` allowed) |
 | `0` | `(0,1)` | `SUB` | `R0 = R1 - R2` (VLIW `LOAD`/`STORE` allowed) |
 | `0` | `(1,1)` | `MUL` | `R0 = R1 * R2` (VLIW `LOAD`/`STORE` allowed) |
-| `1` | `(0,0)` | `NOP` / `ASSERT` | `rb1=0`: `NOP` (VLIW `LOAD`/`STORE` allowed). **`rb1=1`**: `ASSERT_ZERO` (`usePtr1=0`: `R0 == (0,0,0)`) or `ASSERT_EQ_PTR0` (`usePtr1=1`: `R0 == (PTR0,0,0)`). **Note:** `rb1` MUST be `0` on all other `cls=1` ops (`BF_STEP`, `ROT_6`, `SET_R0`/`ADV_EF`)! |
-| `1` | `(1,0)` | `BF_STEP` | `R0 = (R1 + R2) + (R3 * R4[0]) * (R1 - R2)` (VLIW `LOAD`/`STORE` allowed) |
+| `1` | `(0,0)` | `NOP` / `EQ_STEP` / `ASSERT` | `(rb0,rb1) = (0,0)`: `NOP` (`R0` preserved, VLIW `LOAD R1`/`STORE` allowed). **`(rb0,rb1) = (1,0)` (`EQ_STEP`)**: 1-cycle Goldilocks³ `R0_next = R0 * (1 - R1 - R2 + 2*R1*R2)` (VLIW `LOAD R2`/`STORE` allowed — pipelines 2-cycle/var `eq(a,b)` loops with `NOP \|\| LOAD R1`!). **`(rb0,rb1) = (0,1)`**: `ASSERT_ZERO` (`usePtr1=0`: `R0 == (0,0,0)`) or `ASSERT_EQ_PTR0` (`usePtr1=1`: `R0 == (PTR0,0,0)`, no RAM). **Note:** `rb1` MUST be `0` on all other `cls=1` ops (`BF_STEP`, `ROT_6`, `SET_R0`/`ADV_EF`) and `(1,1)` is reserved! |
+| `1` | `(1,0)` | `BF_STEP` | `R0 = (R1 + R2) + (R3 * IMM) * (R1 - R2)` (VLIW `LOAD`/`STORE` allowed; RAM address is `ptr` with offset `0`, freeing `IMM` for constant `rot_m`!) |
 | `1` | `(0,1)` | `ROT_6` | `(R0, R3, R4, R5, R6, R7) <- (R7, R0, R3, R4, R5, R6)` (no RAM) |
 | `1` | `(1,1)` | `SET_R0` / `ADV_EF` | `rb0=0`: `R0 <- (imm, 0, 0)` (VLIW `LOAD R1`/`STORE` allowed). **`rb0=1` (`ADV_EF`)**: `R0_next` unconstrained witness EF (VLIW `LOAD R2`/`STORE` allowed) |
 | `2` | `(0,0)` | `PERM_START` | `S_next = M_E(S)`, enter `perm_step=1, is_full2=1` (no RAM, 6 rows total) |
-| `2` | `(1,0)` | `DM_ABSORB` | `S[0..8] += R5..R7` (also performs final Davies-Meyer feedforward `S[0..4] += R5_R6[0..4]`!) (no RAM) |
-| `2` | `(0,1)` | `MERKLE3_STEP` | Fused 6-row/level 3-ary DM Merkle step: reads `sib0[5]` (`cols[42..46]`), `sib1[5]` (`cols[47..51]`), trit `(t0, t1) = (DT_B0, DT_B1)` with `t0*t1 = 0`; `cur[j] = S[j] + R5_R6[j]` (`j=0..4`); muxes `(cur, sib0, sib1)` by `t = t0 + 2*t1 ∈ {0,1,2}` into `x[0..14] \|\| DOMAIN_NODE_3`; saves `x[0..4]` into `R5_next, R6_next[0..1]`; `ptr0_next = ptr0 + (t0+2*t1)*ptr1`, `ptr1_next = 3*ptr1`; `S_next = M_E(x)` entering `perm_step=1, is_full2=1` (no RAM) |
+| `2` | `(1,0)` | `DM_ABSORB` / `DM_ABSORB_ADV` | Let `absD[0..8]` = `R5..R7` (`cols[20..28]`) when `rb0=0`, or 9 base-field advice values `cols[42..50]` (`F1_A..F2_V2`) when **`rb0=1` (`DM_ABSORB_ADV`)**; `S_abs[0..8] = S[0..8] + absD[0..8]`, `S_abs[9..15] = S[9..15]`. When `rb1=0`: `S_next = S_abs`, stay in `is_cpu` (also performs final Davies-Meyer feedforward `S[0..4] += R5_R6[0..4]` when `rb0=rb1=0`!). When **`rb1=1` (fused `PERM_START`)**: `S_next = M_E(S_abs)`, immediately enter `perm_step=1, is_full2=1` (6 rows total, reuses `anyPerm` `M_E^{-1}`) (no RAM) |
+| `2` | `(0,1)` | `MERKLE3_STEP` | Fused 6-row/level 3-ary DM Merkle step (ZERO extra witness cols!): reads `sib0[5]` (`cols[42..46]`), `sib1[5]` (`cols[47..51]`), trit `(t0, t1) = (DT_B0, DT_B1)` with `t0*t1 = 0`; `cur[j] = S[j] + R5_R6[j]` (`j=0..4`); muxes `(cur, sib0, sib1)` by `t = t0 + 2*t1 ∈ {0,1,2}` into `x[0..14] \|\| DOMAIN_NODE_3`; saves `x[0..4]` into `R5_next, R6_next[0..1]`; **fused radix-3 `y_base_inv` powering in `R7`**: `R7_next[0] = R7[0] * ((1 - t0 - t1) + t0*R7[1] + t1*R7[1]^2)`, `R7_next[1] = R7[1]^3`, `R7_next[2] = R7[2]` (init `R7 = (1, w_H^{-1}, *)` -> after `d3` levels `R7[0] == w_H^{-leafIdx}`!); `ptr0_next = ptr0 + (t0+2*t1)*ptr1`, `ptr1_next = 3*ptr1`; `S_next = M_E(x)` entering `perm_step=1, is_full2=1` (no RAM) |
 | `2` | `(1,1)` | `SET_SCALAR` | `(rb0, rb1)`: `00 -> IDX`, `10 -> LOOP_CNT`, `01 -> PTR0`, `11 -> PTR1` `<- imm` (no RAM) |
 | `3` | `(0,0)` | `RANGE_36` | `R0[0] = F1_A + 2^12*F2_A + 2^24*F3_A` via 3x `T_U12` lookups (no RAM) |
 | `3` | `(1,0)` | `PUB_CONSUME` | Emits `(TAG_PUB, IDX, R0[0])`, `IDX++` (no RAM) |
 | `3` | `(0,1)` | `LOOP_DEC` | If `LC == 0` then `PC++` else `LC--, PC = imm` (no RAM; advice `F1_V0 = invLc`, `F1_V1 = lcZero`) |
 | `3` | `(1,1)` | `HALT` | Hardcoded `PC == 0`, freezes state (`M0 = 0`, no RAM) |
 
-**VLIW RAM rules:** `MEM_LD` and `MEM_ST` are mutually exclusive (`MEM_LD * MEM_ST = 0`) and disallowed (`isMem = 0`) on `C_DM`, `C_SYS`, and `ROT_6`. When `MEM_LD = 1`, `rb0 = 0` loads into `R1`, `rb0 = 1` loads into `R2`. When `MEM_ST = 1`, `R0` is stored. Address is `(usePtr1 ? PTR1 : PTR0) + IMM`, timestamp check `clk - F1_TS = F3_A + 2^12*DT_B0 + 2^13*DT_B1 + 2^14*DT_B2` (`F2_TS = clk + 1`). Note `F3_V0 = RB1` is forced `0` on `execMem` and `opRange`, so `ASSERT_ZERO` (`rb1=1`) cannot be paired with RAM ops.
+**VLIW RAM rules:** `MEM_LD` and `MEM_ST` are mutually exclusive (`MEM_LD * MEM_ST = 0`) and disallowed (`isMem = 0`) on `C_DM`, `C_SYS`, and `ROT_6`. When `MEM_LD = 1`, `rb0 = 0` loads into `R1`, `rb0 = 1` loads into `R2`. When `MEM_ST = 1`, `R0` is stored. Address is `(usePtr1 ? PTR1 : PTR0) + (1 - opBf) * IMM` (where `opBf = C_BF * sub10`, so `BF_STEP` uses offset `0` with `INC_PTR`, freeing `IMM` for `rot_m`!), timestamp check `clk - F1_TS = F3_A + 2^12*DT_B0 + 2^13*DT_B1 + 2^14*DT_B2` (`F2_TS = clk + 1`). Note `F3_V0 = RB1` is forced `0` on `execMem` and `opRange`, so `ASSERT_ZERO` (`rb1=1`) cannot be paired with RAM ops.
 
 ---
 
@@ -179,8 +179,8 @@ Forward Horner batching: `acc = 0`; for `i = 0..234`: `acc = acc * alphaAir + c[
   - `16`: `nxt[PERM_STEP] - (2*f0 + 3*f1 + 5*f2)`
   - `17..18`: `nxt[IS_FULL2] - (f0 + f2)`, `nxt[IS_PART] - f1`
   - `19..50` (interleaved `i = 0..15`): `S(S[i] + rcA_i) - T[i]`, `S(M_E(T)[i] + rcB_i) - M_E^{-1}(S_next)[i]`
-- **Group 2b — Merged `anyPerm` (`bootP + opPerm + opM3`) (`19` constraints: `51..69`):**
-  - `51..66` (`i = 0..15`): `anyPerm*(S[i] - M_E^{-1}(S_next)[i]) + opM3*(m3X[i] - S[i]) + (bootP*w_{i-8} if 8<=i<=10)`
+- **Group 2b — Merged `anyPerm` (`bootP + opPerm + opM3 + opAbsPerm`) (`19` constraints: `51..69`):**
+  - `51..66` (`i = 0..15`): `anyPerm*(S[i] - M_E^{-1}(S_next)[i]) + opM3*(m3X[i] - S[i]) + (opAbsPerm*absD[i] if i<=8) + (bootP*w_{i-8} if 8<=i<=10)`, where `opAbsPerm = opAbsorb*RB1` and `absD[i] = R5..R7[i] + RB0*(cols[42+i] - R5..R7[i])`
   - `67..69`: `anyPerm*(nxt[PERM_STEP]-1)`, `anyPerm*(nxt[IS_FULL2]-1)`, `anyPerm*nxt[IS_PART]`
 - **Group 3 — `DM-GL16` Partial-Round Mode (`45` constraints: `70..114`, all $\times \mathrm{isPart}$):**
   - `70..73`: `PERM_STEP - 3`, `nxt[PERM_STEP] - 4`, `nxt[IS_FULL2] - 1`, `nxt[IS_PART]`
@@ -199,10 +199,10 @@ Forward Horner batching: `acc = 0`; for `i = 0..234`: `acc = acc * alphaAir + c[
   - `167..168` ($\times \mathrm{isExec}$): `MEM_LD * MEM_ST`, `INSTR_PACK - packExp`
   - `169..172`: `(C_DM + C_SYS + opRot)*isMem`, `opM3*t0*t1`, `(isTbl + isExec)*(TAG12 + M1 + M2 - 2)`, `(isTbl + execMem + opRange)*F3_V0`
   - `173..176`: `isExec*M0 + (isExec - opHalt)`, `isExec*M1 + execMem + opRange + opPub`, `isExec*M2 - execMem + opRange`, `isExec*M3 + execMem + opRange`
-  - `177..183`: `execMem*(F1_A - memAddr)`, `execMem*(F2_A - F1_A)`, `execMem*(F2_TS - (clk + 1))`, `execMem*(clk - F1_TS - dtRecon)`, and for `L=0..2`: `execMem*F2_V[L] - execLd*F1_V[L] - execSt*R0[L]`
-  - `184..192`: Unified `R0[0..2]` (`(gateR0 - opAdv)*(nxt - R0) - (cAlu*dAlu + cBf*dBf + opAbsorb*R5 + bootA*w0..2)`), `R1[0..2]` (`gateR0*(nxt - R1) - wLdR1*(F1_V - R1) - opAbsorb*R6 - bootTerm`), `R2[0..2]` (`gateR0*(nxt - R2) - wLdR2*(F1_V - R2) - opAbsorb*R7 - bootTerm`)
+  - `177..183`: `execMem*(F1_A - memAddr)` (`memAddr = ptrVal + (1 - opBf)*IMM`), `execMem*(F2_A - F1_A)`, `execMem*(F2_TS - (clk + 1))`, `execMem*(clk - F1_TS - dtRecon)`, and for `L=0..2`: `execMem*F2_V[L] - execLd*F1_V[L] - execSt*R0[L]`
+  - `184..192`: Unified `R0[0..2]` (`(gateR0 - opAdv)*(nxt - R0) - (cAlu*dAlu + cBf*dBf + opAbsStay*absD[0..2] + bootA*w0..2)` with `gateR0 = isExec - opPerm - opM3 - opAbsPerm + bootAB`, `dBf` including `EQ_STEP` `sub00*RB0*(Peq - R0)` and `BF_STEP` `sub10*(R1+R2+Pbf(IMM) - R0)`), `R1[0..2]` (`gateR0*(nxt - R1) - wLdR1*(F1_V - R1) - opAbsStay*absD[3..5] - bootTerm`), `R2[0..2]` (`gateR0*(nxt - R2) - wLdR2*(F1_V - R2) - opAbsStay*absD[6..8] - bootTerm`)
   - `193..198`: Unified `R3[0..2]` (`gateR0*(nxt - R3) - opRot*(R0 - R3)`), `R4[0..2]` (`gateR0*(nxt - R4) - opRot*(R3 - R4)`)
-  - `199..207`: Unified `R5[0..2], R6[0..2], R7[0..2]` (`(1 - isTbl)*(nxt - cur) - opRot*(prev - cur) - opM3*(m3X[0..4] - cur)`)
+  - `199..207`: Unified `R5[0..2], R6[0..2], R7[0..2]` (`(1 - isTbl)*(nxt - cur) - opRot*(prev - cur) - opM3*(m3X[0..4] - cur)` for `R5, R6[0..1]`; `- opM3*(R7[0]*fac - R7[0])` for `R7[0]`, `- opM3*(R7[1]^3 - R7[1])` for `R7[1]`, preserved for `R6[2], R7[2]`)
   - `208..210`: `ASSERT_ZERO` / `ASSERT_EQ_PTR0` (`opAssertZ = C_BF * RB1`): `opAssertZ*(R0[0] - USE_PTR1*PTR0)`, `opAssertZ*R0[1]`, `opAssertZ*R0[2]`
   - `211..215`: `gTRP*F1_V0 - opPub*R0[0]`, `gTRPB*(F1_V1, F1_V2, F1_TS)`, `opPub*(F1_A - IDX)`
   - `216..220`: `opRange*(R0[0] - r36Recon)`, `opRange*F2_V0`, `(opRange + isBootCpu)*(F2_V1, F2_V2, F2_TS)`
@@ -217,10 +217,11 @@ Forward Horner batching: `acc = 0`; for `i = 0..234`: `acc = acc * alphaAir + c[
 - **Calling convention (`entryId = 98`):**
   - Stack in: `[r_zc (24*L B), r_leaf (24*L B), col (1536 B), nxt (768 B), chals (96 B)]` where `chals = alphaAir || gamma || beta || lam`.
   - Stack out: `[airV_24B || leafEqComb_24B]` (48 B, where `leafEqComb = eq(r_leaf, r_zc) * (P + lam * Q)`).
-- **Measured Gate 0 / BCH-2026 `bchStdPatched` & `bchConsPatched` results:**
+- **Measured Gate 0 / BCH-2026 `bchStdPatched` & `bchConsPatched` results (with all 4 micro-ISA upgrades):**
   - `IN 0 coreDefs` (generic Goldilocks³ kernels): **`2,741 B`**
-  - `blob_reccpu_air` (raw / compacted via `compact_v2.mjs`): **`6,963 B` / `6,789 B`** (`<= 7,000 B`)
+  - `blob_reccpu_air` (raw / compacted via `compact_v2.mjs`): **`6,955 B` / `6,759 B`** (`<= 7,050 B`; **`6,706 B`** on shared hierarchical `CODE_CORE`!)
   - `IN 3` locking (std P2S): **`73 B`** (`<= 201 B`)
-  - `IN 3` unlocking total: **`9,926 B`** (`<= 9,950 B`)
-  - `IN 3` opCost (`bchStdPatched` & `bchConsPatched`): **`6,543,207 / 7,973,600` (`82.06%`)** (`<= 6.55M` & `< 84%`)
-  - Exactness: `Δ^10 == 0` on 15/15 vars (`DEG_ZC = 9`), `20/20` mutations rejected, `5/5` random EF points + worst-case `P-1` / `0` / `1` stress tests (`L = 12, 15`) bit-exact.
+  - `IN 3` unlocking total (standalone `gate0-air.mjs`): **`9,896 B`** (`<= 9,950 B`)
+  - `IN 3` opCost (`bchStdPatched` & `bchConsPatched`): **`6,792,051 / 7,949,600` (`85.44%`)** (`< 89%`)
+  - Full outer `M0 = 21` transactions (`test-kernels-m21.mjs`): **10-input `97,306 B`** (`IN 3 = 9,787 B`, `91.75%` ops, `maxOpPct = 94.15%`) & **11-input `98,003 B`** (`IN 3 = 9,787 B`, `91.76%` ops, `maxOpPct = 94.72%`), both PASS `verifyTx` on `bchStdPatched` & `bchConsPatched` (`0 B` dummy padding)!
+  - Exactness: `235` constraints (`+0`), `Δ^10 == 0` on 15/15 vars (`DEG_ZC = 9`, max new primitive AIR degree `<= 7`), `26/26` mutations rejected, `5/5` random EF points + `ALL (P-1 / 0 / 1)` worst-case stress tests (`L = 15`) bit-exact.

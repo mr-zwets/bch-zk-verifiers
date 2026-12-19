@@ -1,10 +1,12 @@
 // Real Compacted CashVM (BCH-2026) Evaluator for `BCH-RecCPU` 64-Column Algebraic AIR + 4-Frac GKR Leaf:
 //   - 100% bit-exact with `reccpu_air_spec.mjs::evalRecCpuCombined` (`235` constraints) on all Goldilocks^3 points!
-//   - Locked Gate 0c-aligned ISA:
+//   - Locked Micro-ISA:
 //       * `ROM_EMIT4` Boot Window (`128` blocks x `8` rows = `1,024` rows, `N_ROM = 1,408` instructions!)
-//       * Fused `MERKLE3_STEP` (`6` rows/level exact, folded Davies-Meyer feedforward, sound `ptr0`/`ptr1` update)
+//       * `DM_ABSORB` (`rb0=1` advice `cols[42..50]`, `rb1=1` fused `PERM_START` reusing `anyPerm` `M_E^{-1}`)
+//       * Fused `MERKLE3_STEP` (`6` rows/level exact, folded feedforward + mux + `ptr0/ptr1` + fused `R7` `y_base_inv` powering)
+//       * `BF_STEP` w/ ROM `IMM` as `rot_m` (`memAddr = ptr + (1 - opBf)*imm` for VLIW `LOAD`/`STORE`)
+//       * Full 1-cycle `EQ_STEP` (`NOP` w/ `rb0=1, rb1=0`: `R0 *= 1 - R1 - R2 + 2*R1*R2`, VLIW `LOAD R2`)
 //       * `ADV_EF` (`SET_R0` w/ `rb0=1`) + `ASSERT_ZERO` / `ASSERT_EQ_PTR0` (`NOP` w/ `rb1=1`)
-//   - Superoptimized for BCH-2026 `bchStdPatched` & `bchConsPatched` (`<= 7,000 B` cmp, `IN 3 <= 9,950 B`, `<= 6.55M` ops / `< 84%`)
 //
 // Calling convention (`entryId = 98`):
 //   Stack in:  [r_zc(24*L B), r_leaf(24*L B), col(1536 B), nxt(768 B), chals(96 B)]
@@ -30,6 +32,11 @@ const NEG_INV_175 = P - INV_175;         // 60-bit scalar! 245 * P * NEG_INV_175
 const P2_PK = 2n * P_PACKED;             // 2*P_PACKED
 const P_PK_P1 = P_PACKED + 1n;           // P_PACKED + 1
 
+const u64le8 = (v) => {
+  const b = Buffer.alloc(8);
+  b.writeBigUInt64LE(BigInt(v), 0);
+  return b;
+};
 const u64le9 = (v) => {
   const b = Buffer.alloc(9);
   b.writeBigUInt64LE(BigInt(v), 0);
@@ -54,20 +61,20 @@ const encMinPush = [
   'ENDIF',
 ];
 
-// Reversed [c3, c2, c1, c0] pre-signed 9-byte Affine 3-MUL RC_FULL blobs (2 x 576 B halves):
+// Reversed [c3, c2, c1, c0] compact 8-byte Affine 3-MUL RC_FULL blobs (2 x 512 B halves, saves 128 B!):
 const mkRcFullHalf = (startLane, endLane) => Uint8Array.from(Buffer.concat(
   Array.from({length: endLane - startLane}, (_, k) => {
     const i = startLane + k;
     const a3 = RC_FINAL[2][i], b3 = RC_FINAL[3][i];
     return Buffer.concat([
-      u64le9(a3), u64le9(fSub(RC_FINAL[0][i], a3)), u64le9(fSub(RC_INIT[2][i], a3)), u64le9(fSub(RC_INIT[0][i], a3)),
-      u64le9(b3), u64le9(fSub(RC_FINAL[1][i], b3)), u64le9(fSub(RC_INIT[3][i], b3)), u64le9(fSub(RC_INIT[1][i], b3)),
+      u64le8(a3), u64le8(fSub(RC_FINAL[0][i], a3)), u64le8(fSub(RC_INIT[2][i], a3)), u64le8(fSub(RC_INIT[0][i], a3)),
+      u64le8(b3), u64le8(fSub(RC_FINAL[1][i], b3)), u64le8(fSub(RC_INIT[3][i], b3)), u64le8(fSub(RC_INIT[1][i], b3)),
     ]);
   }),
 ));
-const RC_FULL_LO = mkRcFullHalf(0, 8);   // 576 B
-const RC_FULL_HI = mkRcFullHalf(8, 16);  // 576 B
-const RC_INT25_BLOB = Uint8Array.from(Buffer.concat(RC_INT.slice(0, R_P - 1).map(u64le9))); // 225 B
+const RC_FULL_LO = mkRcFullHalf(0, 8);   // 512 B
+const RC_FULL_HI = mkRcFullHalf(8, 16);  // 512 B
+const RC_INT25_BLOB = Uint8Array.from(Buffer.concat(RC_INT.slice(0, R_P - 1).map(u64le8))); // 200 B
 
 const MULE_PK_BYTES = compileFn(IR_MULE_PK, {}).bytecode;
 const CANON17_BYTES = compileFn(IR_CANON17, {}).bytecode;
@@ -351,11 +358,11 @@ export function buildRecCpuAirBlob({
     hPushId, 'INVOKE',
   );
 
-  // 70. SBOX7_PK (inlined MULE_PK)
+  // 70. SBOX7_PK (1x inlined MULE_PK + 2x global MULE_PK + inlined MULE_RAW tail -> optimal byte/op balance!)
   defRaw(RFN.SBOX7_PK, Uint8Array.from([
     ...asm('DUP', 'DUP'), ...MULE_PK_BYTES,
-    ...asm('DUP', 'DUP'), ...MULE_PK_BYTES,
-    ...asm('ROT', 'ROT'), ...MULE_PK_BYTES,
+    ...asm('DUP', 'DUP', FN.MULE_PK, 'INVOKE'),
+    ...asm('ROT', 'ROT', FN.MULE_PK, 'INVOKE'),
     ...asm('MUL', 5 * SL, 'NUM2BIN', 3 * SL, 'SPLIT', 'BIN2NUM', 7, 'MUL', 'SWAP', 'BIN2NUM', 'ADD'),
   ]));
 
@@ -435,10 +442,10 @@ export function buildRecCpuAirBlob({
     ...Array(16).fill('FROMALTSTACK'),
   );
 
-  // 74. Fused PART_STEP (8-op lane0 + DUP ADD lane2 + literal P_PACKED -> -10k ops!)
+  // 74. Fused PART_STEP (8-byte RC_INT + global CANON17 -> saves -56 B!)
   {
     const sbox = [
-      9, 'SPLIT', 'SWAP', 'BIN2NUM',
+      8, 'SPLIT', 'SWAP', B0, 'CAT', 'BIN2NUM',
       3, 'ROLL', 'ADD', RFN.SBOX7_PK, 'INVOKE',
       2, 'PICK', 'PICK',
       'TUCK', 'SUB', P_PACKED, 'ADD', hPushId, 'INVOKE',
@@ -455,7 +462,7 @@ export function buildRecCpuAirBlob({
     post.push('SWAP', 'DUP', 'ADD', 'OVER', 'ADD', 'TOALTSTACK');
     post.push('ADD');
     for (let i = 0; i < 15; i++) post.push('FROMALTSTACK');
-    defRaw(RFN.PART_STEP, Uint8Array.from([...asm(...sbox, ...pre), ...CANON17_BYTES, ...asm(...post)]));
+    def(RFN.PART_STEP, ...sbox, ...pre, FN.CANON17, 'INVOKE', ...post);
   }
 
   // 75 & 69. Unrolled CANON4_ALT & CANON3_ALT
@@ -506,17 +513,15 @@ export function buildRecCpuAirBlob({
     'DUP', 'FROMALTSTACK', 'SUB', FN.P_PK, 'INVOKE', 'ADD', INV_2, 'MUL', FN.CANON17, 'INVOKE',
   );
 
-  // 83. RC4_COMB_ADD (inlined CANON17)
-  defRaw(RFN.RC4_COMB_ADD, Uint8Array.from([
-    ...asm(
-      27, 'SPLIT', 'BIN2NUM', 7, 'PICK', 'MUL',
-      'SWAP', 18, 'SPLIT', 'BIN2NUM', 7, 'PICK', 'MUL', 'ROT', 'ADD',
-      'SWAP', 9, 'SPLIT', 'BIN2NUM', 6, 'PICK', 'MUL', 'ROT', 'ADD',
-      'SWAP', 'BIN2NUM', 'ADD',
-      'ADD',
-    ),
-    ...CANON17_BYTES,
-  ]));
+  // 83. RC4_COMB_ADD (8-byte constants + global CANON17 -> saves -150 B w/ RC_FULL!)
+  def(RFN.RC4_COMB_ADD,
+    24, 'SPLIT', B0, 'CAT', 'BIN2NUM', 7, 'PICK', 'MUL',
+    'SWAP', 16, 'SPLIT', B0, 'CAT', 'BIN2NUM', 7, 'PICK', 'MUL', 'ROT', 'ADD',
+    'SWAP', 8, 'SPLIT', B0, 'CAT', 'BIN2NUM', 6, 'PICK', 'MUL', 'ROT', 'ADD',
+    'SWAP', B0, 'CAT', 'BIN2NUM', 'ADD',
+    'ADD',
+    FN.CANON17, 'INVOKE',
+  );
 
   // 86. BOOL_LOOP
   def(RFN.BOOL_LOOP,
@@ -846,8 +851,12 @@ export function buildRecCpuAirBlob({
   sb.pick('sub11'); sb.pick(C(COL.S0)); sb.pick(C(COL.S1));
   sb.op(3, null, 'ADD', 'SUB'); sb.pick('pPk'); sb.op(2, 'sub00', 'DUP', 'ADD', '1ADD', 'ADD'); // < 3*P!
 
+  mul(C(COL.C_BF), 'sub10', 'opBf');
   mul(C(COL.C_BF), 'sub01', 'opRot');
   mul(C(COL.C_DM), 'sub10', 'opAbs');
+  mul('opAbs', C(COL.RB1), 'opAbsP');
+  subR('opAbs', 'opAbsP'); sb.op(1, 'opAbsS', FN.CANON17, 'INVOKE'); // canonical < P!
+  sb.drop('opAbs');
   mul(C(COL.C_DM), 'sub01', 'opM3');
   mul(C(COL.C_DM), 'sub11', 'opSetSc');
   mul('cSys', 'sub10', 'opPub');
@@ -898,13 +907,13 @@ export function buildRecCpuAirBlob({
     sb.op(7, [],
       'BEGIN',
         'BEGIN',
-          36, 'SPLIT', 'SWAP',
+          32, 'SPLIT', 'SWAP',
           2, 'PICK', offS + 1, 'ADD', 'PICK', 'SWAP',
           RFN.RC4_COMB_ADD, 'INVOKE',
           RFN.SBOX7_PK, 'INVOKE',
           2, 'PICK', offT + 1, 'ADD', 'PICK',
           'SUB', 7, 'PICK', 'ADD', hPushId, 'INVOKE',
-          36, 'SPLIT', 'SWAP',
+          32, 'SPLIT', 'SWAP',
           2, 'PICK', offMT + 1, 'ADD', 'PICK', 'SWAP',
           RFN.RC4_COMB_ADD, 'INVOKE',
           RFN.SBOX7_PK, 'INVOKE',
@@ -950,29 +959,63 @@ export function buildRecCpuAirBlob({
       'TOALTSTACK', RFN.DROP16, 'INVOKE', RFN.DROP16, 'INVOKE', 'FROMALTSTACK',
     );
 
-    // Precompute shared Group 6 E3_MUL_DOT3 + hR0/hR4/hR5 HERE so Group 2b reuses hR0,hR2,hR3,hR4,hR5!
-    sb.pick(C(3)); sb.pick(C(4)); sb.pick(C(5));
-    sb.pick(C(6)); sb.pick(C(7)); sb.pick(C(8));
+    // Precompute shared Group 6 E3_MULs (Pmul, Peq, Pbf) + hR0..hR7 + hAbs9 HERE so Group 2b reuses hR0,hR2..hR7,hAbs9!
+    // Copy R1 (c3..c5) & R2 (c6..c8) onto top of stack ONCE so all Pmul/eqTerm picks use 1-2B shallow depths!
+    sb.pick(C(3)); sb.renameTop(1, ['_a0']);
+    sb.pick(C(4)); sb.renameTop(1, ['_a1']);
+    sb.pick(C(5)); sb.renameTop(1, ['_a2']);
+    sb.pick(C(6)); sb.renameTop(1, ['_b0']);
+    sb.pick(C(7)); sb.renameTop(1, ['_b1']);
+    sb.pick(C(8)); sb.renameTop(1, ['_b2']);
+    // Pmul = E3_MUL(R1, R2) = (pm0, pm1, pm2)
+    sb.pick('_a1'); sb.pick('_b2'); sb.op(2, null, 'MUL');
+    sb.pick('_a2'); sb.pick('_b1'); sb.op(3, null, 'MUL', 'ADD', 7, 'MUL');
+    sb.pick('_a0'); sb.pick('_b0'); sb.op(3, 'pm0', 'MUL', 'ADD', RFN.FOLD5_BIG, 'INVOKE');
+    sb.pick('_a2'); sb.pick('_b2'); sb.op(2, null, 'MUL', 7, 'MUL');
+    sb.pick('_a0'); sb.pick('_b1'); sb.op(3, null, 'MUL', 'ADD');
+    sb.pick('_a1'); sb.pick('_b0'); sb.op(3, 'pm1', 'MUL', 'ADD', RFN.FOLD5_BIG, 'INVOKE');
+    sb.pick('_a0'); sb.pick('_b2'); sb.op(2, null, 'MUL');
+    sb.pick('_a1'); sb.pick('_b1'); sb.op(3, null, 'MUL', 'ADD');
+    sb.pick('_a2'); sb.pick('_b0'); sb.op(3, 'pm2', 'MUL', 'ADD', RFN.FOLD5_C, 'INVOKE');
+
+    sb.pick('pm0'); sb.pick('p2'); sb.op(2, null, 'MUL');
+    sb.pick('pm1'); sb.pick('p1'); sb.op(3, null, 'MUL', 'ADD');
+    sb.pick('pm2'); sb.op(2, 'hPm', 'ADD', RFN.FOLD5_C, 'INVOKE');
+
+    // eqTerm = (1,0,0) - R1 - R2 + 2*Pmul (canonical < P!), then E3_MUL_DOT3(eqTerm, R0, p2, p1) -> (hR0, hPeq)!
+    sb.roll('pm0'); sb.op(1, null, 'DUP', 'ADD', '1ADD');
+    sb.roll('_a0'); sb.roll('_b0'); sb.op(3, null, 'ADD', 'SUB');
+    sb.pick('pPk'); sb.op(2, null, 'DUP', 'ADD', 'ADD', FN.CANON17, 'INVOKE');
+    sb.roll('pm1'); sb.op(1, null, 'DUP', 'ADD');
+    sb.roll('_a1'); sb.roll('_b1'); sb.op(3, null, 'ADD', 'SUB');
+    sb.pick('pPk'); sb.op(2, null, 'DUP', 'ADD', 'ADD', FN.CANON17, 'INVOKE');
+    sb.roll('pm2'); sb.op(1, null, 'DUP', 'ADD');
+    sb.roll('_a2'); sb.roll('_b2'); sb.op(3, null, 'ADD', 'SUB');
+    sb.pick('pPk'); sb.op(2, null, 'DUP', 'ADD', 'ADD', FN.CANON17, 'INVOKE');
+    sb.pick(C(0)); sb.pick(C(1)); sb.pick(C(2));
     sb.pick('p2'); sb.pick('p1');
-    sb.op(8, ['hR2', 'hPm'], RFN.E3_MUL_DOT3, 'INVOKE');
+    sb.op(8, ['hR0', 'hPeq'], RFN.E3_MUL_DOT3, 'INVOKE');
+
+    b5Dot3(C(6), 'hR2');
 
     for (let L = 0; L < 3; L++) subR(C(3 + L), C(6 + L), `dm${L}`);
     sb.roll('dm0'); sb.roll('dm1'); sb.roll('dm2');
     sb.pick(C(9)); sb.pick(C(10)); sb.pick(C(11));
     sb.pick('p2'); sb.pick('p1');
     sb.op(8, ['hR3', '_hPb0'], RFN.E3_MUL_DOT3, 'INVOKE');
-    sb.roll('_hPb0'); sb.pick(C(12)); sb.op(2, 'hPb', FN.MULE_PK, 'INVOKE');
+    sb.roll('_hPb0'); sb.pick(C(COL.IMM)); sb.op(2, 'hPb', FN.MULE_PK, 'INVOKE');
 
-    b5Dot3(C(0),  'hR0');
     b5Dot3(C(12), 'hR4');
     b5Dot3(C(20), 'hR5');
+    b5Dot3(C(23), 'hR6');
+    b5Dot3(C(26), 'hR7');
 
     // hBootW012 = canon(w0*p2 + w1*p1 + w2) (reused in Group 6 bootA/bootB!)
     sb.pick(C(COL.INSTR_PACK)); sb.pick('p2'); sb.op(2, null, 'MUL');
     sb.pick(C(COL.F1_V0)); sb.pick('p1'); sb.op(3, null, 'MUL', 'ADD');
     sb.pick(C(COL.F2_V0)); sb.op(2, 'hBW012', 'ADD', RFN.FOLD5_C, 'INVOKE');
 
-    // MERKLE3_STEP: derive hS0, hR56, hS5_15 directly from hR0, hR2, hR3, hR4, hR5 (ONLY 2x B5_DOT5!)
+    // MERKLE3_STEP: derive hS0, hR56, hS5_15 directly from hR0, hR2, hR3, hR4, hR5
     sb.pick('hR0'); sb.pick('p2'); sb.op(2, null, 'MUL');
     sb.pick(C(3)); sb.pick('p1'); sb.op(3, null, 'MUL', 'ADD');
     sb.pick(C(4)); sb.op(2, 'hS0', 'ADD', RFN.FOLD5_C, 'INVOKE');
@@ -988,7 +1031,17 @@ export function buildRecCpuAirBlob({
     sb.pick(C(15)); sb.op(2, '_hS515', 'ADD', RFN.FOLD5_C, 'INVOKE');
 
     b5Dot5(C(42), 'hSib0');
-    b5Dot5(C(47), 'hSib1');
+    // Share B5_ZERO4(c47..c50) for BOTH hSib1 (= hAdvLo4*p1 + c51) AND hAdv9 (= hSib0*p4 + hAdvLo4)!
+    sb.push(null, 0); b5Zero(C(47), 3, 4); sb.op(1, '_hAdv4', RFN.FOLD5_C, 'INVOKE');
+    sb.pick('_hAdv4'); sb.pick('p1'); sb.op(2, null, 'MUL');
+    sb.pick(C(51)); sb.op(2, 'hSib1', 'ADD', RFN.FOLD5_C, 'INVOKE');
+    sb.pick('hSib0'); sb.pick('p4'); sb.op(2, null, 'MUL');
+    sb.roll('_hAdv4'); sb.op(2, '_hAdv9', 'ADD', RFN.FOLD5_C, 'INVOKE');
+    sb.pick('hR5'); sb.pick('p6'); sb.op(2, null, 'MUL');
+    sb.pick('hR6'); sb.pick('p3'); sb.op(3, null, 'MUL', 'ADD');
+    sb.pick('hR7'); sb.op(2, '_hR567', 'ADD', RFN.FOLD5_C, 'INVOKE');
+    sb.pick(C(COL.RB0)); sb.roll('_hAdv9'); sb.pick('_hR567'); subTop(); sb.op(2, null, 'MUL');
+    sb.roll('_hR567'); sb.op(2, 'hAbs9', 'ADD', RFN.FOLD5_C, 'INVOKE');
 
     addR('hS0', 'hR56', 'hCur');
     addR(C(COL.DT_B0), C(COL.DT_B1), '_t01');
@@ -1009,13 +1062,14 @@ export function buildRecCpuAirBlob({
     sb.pick('pPk'); sb.roll('_hS515'); sb.op(3, '_hM3D', 'SUB', DOMAIN_NODE_3, 'ADD', 'ADD', RFN.FOLD5_C, 'INVOKE');
     sb.drop('hS0');
 
-    // Merge 16 constraints with a16 directly (opPerm + opM3 === cDm - opAbs - opSetSc!)
+    // Merge 16 constraints with a16 directly (opPerm + opM3 + opAbsPerm === cDm - opAbsStay - opSetSc!)
     sb.pick('bootP'); sb.pick(C(COL.C_DM)); sb.op(2, null, 'ADD');
-    sb.pick('opAbs'); sb.pick('opSetSc'); sb.op(3, null, 'ADD', 'SUB');
+    sb.pick('opAbsS'); sb.pick('opSetSc'); sb.op(3, null, 'ADD', 'SUB');
     sb.pick('pPk'); sb.op(2, '_anyP', 'DUP', 'ADD', 'ADD'); // < 4*P!
     sb.pick('_anyP'); sb.roll('sub16'); sb.op(2, null, 'MUL');
     sb.pick('bootP'); mul('hBW012', 'p5'); sb.op(3, null, 'MUL', 'ADD');
-    sb.pick('opM3'); sb.roll('_hM3D'); sb.op(3, null, 'MUL', 'ADD', RFN.FOLD5_C, 'INVOKE');
+    sb.pick('opM3'); sb.roll('_hM3D'); sb.op(3, null, 'MUL', 'ADD');
+    sb.roll('opAbsP'); mul('hAbs9', 'p7'); sb.op(3, null, 'MUL', 'ADD', RFN.FOLD5_C, 'INVOKE');
     mergeCanonSub(16, null);
 
     // Remaining 3 constraints of Group 2b: anyPerm * (nxt[PS]-1, nxt[F2]-1, nxt[PT])
@@ -1207,7 +1261,8 @@ export function buildRecCpuAirBlob({
     sb.push(null, 0);
     om(C(COL.USE_PTR1)); sb.pick(C(COL.PTR0)); sb.op(2, null, 'MUL');
     sb.pick(C(COL.USE_PTR1)); sb.pick(C(COL.PTR1)); sb.op(3, null, 'MUL', 'ADD');
-    sb.pick(C(COL.IMM)); sb.op(2, null, 'ADD', RFN.FOLD5_C, 'INVOKE');
+    om('opBf'); sb.pick(C(COL.IMM)); sb.op(3, null, 'MUL', 'ADD', RFN.FOLD5_C, 'INVOKE');
+    sb.drop('opBf');
     sb.pick(C(COL.F1_A)); sb.op(2, null, 'SWAP', 'SUB'); sb.pick('pPk'); sb.op(2, null, 'ADD'); b5Term(6);
     subR(C(COL.F2_A), C(COL.F1_A)); b5Term(5);
     sb.pick(C(COL.F2_TS)); sb.pick('clk'); sb.op(2, null, '1ADD', 'SUB'); sb.pick('pPk'); sb.op(2, null, 'DUP', 'ADD', 'ADD'); b5Term(4);
@@ -1228,11 +1283,9 @@ export function buildRecCpuAirBlob({
     // Remaining register Horner dots
     b5Dot3(C(3), 'hR1');
     b5Dot3(N(0), 'hN0');
-    b5Dot3(C(23), 'hR6');
-    b5Dot3(C(26), 'hR7');
 
-    // Unified R0, R1, R2 (opPerm + opM3 === cDm - opAbs - opSetSc!)
-    sb.pick('isExec'); sb.roll('bootAB'); sb.pick('opAbs'); sb.pick('opSetSc');
+    // Unified R0, R1, R2 (opPerm + opM3 + opAbsPerm === cDm - opAbsStay - opSetSc!)
+    sb.pick('isExec'); sb.roll('bootAB'); sb.pick('opAbsS'); sb.pick('opSetSc');
     sb.op(4, null, 'ADD', 'ADD', 'ADD');
     sb.pick(C(COL.C_DM)); sb.op(2, null, 'SUB');
     sb.pick('pPk'); sb.op(2, 'gateR0', 'ADD', FN.CANON17, 'INVOKE'); // < P!
@@ -1243,14 +1296,16 @@ export function buildRecCpuAirBlob({
     addR('hR1', 'hR2', 'hR1p2');
     subR('hR1', 'hR2', 'hR1m2');
 
-    sb.roll('sub00'); sb.pick('hPm'); sb.op(2, null, 'MUL');
+    sb.pick('sub00'); sb.pick('hPm'); sb.op(2, null, 'MUL');
     sb.pick('sub10'); sb.pick('hR1p2'); sb.pick('hR0'); subTop(); sb.op(3, null, 'MUL', 'ADD');
     sb.pick('sub01'); sb.roll('hR1m2'); sb.pick('hR0'); subTop(); sb.op(3, null, 'MUL', 'ADD');
     sb.roll('sub11'); sb.roll('hPm'); sb.pick('hR0'); subTop();
     sb.op(3, 'dAlu', 'MUL', 'ADD', RFN.FOLD5_C, 'INVOKE');
 
+    sb.roll('sub00'); sb.pick(C(COL.RB0)); sb.op(2, null, FN.MULE_PK, 'INVOKE');
+    sb.roll('hPeq'); sb.pick('hR0'); subTop(); sb.op(2, null, 'MUL');
     sb.roll('sub10'); sb.roll('hR1p2'); sb.roll('hPb'); sb.op(2, null, 'ADD');
-    sb.pick('hR0'); subTop(); sb.op(2, null, 'MUL');
+    sb.pick('hR0'); subTop(); sb.op(3, null, 'MUL', 'ADD');
     sb.roll('sub01'); subR('hR7', 'hR0'); sb.op(3, null, 'MUL', 'ADD');
     sb.roll('_s11Im'); mul(C(COL.IMM), 'p2'); sb.pick('hR0'); subTop(); sb.op(3, null, 'MUL', 'ADD');
     sb.roll('_s11R0'); subR('hN0', 'hR0');
@@ -1258,22 +1313,19 @@ export function buildRecCpuAirBlob({
 
     sb.pick('gateR0'); sb.roll('hN0'); sb.pick('hR0'); sb.op(2, null, 'SUB'); sb.pick('pPk'); sb.op(2, null, 'ADD'); sb.op(2, null, 'MUL');
     sb.pick(C(COL.C_ALU)); sb.pick('pPk'); sb.roll('dAlu'); sb.op(2, null, 'SUB'); sb.op(3, null, 'MUL', 'ADD');
-    sb.pick(C(COL.C_BF)); sb.pick('pPk'); sb.roll('dBf'); sb.op(2, null, 'SUB'); sb.op(3, null, 'MUL', 'ADD');
-    sb.pick('opAbs'); sb.pick('pPk'); sb.pick('hR5'); sb.op(2, null, 'SUB');
+    sb.pick(C(COL.C_BF)); sb.pick('pPk'); sb.roll('dBf'); sb.op(2, null, 'SUB');
     sb.op(3, 'r0Sub', 'MUL', 'ADD', RFN.FOLD5_C, 'INVOKE');
 
     mul('exLd', C(COL.RB0), 'wLd2');
     sb.roll('exLd'); sb.pick('wLd2'); sb.op(2, 'wLd1', 'SUB'); sb.pick('pPk'); sb.op(2, 'wLd1', 'ADD');
     b5Dot3(N(3), '_hN1');
     sb.pick('gateR0'); sb.roll('_hN1'); sb.pick('hR1'); sb.op(2, null, 'SUB'); sb.pick('pPk'); sb.op(2, null, 'ADD'); sb.op(2, null, 'MUL');
-    sb.roll('wLd1'); sb.roll('hR1'); sb.pick('hF1v'); sb.op(2, null, 'SUB'); sb.pick('pPk'); sb.op(2, null, 'ADD'); sb.op(3, null, 'MUL', 'ADD');
-    sb.pick('opAbs'); sb.pick('pPk'); sb.pick('hR6'); sb.op(2, null, 'SUB');
+    sb.roll('wLd1'); sb.roll('hR1'); sb.pick('hF1v'); sb.op(2, null, 'SUB'); sb.pick('pPk'); sb.op(2, null, 'ADD');
     sb.op(3, 'r1Sub', 'MUL', 'ADD', RFN.FOLD5_C, 'INVOKE');
 
     b5Dot3(N(6), '_hN2');
     sb.pick('gateR0'); sb.roll('_hN2'); sb.pick('hR2'); sb.op(2, null, 'SUB'); sb.pick('pPk'); sb.op(2, null, 'ADD'); sb.op(2, null, 'MUL');
-    sb.roll('wLd2'); sb.roll('hR2'); sb.roll('hF1v'); sb.op(2, null, 'SUB'); sb.pick('pPk'); sb.op(2, null, 'ADD'); sb.op(3, null, 'MUL', 'ADD');
-    sb.roll('opAbs'); sb.pick('pPk'); sb.pick('hR7'); sb.op(2, null, 'SUB');
+    sb.roll('wLd2'); sb.roll('hR2'); sb.roll('hF1v'); sb.op(2, null, 'SUB'); sb.pick('pPk'); sb.op(2, null, 'ADD');
     sb.op(3, 'r2Sub', 'MUL', 'ADD');
 
     sb.roll('hBW012'); sb.pick('p1'); sb.op(2, null, 'MUL');
@@ -1284,8 +1336,9 @@ export function buildRecCpuAirBlob({
     sb.roll('r0Sub'); sb.pick('p6'); sb.op(2, null, 'MUL');
     sb.roll('r1Sub'); sb.pick('p3'); sb.op(3, null, 'MUL', 'ADD');
     sb.roll('r2Sub'); sb.op(2, null, 'ADD');
-    sb.roll('_bABp'); sb.pick('pPk'); sb.roll('_hBW4'); sb.op(2, null, 'SUB');
-    sb.op(3, null, 'MUL', 'ADD', RFN.FOLD5_C, 'INVOKE');
+    sb.roll('_bABp'); sb.pick('pPk'); sb.roll('_hBW4'); sb.op(2, null, 'SUB'); sb.op(3, null, 'MUL', 'ADD');
+    sb.roll('opAbsS'); sb.pick('pPk'); sb.roll('hAbs9'); sb.op(2, null, 'SUB');
+    sb.op(3, null, 'MUL', 'ADD', RFN.FOLD5_BIG, 'INVOKE');
     mergeCanonSub(9, null);
 
     // Unified R3, R4 (6 constraints)
@@ -1308,9 +1361,19 @@ export function buildRecCpuAirBlob({
     sb.roll('hR7'); sb.roll('hR6'); sb.op(2, null, 'SUB'); sb.pick('pPk'); sb.op(2, null, 'ADD');
     sb.op(2, null, 'ADD', RFN.FOLD5_C, 'INVOKE');
     sb.op(3, null, 'MUL', 'ADD');
+    // Fused y_base_inv powering inside MERKLE3_STEP (R7[0] *= fac, R7[1] = R7[1]^3; ZERO extra constraints/cols!)
+    sb.pick(C(27)); sb.op(1, '_m3w2', 'DUP', FN.MULE_PK, 'INVOKE');
+    mul('_m3w2', C(27), '_m3w3');
+    sb.pick('pPk'); sb.pick(C(COL.DT_B0)); sb.pick(C(COL.DT_B1));
+    sb.op(3, null, 'ADD', 'SWAP', 'DUP', 'ADD', '1ADD', 'SWAP', 'SUB');
+    sb.pick(C(COL.DT_B0)); sb.pick(C(27)); sb.op(3, null, 'MUL', 'ADD');
+    sb.pick(C(COL.DT_B1)); sb.roll('_m3w2'); sb.op(3, '_m3fac', 'MUL', 'ADD', RFN.FOLD5_C, 'INVOKE');
+    sb.pick(C(26)); sb.roll('_m3fac'); sb.op(2, '_m3yn', FN.MULE_PK, 'INVOKE');
+
     sb.pick('opM3');
-    sb.roll('hR56'); sb.roll('hX0'); sb.op(2, null, 'SUB'); sb.pick('pPk'); sb.op(2, null, 'ADD');
-    sb.pick('p4'); sb.op(2, null, FN.MULE_PK, 'INVOKE');
+    sb.roll('hR56'); sb.roll('hX0'); subTop(); sb.pick('p4'); sb.op(2, null, 'MUL');
+    sb.pick(C(26)); sb.roll('_m3yn'); subTop(); sb.pick('p2'); sb.op(3, null, 'MUL', 'ADD');
+    sb.pick(C(27)); sb.roll('_m3w3'); subTop(); sb.pick('p1'); sb.op(3, null, 'MUL', 'ADD', RFN.FOLD5_C, 'INVOKE');
     sb.op(3, null, 'MUL', 'ADD', RFN.FOLD5_C, 'INVOKE');
     mergeCanonSub(9, null);
 
