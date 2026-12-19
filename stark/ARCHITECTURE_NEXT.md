@@ -1,105 +1,92 @@
-# Step-Back Architecture Strategy — `BCH-RecCPU`: 1-Tx Universal RISC-V & IVC on Bitcoin Cash (`<= 85 KB`)
+# Step-Back Architecture Strategy — `BCH-RecCPU` (v2, Critic-Reconciled): 1-Tx Universal RISC-V & IVC on Bitcoin Cash (`~90–96 KB`)
 
 **Date:** 2026-12-19  
-**Context:** Synthesized from 3 parallel independent research audits (2-Hop Universal Recursion Architect, Instrumented CashVM Superoptimization & Headroom Analyst, and Upstream Crypto & Formal-Verification Scout) following live unmodified BCHN `v29.1.0` verification of Stage 1 (`minivm-v2`, `35.6 KB`), Stage 2 (`recursive-whir`, `99.9 KB`), and Stage 3 (`recursive-rv32im`, `225.4 KB` 3-tx standard / `222.1 KB` 1-tx nonstandard / `148.4 KB` `bch-spec`).
+**Context:** Synthesized from 3 parallel research audits (2-Hop Universal Recursion Architect, Instrumented CashVM Superoptimization Analyst, Upstream Crypto/FV Scout) and **stress-tested + reconciled by 2 independent hostile critics** (Critic 1: ISA/AIR/Soundness Adversary; Critic 2: CashVM/GKR4/Prover Reality Checker) following live unmodified BCHN `v29.1.0` verification of Stage 1 (`minivm-v2`, `35.6 KB`), Stage 2 (`recursive-whir`, `99.9 KB`), and Stage 3 (`recursive-rv32im`, `225.4 KB` 3-tx standard / `222.1 KB` 1-tx nonstandard / `148.4 KB` `bch-spec`).
 
 ---
 
-## 1. Executive Summary — The Step-Function Breakthrough
+## 1. Executive Summary — Reconciled After Hostile Review
 
 Taking a step back exposed **why** Stage 2 (`99.9 KB`, `78.1M` ops) and Stage 3 (`225.4 KB`, `172.5M` ops, 3 txs) hit the BCH-2026 `79.96M`-op single-tx conservation wall: **NOT** because of `[BCIKS20]` Johnson query counts (`~30M` ops), but because **hand-unrolling bespoke recursive schedule AIRs** (`770` constraints, `150` `SBOX7`s, `43 KB` CashVM blobs, `107.3M` AIR ops, `23.4 KB` precomp witness tables) explodes CashVM op-cost.
 
-The breakthrough is **`BCH-RecCPU`**: replacing the `770`-constraint hardwired schedule AIR with a **tiny, uniform `~60`-constraint `Goldilocks³` + `DM-GL16` Recursive Verifier CPU (`32,768 × 32`, `M0 = 20`, `N_NEXT = 18`, `10-row M_E^{-1} DM-GL16`, direct CashVM 1-Phase `4-ary GKR-LogUp`, `0 B` `INNER_CHAL` on L1)**.
+Both hostile critics **validated the core `BCH-RecCPU` breakthrough** and caught **6 real v1 bugs/underestimates before writing a single line of code**:
+1. **`DEG_ZC = 9` is mandatory** (`eq_tau * is_full * (S_i + rc_i)^7`), plus round-constant selection must use **1-hot boolean columns** (avoiding a degree-49 Lagrange bomb) and handle Poseidon2's **initial `M_E`** before FR0.
+2. **Naive `32,768 × 32` (`11`-row `DM-GL16`, 5-reg scalar CPU) overflows rows** (`~50.4k` for 1-Hop `L0a`, `~50.7k–65k` for 2-Hop `L1`).
+3. **`4-ary GKR-LogUp` proof bytes & ops were underestimated** (`7,344 B` / `~6.7–7.1M` ops for `2 × 4^7 = 32,768` leaves, `6,408 B` / `~5.8M` ops for `4^7 = 16,384` leaves; cannot share an input with `a_final`).
+4. **`BCH_RecCPU_AIR` bytecode & ops were underestimated** (`~5.8–6.6 KB` / `~5.5–6.3M` ops including incompressible `1.23 KB` RC tables, `APPLY_ME_INV_PK`, and Zerocheck-batched GKR leaf).
+5. **RAM bus soundness & `N_NEXT = 32`:** Replaced 5-fraction RAM overflow with `T_U12`/`T_U11` + merged analytic `RAM_INIT/FINAL` on rows `0..1023` (closes duplicate-init attack), and set `N_NEXT = 32` (power-of-2 `EVAL_W0`).
+6. **Hidden B2 ZK leak in inner `RV32IM` (`rv32im_air.rs` + `gkr4_logup.rs`):** `TAG_BLIND` only lived in the top half (`row_bit[MSB] == 1`), leaking Layer 0's `(pl0, ql0)` over `READ_WIT`. Fixed in `BCH-RecCPU`'s inner `L0a`/`L0b` prover by placing cancelling `TAG_BLIND` pairs in **both** halves + Libra-masking inner `Gkr4` sumchecks.
+
+### The Reconciled Architecture: **`64`-Column `BCH-RecCPU`** (`6`-Row `DM-GL16` + `8` EF Regs + VLIW `BF_STEP`/`MAC`)
+
+Moving from `32` columns (`11`-row `DM-GL16`) to **`64` columns (`N_NEXT = 32`, `DEG_ZC = 9`, `6`-row `M_E^{-1}`/`M_I^{-1}` `DM-GL16` with `R_P = 26` + `8` EF registers + VLIW `RAM + BF_STEP/MAC`)** solves BOTH Critic 1's row overflow AND Critic 2's `GKR4` op-cost wall simultaneously:
+- **`4` full-round rows (`2` full rounds/row, `4` 1-hot cols `f_0..f_3`) + `1` single partial-round row (`25` cols `y_0..y_{24}` + `M_I^{-1}` eliminating `y_{25}`, all `R_P = 26` partial rounds in 1 row!) + `1` `PERM_START` row (`S_next = M_E(S)`)** = **`6` rows/perm** (`1.83×` faster than `11`-row, only `58` `SBOX7`s = `1.47M` ops in CashVM!).
+- **Single-parameter scaling (`LOG_ROWS = 14` vs `15`):** Gate 0c's exact ISA simulator decides whether 1-Hop & 2-Hop fit inside **`16,384 × 64` (`M0 = 20`, `~90.8 KB`, `+9.2 KB` free)** or use **`32,768 × 64` (`M0 = 21`, `~97.1 KB` raw / `~95 KB` w/ `compact.mjs` v2, `+5 KB` free, `72,000+`-cycle equivalent capacity)** — using the **exact same `64`-column AIR**!
 
 ### Before vs. After (All Strict `>= 128.00`-Bit Conservative `[BCIKS20]` Johnson, `0 B` Padding, `0 B` Malleability)
 
-| Architecture | Txs (Std Relay) | Inputs | Total Size | Total CashVM Ops | Live / Est. BCHN `v29.1.0` | Free Vault Room (`<= 100 KB`) | CashVM Code to Certify in Lean 4 | Guest Capacity |
-|---|---:|---:|---:|---:|---:|---:|---:|---|
-| Stage 2 (`recursive-whir`) | `1` | `12` | `99.9 KB` | `78.1M` (`97.9%`) | `24.1 ms` *(live)* | `< 120 B` | `36.6 KB` | `MiniVM` (64 cycles) |
-| Stage 3 (`recursive-rv32im`) | `3` (1 blk) | `29` | `225.4 KB` | `172.5M` (`96%`) | `45.3 ms` *(live)* | `30.7 KB` *(in `TX 3`)* | `69.2 KB` | `M16` `RV32IM` (`<= 448` cyc) |
-| **`BCH-RecCPU` (Proposed Next)** | **`1`** | **`11`** | **`~85.4 KB`** *(~80–82 KB w/ superopt)* | **`~49.7M` (`72.9%`)** | **`~15–17 ms`** | **`14.6 KB` FREE in 1 tx** *(~18–20 KB w/ superopt)* | **`~12.3 KB`** *(smaller than `whir-m2-blake3`!)* | **`M16` (1-hop), `M20` `sha256_preimage` (2-hop), Rust `#![no_std]`, & `100k+`-cyc IVC!** |
-
-**Net Improvement Over Stage 3:** **`2.64×` smaller on chain**, **`3.47×` lower CashVM op-cost**, **zero `TCAT` multi-tx chaining**, **`5.6×` smaller Lean 4 formal-verification surface**, and **arbitrary program length via 2-hop / IVC** — with **ZERO changes to BCH consensus or relay policy**.
-
----
-
-## 2. How `BCH-RecCPU` Works (And Why Naive 2-Hop Fails)
-
-### 2.1 Why Naive 2-Hop Fails
-- Putting a `770`-constraint AIR in Hop 1 saves nothing (evaluating it at `r_zc_hop1` on L1 still costs `107M` ops).
-- Even with a clean `~60`-constraint `RecCPU` in Hop 1 (`65,536 × 32`), verifying Hop 1's `1,387–1,931` Poseidon2 perms inside a Stage-2-style hardwired schedule Hop-2 AIR costs `80–96M` ops (`> 79.96M` 1-tx cap!).
-- A ROM-only `RecCPU` without a RAM bus also fails (`RV32IM` verification needs `~500–800` micro-instructions and `500–1,500` F of scratchpad challenges), while 2-Phase LogUp (`Tree 0b`) on BCH L1 adds `+17.4–18.7 KB` and blows `M21` past `100 KB`.
-
-### 2.2 The Three Interlocking Tricks in `BCH-RecCPU`
-1. **Direct CashVM 1-Phase `4-ary GKR-LogUp` (`6,144 B`, `~3.4M` ops):**
-   - Verifying `4-ary GKR-LogUp` on `32,768 = 2 × 4^7` leaves (`7` layers, `49` deg-5 SC rounds, `4` fractions combined into `1` leaf/row) directly in CashVM (`SHA-256`) saves **`-11.3 KB`** vs. `Tree 0b` and avoids putting GKR inside an outer Poseidon2 AIR (`3.4M` ops vs. Stage 3's `~25M` ops!).
-2. **`M_E^{-1}` Zero-S-Box-Column `10-row DM-GL16` in `32` Columns:**
-   - `cols[0..16]` (shifted): dual-purpose `DM-GL16` state `S[0..15]` = CPU EF register bank `R0..R4 (15 F) + idx (1 F)` (zero save/restore).
-   - `cols[16..18]` (shifted, `N_NEXT = 18`): `pc`, `perm_step (0..10)`. (`clk` is analytic `sum 2^b r_zc[b]`.)
-   - `cols[18..32]` (`14` unshifted): CPU `mem_val[3], mem_addr, prev_ts, ts_diff_lo/hi, ctrl[6], instr_packed` OR `11` partial-round S-boxes OR `12` 2-bit limbs (`< P` / PoW / `qIdx`).
-   - Because `M_E` is invertible, all `8` full rounds share **`(S_i + rc_i)^7 - (M_E^{-1}(S_next))_i == 0`** (`deg 7`, zero S-box witness cols!) → only **`27` `SBOX7`s total** (`16` full + `11` partial = `0.69M` ops vs. Stage 3's `150` `SBOX7`s = `14.2M` ops!).
-   - **Poseidon2 Wide-State Hardening (Agent 3):** Bump inner `DM-GL16` partial rounds from **`R_P = 22 → 26`** (`R_F = 8, c = 5, d = 7`) — costs **`0 B` on chain** and **`0` CashVM ops** (only `+10–15%` off-chain proving), buying `~+11` bits of algebraic degree margin ($7^4$) against 2026 wide-state GSR subspace-skipping attacks. *(With `R_P = 26`, pack `13` partial rounds/row × `2` rows inside the `10`-row engine — still fits cleanly in `14` unshifted cols!)*
-3. **Universal ROM Boot-Hash & Dual 1-Hop / 2-Hop Mode (`0 B` `INNER_CHAL`, `0 B` ROM on L1):**
-   - Rows `0..511` hash the fixed `~512`-instruction `RecCPU` verifier ROM via `DM-GL16` against a hardcoded `40 B` `REC_CPU_ROM_HASH` while emitting `(+mult)` into `TAG_ROM`.
-   - **Total `BCH-RecCPU` AIR + 1-group GKR leaf on BCH L1:** `~60` constraints (`DEG_ZC = 8`), **`~3.5M` ops**, **`~3.8 KB` blob**, **`0 B` `INNER_CHAL`**.
-   - **1-Hop Mode (`M16-Compact`: `rollup_transfer.elf`, `fibonacci.elf`):** `28,152 / 32,768` rows directly inside `BCH-RecCPU` (`~19–21 s` E2E prove, `3.3 GiB` RAM, **`128.84` bits** conservative Johnson).
-   - **2-Hop / IVC Mode (`M20-Large` `sha256_preimage.elf`, Rust `#![no_std]`, or `100k+`-cycle IVC):** Off-chain `Hop 1` (`RecCPU`, `65,536 × 32`, `M21`) verifies `RV32IM` (`43.6k` rows) or `RV32IM + prev Hop 1` (`59.1k` rows); then **the exact same `85.4 KB` `BCH-RecCPU` on BCH L1** verifies `Hop 1` in `29.2k–30.9k / 32,768` rows (**`128.63` bits** 3-layer union bound; for $K$-step IVC, bump off-chain L0/L1 by $+\log_2(K)$ bits, e.g. `138.5+` bits for $K = 100$).
-
-### 2.3 Verified `whir_bits.py` Parameters & `85.4 KB` 1-Tx Budget (`multifold_conservative = True`)
-
-- **L0a (`RV32IM M16`, Full ZK):** `LB=10, K=[5,5], Q=[23,17], fp=[21,25], qp=[22,17], mf=6` → **`131.88 b`**
-- **L0b (`RV32IM M20`, Full ZK):** `LB=7, K=[5,4,4], Q=[33,21,17], fp=[21,21,24], qp=[22,21,17], mf=7` → **`131.53 b`**
-- **L1 (`Hop 1 RecCPU M21`, Non-ZK):** `LB=7, K=[5,5,5], ds=[2,2], Q=[33,23,18], fp=[23,21,22], qp=[22,22,19], mf=6` → **`131.88 b`**
-- **L2a (`Hop 2 BCH-RecCPU M20`, SHA256-WHIR, Non-ZK):** `LB=9, K=[5,4,4], ds=[2,1], Q=[24,18,14], fp=[23,22,25], qp=[28,28,28], H=[24,23,22], mf=7` → **`129.03 b`**
-  - **2-Hop E2E Union Bound (`L0b + L1 + L2a`):** **`128.63 bits >= 128.00 bits`**!
-  - **11-Input BCH-2026 Tx:** `IN 0 HEAD (6.8 KB, 87.7%)` + `IN 1 CODE_CORE (8.6 KB, 52.1%)` + `IN 2 GKR4 + a_final (9.3 KB, 52.1%)` + `IN 3 BCH_RecCPU_AIR + EVALS (5.2 KB, 84.3%)` + `IN 4..6 TREE-0 (3×7.5 KB, 81.4%)` + `IN 7..8 TREE-1 (2×9.2 KB, 71.8%)` + `IN 9..10 TREE-2 (2×7.0 KB, 76.2%)` = **`85,390 B`**, **`49.74M / 68.18M` ops (`72.9%`)**, **`14.6 KB` FREE under `100 KB`**!
-  - *(Note: `L2c` at `LB=8` cuts prover RAM `3.3 → 1.65 GiB` at `89.7 KB`, `10.3 KB` free; `L2b` at `LB=10` shrinks tx to `84.0 KB`, `16.0 KB` free at `6.6 GiB` RAM.)*
+| Architecture | Txs (Std Relay) | Inputs | Honest Total Size | Honest CashVM Ops | Live / Est. BCHN `v29.1.0` | Free Vault Room (`<= 100 KB`) | Prover Peak RSS (Streaming) | CashVM Code to Certify |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| Stage 2 (`recursive-whir`) | `1` | `12` | `99.9 KB` | `78.1M` (`97.9%`) | `24.1 ms` *(live)* | `< 120 B` | `1.65 GiB` | `36.6 KB` |
+| Stage 3 (`recursive-rv32im`) | `3` (1 blk) | `29` | `225.4 KB` | `172.5M` (`96%`) | `45.3 ms` *(live)* | `30.7 KB` *(in `TX 3`)* | `1.65 GiB` | `69.2 KB` |
+| **`BCH-RecCPU` `M0=20` (`16,384×64`)** | **`1`** | **`10`** | **`~90.8 KB`** *(~89 KB w/ `compact` v2)* | **`~54M` (`~75%`)** | **`~17–19 ms`** | **`~9.2 KB` FREE** *(~11 KB w/ `compact` v2)* | **`~1.65–2.4 GiB`** (`~0.9–1.4 GiB` w/ `drop0`) | **`~16 KB`** |
+| **`BCH-RecCPU` `M0=21` (`32,768×64`)** | **`1`** | **`10`** | **`~97.1 KB`** *(~95 KB w/ `compact` v2)* | **`~57M` (`~78%`)** | **`~18–20 ms`** | **`~2.9–5.0 KB` FREE** | **`~3.0–4.2 GiB`** (`~1.8–2.4 GiB` w/ `drop0`) | **`~16 KB`** |
 
 ---
 
-## 3. CashVM Superoptimization Findings (`verifier.cash` vs. `CashIR` / `cashc-opt`)
+## 2. Exact Reconciled `64`-Column `BCH-RecCPU` Design
 
-Instrumented patched-`libauth` profiling across all 26 Stage 3 inputs (`173.53M` ops) and Stage 2 (`78.14M` ops) established ground-truth cost physics:
-- **CashVM is instruction-count dominated (`62.4%`)**, followed by `stackPushedBytes` (`20.1%`) and `arithmeticCost` (`17.1%`).
-- **`MULE_PK` (`4.3%` stack ops), `MULE_RAW` (`2.7%`), `CANON17` (`6.3%`), `SBOX7_PK` (`6.9%`) are ALREADY near theoretical optimality** — do not waste SMT cycles on them.
-- **Top 3 High-ROI Compiler / CashVM Investments (Ranked):**
-  1. **Op-Cost-Aware `compact.mjs` v2 + Hierarchical 1-Byte ID Allocator (`0..9` global hot kernels + `10..16` local)** *(3–5 days, `CashIR`/`cashc-opt` + `bch-zk-verifiers`)*:
-     - Fixes `94.9%` wasted 2-byte `OP_INVOKE` IDs (`-1.4 KB` Stage 2, `-3.3 KB` Stage 3, `0` ops added), stops outlining helpers that violate the `800 ops/B` density law (`+190 ops/B` penalty in current `compact.mjs`), and fixes the `origId < 0` bug in `compact.mjs:280`.
-  2. **Hierarchical Blob-Chunking + Beam-Search / Local Max-SMT Stack Scheduler** *(2–3 weeks, `CashIR` / `cashc-opt`)*:
-     - Eliminates the `11.55M`-op large-blob `SPLIT`/`PICK` `stackPushedBytes` tax (`0.95%` of Stage 3 instructions!) and shaves `20–30%` of stack-shuffle ops in wide-state `StackBuilder` blocks (`APPLY_ME/MI`, `FOLD_*`, `BCH-RecCPU`).
-     - On `BCH-RecCPU`, pushes total tx down to **`~80–82 KB`** (`18–20 KB` free inside `100 KB` for Stage 4 Rollup Vault + batch DA).
-     - On existing Stage 3 (`recursive-rv32im`, zero prover changes), reclaims `22M–32M` ops — enough to collapse **3 txs (`225.4 KB`) → 2 txs (`~179–192 KB`)** and `bch-spec` **`148.4 KB → ~125 KB`**.
-  3. **Domain-Specific E-Graph (`egglog`) for Interval-Bounded Deferred-`CANON17` & Kronecker/Horner CSE** *(3–4 weeks, ZK dialect only)*:
-     - Cuts `15–20%` of `CANON17` calls (`-3M–4M` ops on Stage 3, `-1.5M–2.5M` ops on Stage 2).
+### 2.1 Column Layout (`64` Columns, `N_NEXT = 32`, `DEG_ZC = 9`)
+- **`cols[0..16]` (shifted):** `DM-GL16` state `S[0..15]` = CPU EF register bank `R0..R4` (`15` F) + `idx` (`1` F).
+- **`cols[16..20]` (shifted):** `pc`, `perm_step`, `is_full2`, `is_part` (`is_cpu = 1 - is_full2 - is_part`, all boolean & mutually exclusive; `is_cpu * perm_step == 0`).
+- **`cols[20..32]` (shifted):** `R5..R7` (`9` F = `3` extra EF registers, giving **`8` EF registers total**) + `3` scalar loop/pointer registers (`loop_cnt, ptr0, ptr1`).
+- **`cols[32..64]` (`32` unshifted scratch columns, reused by mode):**
+  - **`is_full2 == 1` (`4` rows/perm, `2` full rounds/row):**
+    - `cols[32..48]` (`16` cols): intermediate `T[i] = (S[i] + rcA[i])^7`.
+    - `cols[48..52]` (`4` cols): 1-hot boolean `f_0..f_3` (mapping `perm_step ∈ {1, 2, 4, 5}`, so `rcA, rcB` are **degree `1`**, keeping `eq_tau * is_full2 * ((S + rcA)^7 - T) == 0` and `eq_tau * is_full2 * ((M_E(T) + rcB)^7 - M_E^{-1}(S_next)) == 0` strictly **`DEG_ZC = 9`**!).
+    - Verified exact inverse: `175 * M_E^{-1} = (5 I_4 - J_4) ⊗ circ(-4, 3, -11, 17)` (`APPLY_ME_INV_PK` measured `230.5k` ops, `555 B` in 17-byte slots).
+  - **`is_part == 1` (`1` row/perm, ALL `R_P = 26` partial rounds!):**
+    - `cols[32..57]` (`25` cols): `y_0..y_{24}` (`y_k = (s0_k + RC_INT[k])^7`, hardcoded degree-0 constants!).
+    - `y_{25}` eliminated via exact Sherman-Morrison `M_I^{-1}(S_next)`: `eq_tau * is_part * ((s0_{25} + RC_INT[25])^7 - (M_I^{-1}(S_next))_0) == 0` (deg `9`) + `15` linear equalities `(M_I^{-1}(S_next))_i == s_i^{(25)}`.
+  - **`is_cpu == 1` (VLIW `RAM + ALU/BF_STEP/MAC` + `PERM_START`):**
+    - Dedicated `PERM_START` opcode computes `S_next = M_E(S)` (linear, `0` S-boxes) and enters `perm_step_next = 1`.
+    - Accumulator + 8-EF-reg VLIW ISA supports 1-cycle fused **`BF_STEP`** (`out = (a + b) + r * w_inv * (a - b)`, deg `3`), **`MAC`** (`R_acc += R_a * R_b`, deg `2`), **`DM_ADD`**, and parallel **`LOAD`/`STORE`**, plus `T_U12`/`T_U11` range checks (`36` bits/row in `3` cols).
+
+### 2.2 Sound 4-ary GKR-LogUp Bus (`1` Leaf/Row, Zerocheck-Batched)
+- **Exact `4` atomic fractions/row (`ROM`, `RAM_R`, `RAM_W`, `RANGE/PUB`)** with strictly **degree-`1` denominators `d_0..d_3`** (gating only in numerators `m_0..m_3` of deg `<= 2`, dummy `d_j = gamma` on inactive rows). Combined leaf `eq(r_leaf, x) * (P + lam * Q)` has degree `<= 6 <= DEG_ZC = 9` and is **batched directly into the outer Zerocheck sumcheck** (`+328k` ops for `EVAL_EQ`, saving `+768 B` vs a separate opening!).
+- **Merged Analytic `RAM_INIT + RAM_FINAL`** on fixed rows `0..1023` (`addr = clk`, analytic — eliminates duplicate-init attacks with `0` extra shifted cols!).
+- **Layer-0 Root Check & `PubStmtBytes` Binding:** CashVM computes `P_pub / Q_pub` from `PubStmtBytes` (with multiplicity `+1` per word) and checks `p_root * Q_pub + P_pub * q_root == 0` AND `(q_root * Q_pub) * inv_den == 1` (zero-denom guard); fixed boundary row enforces `S[0..5] == REC_CPU_ROM_HASH[0..5]` (`0 B` `INNER_CHAL`, `0 B` ROM on L1).
+
+### 2.3 Verified `whir_bits.py` Parameters (`multifold_conservative = True`, `DEG_ZC = 9`, `N_NEXT = 32`)
+- **L0a (`RV32IM M16`, Full ZK + Dual-Half `TAG_BLIND` + Libra GKR):** `LB=10, K=[5,5], ds=[1], Q=[23,17], fp=[21,25], qp=[22,17], mf=6` → **`131.88 b`**
+- **L0b (`RV32IM M20`, Full ZK + Dual-Half `TAG_BLIND` + Libra GKR):** `LB=7, K=[5,4,4], ds=[1,1], Q=[33,21,17], fp=[21,21,24], qp=[22,21,17], mf=7` → **`131.53 b`**
+- **L1 (`Hop 1 RecCPU M21`, Non-ZK, Tuned):** `LB=9, K=[5,4,4,3], ds=[2,2,1], Q=[26,19,16,13], fp=28, qp=24, mf=5` → **`131.61 b`** (or `K=[5,5,4], Q=[26,19,15], mf=7` → `131.98 b`)
+- **L2 Option 1 (`M0=20, 16,384×64`, SHA256-WHIR, Non-ZK):**
+  - `LB=9, K=[5,4,4], ds=[2,1], Q=[24,18,14], fp=[26,25,28], qp=[28,28,28], H=[24,23,22], mf=7` → `lam_iop = 129.03+ b`, **`~90.8 KB` (`+9.2 KB` free)**, `GKR4(4^7) = 6,408 B / 5.8M ops`, streaming trees `1.79 GiB` (`0.77 GiB` w/ `drop(tree0)`).
+  - `LB=8` variant (`H=[23,23,22], Q=[27,18,14]`): **`~92.5 KB` (`+7.5 KB` free)**, `1.28 GiB` trees (`0.77 GiB` w/ `drop0`), `~6–8 s` outer prove!
+- **L2 Option 2 (`M0=21, 32,768×64`, SHA256-WHIR, Non-ZK — 2× Row Capacity!):**
+  - `LB=9, K=[5,4,4], ds=[2,1], Q=[24,18,14], fp=[27,26,28], qp=[28,28,28], H=[25,24,23], mf=8` → `lam_iop = 129.03+ b`, **`~97.1 KB` raw / `~95 KB` w/ `compact.mjs` v2 (`+3–5 KB` free)**, `GKR4(2×4^7) = 7,344 B / 6.7M ops`, streaming trees `3.58 GiB` (`1.54 GiB` w/ `drop(tree0)`).
+- **E2E Conservative `[BCIKS20]` Johnson Union Bounds:** **1-Hop `>= 128.84 bits`**, **2-Hop `>= 128.61 bits`** (for $K$-step IVC, bump off-chain L0/L1 by $+\log_2(K)$ bits).
 
 ---
 
-## 4. Upstream Crypto & Formal-Verification Triage (December 2026 Ground Truth)
+## 3. CashVM Superoptimization & Upstream Crypto/FV Triage (Unchanged Ground Truth)
 
-### Actionable Today
-- **Keep strict `[BCIKS20]` Johnson + Goldilocks³ `SHA256-WHIR`:** Beyond-Johnson RS capacity conjectures are **dead** (`[CS25]` CRYPTO 2026 + Lean-verified `[KKH26]` in `ArkLib` + Lean-verified `[DKTZ26]`). `[BCHKS25]`, `[DKT26]`, and `[CWYZ26]` (sorry-free in `ArkLib`, removes $n$ factor from $1/q$ affine MCA) are preprints that stay within the Johnson query radius. No alternative PCS (Binius64, BaseFold, DeepFold, LatticeFold+/Akita, Binary Jolt) comes close on CashVM.
-- **Bump inner Poseidon2 `R_P` (`22 → 26`)** on `BCH-RecCPU` (`t=16, c=5`): zero on-chain cost, guards wide states against Aug 2026 GSR subspace-skipping attacks.
-- **Upgrade `zk-verifier-bench/formal/*` Lean 4 toolchain (`v4.20.0 → v4.35–v4.37`):** Unlocks native **`grind`** (including `v4.31` `PowIdentity` `x^p = x` Gröbner basis + `BitVec`/`ring`/`lia`) and **`bv_decide`** (LRAT) — massive velocity boost for certifying the permanent `~12.3 KB` `BCH-RecCPU` bytecode!
-
-### Track (6–12 Months)
-- **`ArkLib` end-to-end WHIR RBR soundness:** `ArkLib` (`c8594ce`, Lean `v4.36.0`) already has `[BCIKS20]`, `[CWYZ26]`, FRI, BatchedFri, Sumcheck, and WHIR constrained-RS / list-decodability lemmas **sorry-free**; only `ProofSystem/Whir` glue remains unmerged.
-- **`cvc5` `QF_FF` + `lean-smt` (FMCAD 2026):** Checkable finite-field (`ZMod p`) proof reconstruction in Lean — high value for automating `BCH-RecCPU` & `RV32IM` Layer 3 AIR constraint soundness once on Lean `v4.35+`.
-
-### Skip / Noise
-- Capacity-bound RS proximity conjectures (disproved).
-- Switching to Binius64 (36× binary-field CashVM penalty), LatticeFold+/Jolt (2.5× larger + Module-SIS risk), or new PQ sigs (`HAWK` withdrawn July 2026; `FN-DSA` unfinalized; `FAEST` AES-heavy).
-- Running Max-SMT on `MULE_PK`/`CANON17` (already `2.7–6.3%` stack ops).
+- **CashVM cost physics (instrumented patched `libauth`):** Instruction-count dominated (`62.4%`), `stackPushedBytes` (`20.1%`), `arithmeticCost` (`17.1%`). `MULE_PK` (`4.3%`), `MULE_RAW` (`2.7%`), `CANON17` (`6.3%`), `SBOX7_PK` (`6.9%`) are already near optimal.
+- **High-ROI tooling to ship alongside `BCH-RecCPU`:**
+  1. **`compact.mjs` v2:** Hierarchical 1-byte ID allocator (`0..9` global + `10..16` local, saves `~1.5–2.0 KB` free), op-cost-aware outlining (`800 ops/B` density law), and `origId < 0` bug fix (`compact.mjs:280`).
+  2. **AVX-512 8-lane Goldilocks `DM-GL16` PoW kernel** (`4–6×` faster off-chain proving on Ryzen 9 7900).
+  3. **Poseidon2 `R_P = 22 → 26`** hardening against 2026 wide-state GSR subspace-skipping attacks.
+  4. **Lean 4 `v4.20 → v4.35+` upgrade** (`grind` `x^p = x` Gröbner basis + `bv_decide`) for certifying the permanent `~16 KB` `BCH-RecCPU` verifier after live BCHN verification.
+- **Confirmed Skips:** Beyond-Johnson RS capacity conjectures (disproved by `[CS25]`/`[KKH26]`/`[DKTZ26]`), Binius64 (`36×` binary-field penalty), LatticeFold+/Jolt (`2.5×` larger + Module-SIS risk).
 
 ---
 
-## 5. Recommended Next Execution Roadmap
+## 4. Gate 0 Go/No-Go Plan (Immediate Execution Before Full Rust Prover)
 
-1. **Immediate Quick Wins (Optional, 1–2 days):**
-   - Fix `compact.mjs` `origId < 0` bug + ship hierarchical 1-byte ID allocation & op-aware outlining (`compact.mjs` v2) so every future build (`BCH-RecCPU`, Stage 4, `CashIR`) gets free bytes from Day 1.
-   - Add an AVX-512 8-lane Goldilocks `DM-GL16` PoW kernel (`~100` lines of `std::arch::x86_64`) to cut off-chain `DM-GL16` PoW grinding `4–6×` (`< 5 s` on Ryzen 9 7900).
-2. **Next Flagship Leap — Build `BCH-RecCPU` (`stark/bch-reccpu/`):**
-   - Build the **`~60`-constraint, `32,768 × 32` `BCH-RecCPU`** (`10-row M_E^{-1} DM-GL16` with `R_P = 26`, direct CashVM 1-Phase `4-ary GKR-LogUp`, `0 B` `INNER_CHAL`, `85.4 KB`, `11` inputs, `49.7M` ops, `~15–17 ms` on unmodified BCHN `v29.1.0`).
-   - Verify **1-Hop `M16-Compact`** (`rollup_transfer.elf`, `fibonacci.elf`) AND **2-Hop `M20-Large`** (`sha256_preimage.elf`, `4,810` cycles + Rust `#![no_std]` ELFs) settling natively in **ONE SINGLE `~85 KB` standard BCH-2026 transaction** on unmodified BCHN `v29.1.0`!
-3. **Stage 4 (CashTokens Rollup Vault Inside the Same Single `100 KB` Tx!) & Permanent Lean 4 Certification:**
-   - Attach a complete Stage 4 CashTokens Rollup Vault + batch DA + withdrawals directly into `BCH-RecCPU`'s **`14.6 KB` free headroom inside ONE single `<= 100 KB` standard transaction** (zero `TCAT` chaining!).
-   - Upgrade `formal/` to Lean `v4.35–v4.37` (`grind` + `bv_decide`) and 100% bytecode-certify the permanent **`~12.3 KB`** `BCH-RecCPU` verifier once and for all!
+De-risk all three critical unknowns in parallel inside `bch-zk-verifiers/stark/bch-reccpu/`:
+1. **Gate 0a (`onchain/gate0-gkr4.mjs`):** Real CashVM `4-ary GKR-LogUp` verifier on `bchStdPatched` for **BOTH `16,384 = 4^7` (`6,408 B`) and `32,768 = 2 × 4^7` (`7,344 B`)** — unrolled `SC_DEG5`, Layer-0 zero-denom guard + `PubStmtBytes` binding, SHA-256 FS, 10/10 tampers rejected. **Pass:** `blob_gkr4 <= 950 B`, `opCost <= 6.8M` ops (`< 88%` on `<= 9,950 B` input).
+2. **Gate 0b (`onchain/gate0-air.mjs`):** Exact `64`-column (`N_NEXT = 32`, `DEG_ZC = 9`, `R_P = 26`, `6`-row `DM-GL16`, `4` 1-hot FR cols, `8` EF regs + VLIW `BF_STEP`/`MAC`, `T_U12`, analytic `RAM_INIT/FINAL`, Zerocheck-batched 4-frac GKR leaf) algebraic spec + 10th finite-difference `DEG_ZC <= 9` proof + real CashVM skeleton benchmarked on `bchStdPatched`. **Pass:** `blob_reccpu_air <= 7,000 B`, `opCost <= 6.5M` ops (`< 84%` on `IN 3`).
+3. **Gate 0c (`prover/gate0-sim/`):** Exact `RecCPU` ISA simulator + ROM cycle counter executing the real `L0a` (`RV32IM M16`) and `L1` (`Hop 1 RecCPU`) verifier programs to measure exact row counts (locking `16,384 × 64` `M0 = 20` vs `32,768 × 64` `M0 = 21`) and `REC_CPU_ROM_HASH`.
+
+**After Gate 0 Passes:** Wave 1 (Full Rust `bch-reccpu` prover + dual-half `TAG_BLIND` / Libra GKR ZK fix in `L0a`/`L0b` + AVX-512 PoW) → Wave 2 (`compact.mjs` v2 + 10-input `<= 100 KB` CashVM verifier + 4-VM `test-tx.mjs` + `node-smoke.mjs`) → Live unmodified **BCHN `v29.1.0`** verification of `fibonacci.elf`, `rollup_transfer.elf`, and 2-hop `sha256_preimage.elf` (`4,810` cycles) in **ONE SINGLE `<= 100 KB` standard transaction**!
