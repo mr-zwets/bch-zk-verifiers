@@ -861,10 +861,16 @@ function buildStagedTamperCases(chain, fakeR2Outpoint, fakeR3Outpoint, stepSkipM
         name: '11. UNBURNED TCAT in TX 3 (extra TCAT output kept alive)',
         tx: (() => {
           const c = cloneTxObj(chain.tx3);
+          // Preserve exact immutable IN 0 commitment (H_2) so CashTokens conservation passes and TX 3's burn script catches it!
+          const in0Tok = c.sourceOutputs[0].token;
           c.transaction.outputs.push({
             lockingBytecode: RECIPIENT_LOCKING,
             valueSatoshis: 1_000n,
-            token: {amount: 0n, category: TCAT_UI, nft: {capability: 'none', commitment: new Uint8Array(32)}},
+            token: {
+              amount: 0n,
+              category: Uint8Array.from(in0Tok.category),
+              nft: {capability: 'none', commitment: Uint8Array.from(in0Tok.nft.commitment)},
+            },
           });
           return finalizeMut(c);
         })(),
