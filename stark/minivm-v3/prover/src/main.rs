@@ -594,6 +594,23 @@ fn shr2_floor_test(alpha: EF) {
     println!("  [PASS] SHR2 floor test: {} sources accepted with res = floor(src/4), {} wrong quotients rejected", srcs.len(), rejected);
 }
 
+/// The program loader used by `prove`, `defects` and `verify` accepts exactly the words of SPEC.md section 3:
+/// all 65,536 values in one slot, and every slot with a set of valid and invalid words.
+fn program_rule_test() {
+    let base = program_rollup_transfer().bytes;
+    let ok = |slot: usize, w: u16| {
+        let mut b = base;
+        b[2 * slot..2 * slot + 2].copy_from_slice(&w.to_le_bytes());
+        Program::from_bytes("t", &b).is_ok()
+    };
+    let rule = |w: u16| w < 1024 && w % 16 <= 12;
+    for w in 0..=u16::MAX { assert_eq!(ok(31, w), rule(w), "word {}", w); }
+    for slot in 0..32 {
+        for w in [0, 12, 13, 14, 15, 1020, 1021, 1023, 1024, 0x8000, 0xffff] { assert_eq!(ok(slot, w), rule(w)); }
+    }
+    println!("  [PASS] program rule: 65536 words in slot 31, 11 words in each slot");
+}
+
 fn cmd_self_test(args: &[String]) {
     let mut cfg = WhirConfig::FAST_TEST;
     for i in 0..args.len() {
@@ -602,6 +619,7 @@ fn cmd_self_test(args: &[String]) {
         }
     }
     sha256::self_test();
+    program_rule_test();
     let ctx_bytes = hex_decode_checked("4af56fe4d9af7cc7475e4e32b4d38d482240e6565b0509f090728c5f7c63616a").unwrap();
     let ctx_hash: [u8; 32] = ctx_bytes.try_into().unwrap();
     let ctx = ctx_lanes_from_hash(&ctx_hash);

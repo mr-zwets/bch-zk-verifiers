@@ -384,6 +384,28 @@ const tamperCases = [
   }],
 ];
 
+// 8b. Invalid control word in a slot that never executes (fibonacci has 12 instructions; slot 31), with
+// PROG_HASH updated to match. The hash passes, so input 0 must stop at the program check: long before the
+// transcript, where the control case (a valid word in the same slot) fails.
+{
+  const withWord = (w) => cloneTxWith(builtTxs[1].tx, (items) => {
+    items[0][1].set([w & 255, w >> 8], 62);
+    items[0][0].set(sha256(items[0][1]), 0);
+  });
+  const run = (tx) => evaluateTx({...tx, transaction: tx.transaction}, vmChk)[0];
+  const control = run(withWord(1)); // ADD r0, r0
+  if (control.accepted) throw new Error('changed program accepted with the proof of another program');
+  for (const w of [13, 14, 15, 1024, 0x8000, 0xffff]) {
+    const tx = withWord(w);
+    const r = run(tx);
+    if (verifyTx(vmChk, tx) === true || r.accepted || !(r.instr < control.instr)) {
+      console.error(`  [FAIL] dead slot 31 = ${w}: accepted=${r.accepted} instr=${r.instr} control=${control.instr}`);
+      process.exit(1);
+    }
+    console.log(`  [PASS] dead slot 31 = 0x${w.toString(16).padEnd(4)} -> REJECTED at the program check (${r.instr} instructions; a valid word gets to ${control.instr})`);
+  }
+}
+
 for (const [label, fn] of tamperCases) {
   const bad = cloneTxWith(base0, fn);
   const res = verifyTx(vmChk, bad);

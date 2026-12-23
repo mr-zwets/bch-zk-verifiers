@@ -71,7 +71,26 @@ const readSecondPush = (inIdx, firstLen, len) => {
   ];
 };
 
+// [ctl(64)] -> []. Every u16le control word must be < 1024 with an opcode (low 4 bits) <= 12.
+// All 32 words at once, with E = sum 2^(16 i), so that c * E holds the constant c in every word:
+//   t = ctl & (0xfc0f * E)          keeps the opcode and the six bits that must be 0
+//   ((t + 3 * E) & (0xfc10 * E)) == 0
+// A word of t is at most 0xfc0f, so t + 3E has no carry between words. In a word, the opcode plus 3 is at
+// most 18: it reaches bit 4 (cleared in t) exactly when the opcode is >= 13, and never changes bits 10..15.
+// Hence the result is 0 exactly when bits 10..15 are 0 (word < 1024) and the opcode is <= 12, in every word.
+// The appended 0x00 byte keeps the 512-bit number positive when bit 15 of the last word is set.
+export function progCtlCheck() {
+  return [
+    B0, 'CAT',
+    Uint8Array.of(1, 0), 'BEGIN', 'DUP', 'CAT', 'SIZE', 64, 'NUMEQUAL', 'UNTIL', 'BIN2NUM',   // [ctl65, E]
+    'TUCK', 0xfc0f, 'MUL', 'AND', 'BIN2NUM',                                                  // [E, t]
+    'OVER', 3, 'MUL', 'ADD', 65, 'NUM2BIN',
+    'SWAP', 0xfc10, 'MUL', 'AND', 'BIN2NUM', 'NOT', 'VERIFY',
+  ];
+}
+
 // Role 60 (HEAD): verifies PROG_HASH == SHA256(PROG320), canonical STATE_IN/STATE_OUT/PROG_IMM,
+// valid PROG_CTL words (progCtlCheck),
 // CTX (<2^56), domain-separated transcript, 7 PoWs (6x27b + 28b), 7-rd deg-8 ZC, 7-rd deg-2 SH,
 // 6-rd R0 SC, 7-rd Final SC, SHARED[0..776], SQZ_Q_VERIFY(Q0=17), and terminal WHIR check.
 function buildRoleHead(cfg, codeLen, off) {
@@ -88,7 +107,7 @@ function buildRoleHead(cfg, codeLen, off) {
     32, 'SPLIT',
     4, 'PICK', 'SIZE', 320, 'NUMEQUALVERIFY',
     'DUP', 'SHA256', 3, 'ROLL', 'EQUALVERIFY',
-    64, 'SPLIT', 'NIP',
+    64, 'SPLIT', 'SWAP', ...progCtlCheck(),
     'BEGIN', 8, 'SPLIT', 'SWAP', FN.UNP_F, 'INVOKE', 'DROP', 'SIZE', 'NOT', 'UNTIL', 'DROP',
     'BEGIN', 8, 'SPLIT', 'SWAP', FN.UNP_F, 'INVOKE', 'DROP', 'SIZE', 'NOT', 'UNTIL', 'DROP',
     1, 'PICK', 'SIZE', 'NIP', off.pheadLen, 'NUMEQUALVERIFY',

@@ -494,7 +494,19 @@ export function shardPrunedMultiproof(height, allLeaves, allSibs, subIndices) {
   return {root, subSibs};
 }
 
+// The program rule of SPEC.md section 3, word by word: control words < 1024, opcodes <= 12, immediates < p.
+export const ctlWordValid = (w) => w < 1024 && (w & 15) <= 12;
+export function checkProgram(progBytes) {
+  if (progBytes.length !== PROG_BYTES_LEN) throw new Error(`PROG_BYTES length ${progBytes.length}`);
+  for (let i = 0; i < PROG_LEN; i++) {
+    const w = readU16le(progBytes, 2 * i);
+    if (!ctlWordValid(w)) throw new Error(`PROG_CTL[${i}] = ${w} is not a valid control word`);
+    if (readU64le(progBytes, 2 * PROG_LEN + 8 * i) >= P) throw new Error(`PROG_IMM[${i}] >= p`);
+  }
+}
+
 export function parseWhirProof(proofBytes, progBytes, pubIn, cfg) {
+  checkProgram(progBytes);
   const proof = Uint8Array.from(proofBytes);
   let pos = 0;
   const take = (n) => { const s = proof.subarray(pos, pos + n); pos += n; return s; };
