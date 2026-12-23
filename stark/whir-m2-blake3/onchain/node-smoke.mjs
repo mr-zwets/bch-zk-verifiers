@@ -233,7 +233,7 @@ function findBchn(explicitPath) {
 
   pushCandidate(explicitPath);
   pushCandidate(process.env.BCHN_BIN);
-  pushCandidate(path.join(os.homedir(), 'BCH-infra', 'bitcoin-cash-node-29.1.0', 'bin'));
+  pushCandidate(path.join(os.homedir(), 'BCH-infra', 'bchn', 'bin'));
 
   const infraDir = path.join(os.homedir(), 'BCH-infra');
   if (fs.existsSync(infraDir)) {

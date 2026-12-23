@@ -1,5 +1,6 @@
-// Comprehensive Kernel + 4-VM E2E Real-Proof + 49-Case Adversarial Tamper Test Suite
-// for the 1-Hop `L0a (RV32IM) -> L1_PLONK` 12-Input <= 100 KB Standard BCH-2026 CashVM Verifier.
+// Comprehensive Kernel + 4-VM E2E Real-Proof + 55-Case Adversarial Tamper Test Suite
+// for the 1-Hop `L0a (RV32IM) -> L1_PLONK` 11-Input <= 96 KB Standard BCH-2026 CashVM Verifier
+// with On-Chain `PROG_HASH_GL16` Pinning in `R` (`120 B <= 201 B`) and Unsharded 4-Tree Merkle Multiproofs.
 //
 // Usage: node bch-zk-verifiers/stark/bch-reccpu/onchain/test-tx.mjs
 import assert from 'node:assert/strict';
@@ -8,7 +9,6 @@ import os from 'node:os';
 import path from 'node:path';
 import {execFileSync} from 'node:child_process';
 import {fileURLToPath} from 'node:url';
-import {encodeTransaction} from '@bitauth/libauth';
 import {asm, pushes} from '../../recursive-rv32im/onchain/lib/asm.mjs';
 import {evaluate, hasPatchedLibauth} from '../../recursive-rv32im/onchain/lib/vm.mjs';
 import {ctxOf} from '../../recursive-whir/onchain/lib/ctx.mjs';
@@ -16,26 +16,29 @@ import {
   P, encodeEF, efAdd, efMul, evalEqJS, fPow, sha256,
 } from '../../recursive-rv32im/onchain/lib/js_ref.mjs';
 import {
-  FN_M21, HFN_M21, HOT_GLOBAL_ORDER, buildCoreDefsM21, buildRecCoreOpsDefsM21, adaptGkr4BlobForCore,
+  FN_M21, HFN_M21, buildCoreDefsM21, buildRecCoreOpsDefsM21,
 } from './lib/outer_kernels_m21.mjs';
-import {GLOBAL_ONE_BYTE_IDS, LOCAL_ONE_BYTE_POOL, parseProgramDefs, remapExternalCalls} from './lib/compact_v2.mjs';
-import {GFN, verifyGkr4JS} from './lib/gkr4_cashvm.mjs';
+import {parseProgramDefs, remapExternalCalls} from './lib/compact_v2.mjs';
+import {GFN} from './lib/gkr4_cashvm.mjs';
 import {
-  L1P_LOG_ROWS, PLONK_PROD_CFG, PLONK_DEV8_CFG, INV_8, W28_INV,
+  PLONK_PROD_CFG, PLONK_DEV8_CFG, INV_8, W28_INV,
   evalRowLo9JS, evalL1PlonkAirJS, evalL1PlonkLeafJS, evalL1PlonkCombinedJS,
   evalW0PlonkJS, foldLeafBaseK3PlonkJS, evalFinalPoly128RevJS,
   domainHeaderPlonk, parseOuterPlonkProof,
-  buildL1PlonkAirBlob, buildFoldT0BaseK3Ops, buildEvalW0PlonkOps,
+  buildFoldT0BaseK3Ops, buildEvalW0PlonkOps,
   buildPackFp128Ops, buildFinalEval128Ops,
 } from './lib/l1_plonk_air_cashvm.mjs';
 import {
   buildProgram, buildSpendTx, headOffsetsPlonk,
-  N_INPUTS, INPUT_LABELS, RT_PRE_PROD_HEX, RT_PRE_DEV8_HEX,
+  N_INPUTS, INPUT_LABELS, RT_PRE_PROD_HEX,
+  PROG_HASH_ROLLUP_HEX, PROG_HASH_FIB_HEX,
 } from './tx.mjs';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const PROVER_BIN = path.resolve(__dirname, '../prover/target/release/bch-reccpu-prover');
-const FIXTURES_DIR = '/tmp/l1plonk_out';
+const FIXTURES_DIR = fs.existsSync('/tmp/l1plonk_out')
+  ? '/tmp/l1plonk_out'
+  : path.resolve(__dirname, '../../../../work/stage4/onchain-audit/fixtures');
 
 const u64le = (v) => {
   const b = new Uint8Array(8);
@@ -72,13 +75,26 @@ function evalTxAllInputs(vmName, built) {
 }
 
 // =========================================================================
-// 1. KERNEL UNIT TESTS
+// 1. KERNEL UNIT TESTS & UNIVERSAL BLOB1 / PROG_HASH PINNING INVARIANTS
 // =========================================================================
 console.log('========================================================================');
-console.log('[1/3] KERNEL UNIT TESTS (L1_PLONK AIR, FOLD_K3, EVAL_W0, FINAL_128, GKR4)');
+console.log('[1/3] KERNEL UNIT TESTS & PROG_HASH_GL16 PINNING INVARIANTS');
 console.log('========================================================================');
 
-const prodProg = buildProgram(PLONK_PROD_CFG);
+// 1.0 API invariant: buildProgram MUST reject omitted/invalid progHash, and blob1 MUST be 100% universal across ELFs!
+assert.throws(() => buildProgram(PLONK_PROD_CFG), /progHash.*REQUIRED/i, 'buildProgram must require progHash');
+assert.throws(() => buildProgram(PLONK_PROD_CFG, {progHash: new Uint8Array(32)}), /40 bytes/, 'buildProgram must require 40-byte progHash');
+
+const prodProgRollup = buildProgram(PLONK_PROD_CFG, {progHash: PROG_HASH_ROLLUP_HEX});
+const prodProgFib    = buildProgram(PLONK_PROD_CFG, {progHash: PROG_HASH_FIB_HEX});
+assert.equal(hex(prodProgRollup.h0), hex(prodProgFib.h0), 'blob1 (CODE_CORE) must be 100% universal across ELFs!');
+assert.equal(hex(prodProgRollup.codeCoreBlob), hex(prodProgFib.codeCoreBlob), 'codeCoreBlob must be bit-exact across ELFs!');
+assert.notEqual(hex(prodProgRollup.locking), hex(prodProgFib.locking), 'R must differ between different PROG_HASH_GL16!');
+assert.equal(prodProgRollup.locking.length, prodProgFib.locking.length, 'R length must be identical across ELFs');
+assert.ok(prodProgRollup.locking.length <= 201, `R=${prodProgRollup.locking.length} B > 201 B`);
+console.log(`  [PASS] Universal blob1 + R pinning  : R=${prodProgRollup.locking.length} B (<=201 B), universal h0=${hex(prodProgRollup.h0).slice(0, 16)}...`);
+
+const prodProg = prodProgRollup;
 const coreIdMap = prodProg.coreIdMap;
 const idOf = (orig) => coreIdMap.get(orig);
 
@@ -89,7 +105,7 @@ function buildTestCoreRaw() {
   const parsed0 = parseProgramDefs(Uint8Array.from([...coreRaw0, ...recOpsRaw0]));
   const replaceMap = new Map([
     [FN_M21.PACK_FP, asm(...buildPackFp128Ops(FN_M21.PACK_FP_64))],
-    [FN_M21.FINAL_EVAL, asm(...buildFinalEval128Ops((x) => x, 'looped16'))],
+    [FN_M21.FINAL_EVAL, asm(...buildFinalEval128Ops((x) => x, 'looped8'))],
     [FN_M21.EVAL_W0_M21, asm(...buildEvalW0PlonkOps((x) => x))],
   ]);
   const unusedBaseIds = new Set([FN_M21.SQE, FN_M21.SUBE, HFN_M21.SUB_PK, HFN_M21.ADD_PK, HFN_M21.UNP_FWD_PK]);
@@ -106,10 +122,10 @@ const testCoreRaw = buildTestCoreRaw();
 
 // 1a. L1_PLONK AIR + 4-frac leaf CashVM parity on ALL 4 real Rust parity vectors!
 const fixtureSpecs = [
-  ['fib_dev8',    PLONK_DEV8_CFG],
-  ['rollup_dev8', PLONK_DEV8_CFG],
-  ['fib_prod',    PLONK_PROD_CFG],
-  ['rollup_prod', PLONK_PROD_CFG],
+  ['fib_dev8',    PLONK_DEV8_CFG, PROG_HASH_FIB_HEX],
+  ['rollup_dev8', PLONK_DEV8_CFG, PROG_HASH_ROLLUP_HEX],
+  ['fib_prod',    PLONK_PROD_CFG, PROG_HASH_FIB_HEX],
+  ['rollup_prod', PLONK_PROD_CFG, PROG_HASH_ROLLUP_HEX],
 ];
 
 const efFromHex = (h) => {
@@ -221,7 +237,7 @@ for (const [label, vals, a0, a1, a2, leafIdx] of [
   console.log(`  [PASS] FOLD_T0_BASE_K3 (${label.padEnd(6)})      : bit-exact (op=${r.opCost.toLocaleString()})`);
 }
 
-// 1d. EVAL_W0_PLONK + PACK_FP_128 + FINAL_EVAL_128 + GKR4(logLeaves=15) on real fib_prod proof!
+// 1d. EVAL_W0_PLONK + PACK_FP_128 + FINAL_EVAL_128(looped8) + GKR4(logLeaves=15) on real fib_prod proof!
 const fibProdProof = fs.readFileSync(path.join(FIXTURES_DIR, 'fib_prod', 'outer_proof.bin'));
 const fibProdPub = fs.readFileSync(path.join(FIXTURES_DIR, 'fib_prod', 'pub_stmt.bin'));
 const fibParsed = parseOuterPlonkProof(fibProdProof, fromHex(RT_PRE_PROD_HEX), fibProdPub, PLONK_PROD_CFG);
@@ -321,28 +337,34 @@ if (!fs.existsSync(path.join(liveProofDir, 'outer_proof.bin')) ||
 }
 
 const e2eCases = [
-  ...fixtureSpecs.map(([name, cfg]) => ({
+  ...fixtureSpecs.map(([name, cfg, progHash]) => ({
     name,
     dir: path.join(FIXTURES_DIR, name),
     cfg,
+    progHash,
     liveCtx: false,
   })),
   {
     name: 'fib_dev8_LIVE_TOKEN_CTX',
     dir: liveProofDir,
     cfg: PLONK_DEV8_CFG,
+    progHash: PROG_HASH_FIB_HEX,
     liveCtx: true,
   },
 ];
 
 let totalVmChecks = 0;
 let builtFibProd = null;
+let builtRollupProd = null;
 let builtLiveCtx = null;
 
 for (const tc of e2eCases) {
   const proof = fs.readFileSync(path.join(tc.dir, 'outer_proof.bin'));
   const pub = fs.readFileSync(path.join(tc.dir, 'pub_stmt.bin'));
-  const prog = buildProgram(tc.cfg, tc.liveCtx ? {} : {testStaticCtx: pub.subarray(96, 128)});
+  const prog = buildProgram(tc.cfg, {
+    progHash: tc.progHash,
+    ...(tc.liveCtx ? {} : {testStaticCtx: pub.subarray(96, 128)}),
+  });
   const built = buildSpendTx(prog, proof, pub, liveOutputs);
 
   assert.ok(prog.locking.length <= 201, `${tc.name}: R=${prog.locking.length} B > 201 B`);
@@ -378,25 +400,26 @@ for (const tc of e2eCases) {
     for (let i = 0; i < N_INPUTS; i++) {
       const uLen = built.unl[i].length;
       const pct = (stdRes.perIn[i].opCost / ((uLen + 41) * 800)) * 100;
-      console.log(`      IN ${String(i).padStart(2)} ${INPUT_LABELS[i].padEnd(14)} unl=${String(uLen).padStart(5)} B  op=${String(stdRes.perIn[i].opCost).padStart(7)} (${pct.toFixed(2).padStart(5)}%)  PASS`);
+      console.log(`      IN ${String(i).padStart(2)} ${INPUT_LABELS[i].padEnd(15)} unl=${String(uLen).padStart(5)} B  op=${String(stdRes.perIn[i].opCost).padStart(7)} (${pct.toFixed(2).padStart(5)}%)  PASS`);
     }
   }
   if (tc.name === 'fib_prod') builtFibProd = {prog, built, proof, pub};
+  if (tc.name === 'rollup_prod') builtRollupProd = {prog, built, proof, pub};
   if (tc.name === 'fib_dev8_LIVE_TOKEN_CTX') builtLiveCtx = {prog, built, proof, pub};
 }
 
-// Verify production buildProgram(PLONK_PROD_CFG) with LIVE ctxCode() also stays <= 100,000 B!
+// Verify production buildProgram(PLONK_PROD_CFG) with LIVE ctxCode() stays well below 96 KB!
 {
-  const liveProdBuilt = buildSpendTx(prodProg, builtFibProd.proof, builtFibProd.pub, liveOutputs);
-  assert.ok(liveProdBuilt.txBytes <= 100_000, `LIVE-CTX prod tx ${liveProdBuilt.txBytes} B > 100,000 B!`);
-  console.log(`  [SIZE CHECK]   fib_prod (LIVE ctxCode)    tx=${String(liveProdBuilt.txBytes).padStart(6)} B  R=${prodProg.locking.length} B  blob1=${prodProg.codeCoreBlob.length} B (headroom=${100_000 - liveProdBuilt.txBytes} B)`);
+  const liveProdBuilt = buildSpendTx(prodProgFib, builtFibProd.proof, builtFibProd.pub, liveOutputs);
+  assert.ok(liveProdBuilt.txBytes <= 96_000, `LIVE-CTX prod tx ${liveProdBuilt.txBytes} B > 96,000 B!`);
+  console.log(`  [SIZE CHECK]   fib_prod (LIVE ctxCode)    tx=${String(liveProdBuilt.txBytes).padStart(6)} B  R=${prodProgFib.locking.length} B  blob1=${prodProgFib.codeCoreBlob.length} B  blob_air=${prodProgFib.blobs.air.length} B (headroom=${100_000 - liveProdBuilt.txBytes} B)`);
 }
 
 // =========================================================================
-// 3. COMPREHENSIVE ADVERSARIAL TAMPER SUITE (49 LIVE TAMPERS!)
+// 3. COMPREHENSIVE ADVERSARIAL TAMPER SUITE (55 LIVE TAMPERS!)
 // =========================================================================
 console.log('\n========================================================================');
-console.log('[3/3] ADVERSARIAL TAMPER SUITE (49 TAMPERS x bchStdPatched & bchConsPatched)');
+console.log('[3/3] ADVERSARIAL TAMPER SUITE (55 TAMPERS x bchStdPatched & bchConsPatched)');
 console.log('========================================================================');
 
 const flipBit = (buf, idx, mask = 1) => {
@@ -445,6 +468,7 @@ const pheadRt2Off = pheadR1Off + 4 * 48 + 8;                   // 4,552
 
 const L = builtLiveCtx.built;
 const F = builtFibProd.built;
+const Rl = builtRollupProd.built;
 
 const tampers = [
   // --- CTX Output Introspection (7 live CashToken NFT+FT tampers) ---
@@ -456,13 +480,37 @@ const tampers = [
   {name: '06. CTX: output 0 locking bytecode bit flip', tx: mutateOutputs(L, (os) => { os[0].lockingBytecode[5] ^= 1; return os; })},
   {name: '07. CTX: extra dust output appended (TXOUTPUTCOUNT 1->2)', tx: mutateOutputs(L, (os) => [...os, {lockingBytecode: os[0].lockingBytecode, valueSatoshis: 1000n}])},
 
-  // --- PubStmtBytes (4 tampers on live fib_prod) ---
-  {name: '08. PubStmt: PROG_HASH bit flip (byte 0)', tx: mutateItem(F, 0, 0, (b) => flipBit(b, 0))},
-  {name: '09. PubStmt: pc_init bit flip (byte 32)', tx: mutateItem(F, 0, 0, (b) => flipBit(b, 32))},
-  {name: '10. PubStmt: exit_code bit flip (byte 40)', tx: mutateItem(F, 0, 0, (b) => flipBit(b, 40))},
+  // --- Cross-Program Fund-Guarding Pinning (2 REAL valid cross-ELF attacks!) ---
+  {
+    name: '07b. CROSS-PROGRAM: valid fib proof vs rollup-locked UTXOs',
+    tx: (() => {
+      // Lock UTXOs to rollup_transfer.elf's PROG_HASH_GL16 (with fib's static ctx for isolation),
+      // and attempt to spend with a 100% VALID fibonacci.elf proof!
+      const rollupLocked = buildProgram(PLONK_PROD_CFG, {
+        progHash: PROG_HASH_ROLLUP_HEX,
+        testStaticCtx: builtFibProd.pub.subarray(96, 128),
+      });
+      return buildSpendTx(rollupLocked, builtFibProd.proof, builtFibProd.pub, liveOutputs, {allowProgHashMismatch: true});
+    })(),
+  },
+  {
+    name: '07c. CROSS-PROGRAM: valid rollup proof vs fib-locked UTXOs',
+    tx: (() => {
+      const fibLocked = buildProgram(PLONK_PROD_CFG, {
+        progHash: PROG_HASH_FIB_HEX,
+        testStaticCtx: builtRollupProd.pub.subarray(96, 128),
+      });
+      return buildSpendTx(fibLocked, builtRollupProd.proof, builtRollupProd.pub, liveOutputs, {allowProgHashMismatch: true});
+    })(),
+  },
+
+  // --- PubStmtBytes & exit_code == 0 (5 tampers on live fib_prod) ---
+  {name: '08. PubStmt: PROG_HASH bit flip (byte 0, rejected in R!)', tx: mutateItem(F, 0, 0, (b) => flipBit(b, 0))},
+  {name: '09. PubStmt: pc_init bit flip (byte 40)', tx: mutateItem(F, 0, 0, (b) => flipBit(b, 40))},
+  {name: '10. PubStmt: exit_code != 0 (byte 48, rejected in IN0+2+3)', tx: mutateItem(F, 0, 0, (b) => flipBit(b, 48))},
   {name: '11. PubStmt: pub_in/pub_out/io_hash bit flip (byte 64)', tx: mutateItem(F, 0, 0, (b) => flipBit(b, 64))},
 
-  // --- Code Blobs & Roots (7 tampers) ---
+  // --- Code Blobs & Roots (8 tampers) ---
   {name: '12. blob1 (CODE_CORE) bit flip', tx: mutateItem(F, 1, 0, (b) => flipBit(b, 12))},
   {name: '13. blob_gkr4 bit flip', tx: mutateItem(F, 2, 0, (b) => flipBit(b, 12))},
   {name: '14. blob_air bit flip', tx: mutateItem(F, 3, 0, (b) => flipBit(b, 12))},
@@ -470,7 +518,9 @@ const tampers = [
     name: '15. RT_PRE mismatch (wrong hardcoded RT_PRE in R)',
     tx: (() => {
       const badRtPre = flipBit(fromHex(RT_PRE_PROD_HEX), 0);
-      const badProg = buildProgram(PLONK_PROD_CFG, {rtPre: badRtPre, testStaticCtx: builtFibProd.pub.subarray(96, 128)});
+      const badProg = buildProgram(PLONK_PROD_CFG, {
+        progHash: PROG_HASH_FIB_HEX, rtPre: badRtPre, testStaticCtx: builtFibProd.pub.subarray(96, 128),
+      });
       return {
         ...F,
         sourceOutputs: F.sourceOutputs.map((so) => ({...so, lockingBytecode: badProg.locking})),
@@ -481,7 +531,9 @@ const tampers = [
     name: '15b. RT_PRE mismatch (matching blob1 -> Merkle/transcript reject)',
     tx: (() => {
       const badRtPre = flipBit(fromHex(RT_PRE_PROD_HEX), 0);
-      const badProg = buildProgram(PLONK_PROD_CFG, {rtPre: badRtPre, testStaticCtx: builtFibProd.pub.subarray(96, 128)});
+      const badProg = buildProgram(PLONK_PROD_CFG, {
+        progHash: PROG_HASH_FIB_HEX, rtPre: badRtPre, testStaticCtx: builtFibProd.pub.subarray(96, 128),
+      });
       const m = mutateItem(F, 1, 0, () => badProg.codeCoreBlob);
       return {
         ...m,
@@ -489,9 +541,9 @@ const tampers = [
       };
     })(),
   },
-  {name: '16. rt_w bit flip (proofHead + SHARED)', tx: mutateItem(mutateItem(F, 0, 1, (b) => flipBit(b, 0)), 0, 2, (b) => flipBit(b, 0))},
-  {name: '17. rt1 bit flip (proofHead + SHARED)', tx: mutateItem(mutateItem(F, 0, 1, (b) => flipBit(b, pheadRt1Off)), 0, 2, (b) => flipBit(b, 32))},
-  {name: '18. rt2 bit flip (proofHead + SHARED)', tx: mutateItem(mutateItem(F, 0, 1, (b) => flipBit(b, pheadRt2Off)), 0, 2, (b) => flipBit(b, 64))},
+  {name: '16. rt_w bit flip (proofHead)', tx: mutateItem(F, 0, 1, (b) => flipBit(b, 0))},
+  {name: '17. rt1 bit flip (proofHead)', tx: mutateItem(F, 0, 1, (b) => flipBit(b, pheadRt1Off))},
+  {name: '18. rt2 bit flip (proofHead)', tx: mutateItem(F, 0, 1, (b) => flipBit(b, pheadRt2Off))},
 
   // --- GKR4 LogUp (4 tampers) ---
   {name: '19. GKR4: root/layer-0 bit flip (byte 0)', tx: mutateItem(F, 2, 1, (b) => flipBit(b, 0))},
@@ -511,27 +563,30 @@ const tampers = [
   {name: '28. sigma_shift bit flip', tx: mutateItem(F, 0, 1, (b) => flipBit(b, pheadSigShOff))},
   {name: '29. sigma_shift_pre bit flip', tx: mutateItem(F, 0, 1, (b) => flipBit(b, pheadSigShPreOff))},
 
-  // --- WHIR Fold, PoW, OOD, a_final, & All 4 Merkle Trees (12 tampers) ---
+  // --- WHIR Fold, PoW, OOD, a_final, & All 4 Unsharded Merkle Trees (12 tampers) ---
   {name: '30. WHIR R0 fold SC coeff bit flip', tx: mutateItem(F, 0, 1, (b) => flipBit(b, pheadR0Off + 4))},
   {name: '31. WHIR R0 fold PoW nonce bit flip', tx: mutateItem(F, 0, 1, (b) => flipBit(b, pheadR0FoldPowOff))},
   {name: '32. WHIR y_ood_0 bit flip', tx: mutateItem(F, 0, 1, (b) => flipBit(b, pheadYOod0Off))},
   {name: '33. a_final polynomial coeff bit flip', tx: mutateItem(F, 3, 3, (b) => flipBit(b, 0))},
-  {name: '34. Tree_w leaf bit flip (IN 4 push 3)', tx: mutateItem(F, 4, 3, (b) => flipBit(b, 0))},
-  {name: '35. Tree_w Merkle sibling bit flip (IN 4 push 2)', tx: mutateItem(F, 4, 2, (b) => flipBit(b, 0))},
-  {name: '36. Tree_pre leaf bit flip (IN 10 push 2)', tx: mutateItem(F, 10, 2, (b) => flipBit(b, 0))},
-  {name: '37. Tree_pre Merkle sibling bit flip (IN 6 push 2)', tx: mutateItem(F, 6, 2, (b) => flipBit(b, 0))},
-  {name: '38. Tree1 leaf bit flip (IN 8 push 3)', tx: mutateItem(F, 8, 3, (b) => flipBit(b, 0))},
-  {name: '39. Tree1 Merkle sibling bit flip (IN 8 push 2)', tx: mutateItem(F, 8, 2, (b) => flipBit(b, 0))},
-  {name: '40. Tree2 leaf bit flip (IN 11 push 3)', tx: mutateItem(F, 11, 3, (b) => flipBit(b, 0))},
-  {name: '41. Tree2 Merkle sibling bit flip (IN 10 push 1)', tx: mutateItem(F, 10, 1, (b) => flipBit(b, 0))},
+  {name: '34. Tree_w leaf bit flip (IN 5 push 2)', tx: mutateItem(F, 5, 2, (b) => flipBit(b, 0))},
+  {name: '35. Tree_w Merkle sibling A bit flip (IN 4 push 2)', tx: mutateItem(F, 4, 2, (b) => flipBit(b, 0))},
+  {name: '35b. Tree_w Merkle sibling B bit flip (IN 5 push 1)', tx: mutateItem(F, 5, 1, (b) => flipBit(b, 0))},
+  {name: '36. Tree_pre leaf bit flip (IN 1 push 3)', tx: mutateItem(F, 1, 3, (b) => flipBit(b, 0))},
+  {name: '37. Tree_pre Merkle sibling A bit flip (IN 6 push 2)', tx: mutateItem(F, 6, 2, (b) => flipBit(b, 0))},
+  {name: '37b. Tree_pre Merkle sibling B bit flip (IN 10 push 0)', tx: mutateItem(F, 10, 0, (b) => flipBit(b, 0))},
+  {name: '38. Tree1 leaf bit flip (IN 7 push 3)', tx: mutateItem(F, 7, 3, (b) => flipBit(b, 0))},
+  {name: '39. Tree1 Merkle sibling bit flip (IN 7 push 2)', tx: mutateItem(F, 7, 2, (b) => flipBit(b, 0))},
+  {name: '40. Tree2 leaf bit flip (IN 10 push 1)', tx: mutateItem(F, 10, 1, (b) => flipBit(b, 0))},
+  {name: '41. Tree2 Merkle sibling bit flip (IN 9 push 1)', tx: mutateItem(F, 9, 1, (b) => flipBit(b, 0))},
 
-  // --- Partial Sums, Zero-Pad Malleability, DEPTH, & TXINPUTCOUNT (8 tampers) ---
+  // --- Partial Sums, Zero-Pad Malleability, DEPTH, & TXINPUTCOUNT (10 tampers) ---
   {name: '42. AUX_OUT partial sum bit flip (IN 1 push 1)', tx: mutateItem(F, 1, 1, (b) => flipBit(b, 0))},
   {name: '43. GKR_OUT bit flip (IN 2 push 2)', tx: mutateItem(F, 2, 2, (b) => flipBit(b, 0))},
   {name: '44. AIR_OUT bit flip (IN 3 push 2)', tx: mutateItem(F, 3, 2, (b) => flipBit(b, 0))},
   {name: '45. OUT48 partial sum bit flip (IN 4 push 0)', tx: mutateItem(F, 4, 0, (b) => flipBit(b, 0))},
   {name: '46. OUT24 partial sum bit flip (IN 6 push 0)', tx: mutateItem(F, 6, 0, (b) => flipBit(b, 0))},
-  {name: '47. Zero-pad byte malleability (IN 4 sibPad last byte)', tx: mutateItem(F, 4, 2, (b) => flipBit(b, b.length - 1))},
+  {name: '47. Zero-pad byte malleability (IN 5 sibs_w_B tail)', tx: mutateItem(F, 5, 1, (b) => flipBit(b, b.length - 1))},
+  {name: '47b. Zero-pad byte malleability (IN 10 sibs_pre_B tail)', tx: mutateItem(F, 10, 0, (b) => flipBit(b, b.length - 1))},
   {
     name: '48. Extra push / DEPTH malleability (IN 1)',
     tx: (() => {
@@ -543,7 +598,7 @@ const tampers = [
     })(),
   },
   {
-    name: '49. TXINPUTCOUNT != 12 (extra 13th input appended)',
+    name: `49. TXINPUTCOUNT != ${N_INPUTS} (extra input appended)`,
     tx: (() => {
       const extraIn = {
         outpointTransactionHash: new Uint8Array(32).fill(0x99),
@@ -569,12 +624,12 @@ for (const tc of tampers) {
   assert.equal(rCons.accepted, false, `SECURITY FAILURE! Tamper "${tc.name}" ACCEPTED on bchConsPatched!`);
   const failedIns = rStd.perIn.map((r, i) => (r.accepted ? null : `IN${i}`)).filter(Boolean).join(',');
   rejectedCount++;
-  console.log(`  [REJECTED] ${tc.name.padEnd(56)} -> ${failedIns}`);
+  console.log(`  [REJECTED] ${tc.name.padEnd(58)} -> ${failedIns}`);
 }
 
 console.log('\n========================================================================');
 console.log(`ALL L1_PLONK TESTS PASSED!`);
 console.log(`  Kernels : 100% bit-exact parity (4/4 Rust vectors + 3 stress + K3/W0/FIN128/GKR4)`);
 console.log(`  4-VM E2E: ${totalVmChecks}/${e2eCases.length * ALL_4_VMS.length} VM-runs PASS (${e2eCases.length} real proofs x 4 VMs)`);
-console.log(`  Tampers : ${rejectedCount}/${tampers.length} REJECTED on BOTH bchStdPatched & bchConsPatched`);
+console.log(`  Tampers : ${rejectedCount}/${tampers.length} REJECTED on BOTH bchStdPatched & bchConsPatched (incl. 2/2 CROSS-PROGRAM!)`);
 console.log('========================================================================');

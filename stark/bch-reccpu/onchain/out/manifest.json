@@ -1,20 +1,21 @@
 {
   "profile": "prod",
+  "program": "rollup",
+  "progHashHex": "b482a5539baf795190d11c10d95aadfd9d4e0c2100bba61581a70a4ab766268f6e2c6778107c8b35",
   "securityBitsConservativeJohnson": 128.21,
-  "nInputs": 12,
+  "nInputs": 11,
   "inputLabels": [
     "HEAD",
     "CODE_CORE",
     "GKR4(L=15)",
     "L1_PLONK_AIR",
-    "TREE_W_0(11)",
-    "TREE_W_1(10)",
-    "TREE_PRE_0(11)",
-    "TREE_PRE_1(10)",
-    "TREE1_0(8)",
-    "TREE1_1(8)",
-    "TREE2_0(7)",
-    "TREE2_1(6)"
+    "TREE_W_0(8+M)",
+    "TREE_W_1(13)",
+    "TREE_PRE(21+M)",
+    "TREE1_0(6+M)",
+    "TREE1_1(10)",
+    "TREE2_0(5+M)",
+    "TREE2_1(8)"
   ],
   "powCfg": {
     "foldPow": [
@@ -32,16 +33,18 @@
   "rtPreHex": "0abce185d677cb09ea901376c343e422e150ae16fc044bae018188318015e4ee",
   "locking": {
     "file": "R.hex",
-    "bytes": 70,
-    "limitBytes": 201
+    "bytes": 120,
+    "limitBytes": 201,
+    "pinsProgHashGl16": true
   },
   "codeCore": {
     "file": "blob1.hex",
-    "bytes": 7778,
-    "rawBytes": 9626,
-    "savedBytes": 1848,
-    "outlinesAdded": 53,
-    "sha256": "69c73eaf6c1d4a9761011aa4aa881a4c3d8ec87108db7b63ea2eb571f6f11b16"
+    "universalAcrossElfs": true,
+    "bytes": 6817,
+    "rawBytes": 9110,
+    "savedBytes": 2293,
+    "outlinesAdded": 55,
+    "sha256": "86027825c51684eb11db156a58302644b2bf17c404c69798a33c75c86b18d3f5"
   },
   "blobs": {
     "gkr4": {
@@ -52,9 +55,9 @@
     },
     "air": {
       "file": "blob_air.hex",
-      "bytes": 4643,
+      "bytes": 4527,
       "rawBytes": 6153,
-      "sha256": "0170f9125bca37edd47f024555c13889410fce4b43188aecf56351dd4d24cefc"
+      "sha256": "612befed9e5b7d46a3e62d14bf10657a7b5b156d36cc258a2e25176e70bae0d9"
     }
   }
 }

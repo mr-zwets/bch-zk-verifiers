@@ -1,16 +1,19 @@
-// Compiles the 1-Hop L0a (RV32IM) -> L1_PLONK 12-input <= 100 KB BCH-2026 bare-P2S verifier
-// (`128.21 b` conservative [BCIKS20] Johnson) and writes:
-//   - R.hex         (shared <= 201 B bare-P2S locking bytecode — 70 B!)
-//   - blob1.hex     (IN 1 CODE_CORE <= 10,000 B, loaded by all 12 inputs)
+// Compiles the 1-Hop L0a (RV32IM) -> L1_PLONK 11-input <= 96 KB BCH-2026 bare-P2S verifier
+// (`128.21 b` conservative [BCIKS20] Johnson) with on-chain `PROG_HASH_GL16` pinning in `R` and writes:
+//   - R.hex         (shared 120 B <= 201 B bare-P2S locking bytecode pinning PROG_HASH_GL16 + h0!)
+//   - blob1.hex     (IN 1 universal CODE_CORE <= 10,000 B, shared across ALL RV32IM ELFs)
 //   - blob_gkr4.hex (IN 2 Gate 0a GKR4 logLeaves=15 library)
 //   - blob_air.hex  (IN 3 L1_PLONK 160-constraint AIR + 4-frac LogUp leaf library)
-//   - manifest.json (sizes, SHA-256 digests, immutable RT_PRE, domain header, PoW config)
+//   - manifest.json (sizes, SHA-256 digests, pinned PROG_HASH_GL16, immutable RT_PRE, PoW config)
 //
-// Usage: node bch-zk-verifiers/stark/bch-reccpu/onchain/encode.mjs [--prod | --dev8] [--out-dir <dir>]
+// Usage: node bch-zk-verifiers/stark/bch-reccpu/onchain/encode.mjs [--program rollup|fib] [--prog-hash <80hex>] [--prod | --dev8] [--out-dir <dir>]
 import fs from 'node:fs';
 import path from 'node:path';
 import {fileURLToPath} from 'node:url';
-import {buildProgram, N_INPUTS, INPUT_LABELS} from './tx.mjs';
+import {
+  buildProgram, N_INPUTS, INPUT_LABELS,
+  PROG_HASH_ROLLUP_HEX, PROG_HASH_FIB_HEX,
+} from './tx.mjs';
 import {PLONK_PROD_CFG, PLONK_DEV8_CFG, domainHeaderPlonk} from './lib/l1_plonk_air_cashvm.mjs';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -23,8 +26,11 @@ const arg = (flag, def) => {
 const outDir = path.resolve(arg('--out-dir', path.join(__dirname, 'out')));
 const isDev8 = args.includes('--dev8') || args.includes('--dev') || args.includes('--fast');
 const cfg = isDev8 ? PLONK_DEV8_CFG : PLONK_PROD_CFG;
+const programName = arg('--program', 'rollup');
+const defaultProgHash = programName === 'fib' ? PROG_HASH_FIB_HEX : PROG_HASH_ROLLUP_HEX;
+const progHashHex = arg('--prog-hash', defaultProgHash);
 
-const prog = buildProgram(cfg);
+const prog = buildProgram(cfg, {progHash: progHashHex});
 fs.mkdirSync(outDir, {recursive: true});
 
 const hex = (b) => Buffer.from(b).toString('hex');
@@ -35,6 +41,8 @@ fs.writeFileSync(path.join(outDir, 'blob_air.hex'), hex(prog.blobs.air) + '\n');
 
 const manifest = {
   profile: isDev8 ? 'dev8' : 'prod',
+  program: args.includes('--prog-hash') ? 'custom' : programName,
+  progHashHex: prog.progHashHex,
   securityBitsConservativeJohnson: isDev8 ? null : 128.21,
   nInputs: N_INPUTS,
   inputLabels: INPUT_LABELS,
@@ -45,9 +53,11 @@ const manifest = {
     file: 'R.hex',
     bytes: prog.locking.length,
     limitBytes: 201,
+    pinsProgHashGl16: true,
   },
   codeCore: {
     file: 'blob1.hex',
+    universalAcrossElfs: true,
     bytes: prog.codeCoreBlob.length,
     rawBytes: prog.rawCoreLen,
     savedBytes: prog.compactStats?.savedBytes ?? 0,
@@ -71,9 +81,10 @@ const manifest = {
 };
 fs.writeFileSync(path.join(outDir, 'manifest.json'), JSON.stringify(manifest, null, 2) + '\n');
 
-console.log(`L1_PLONK 12-input bare-P2S verifier compiled (${isDev8 ? 'DEV8 pow=8' : 'PROD 128.21b conservative [BCIKS20] Johnson'}, foldPow=${JSON.stringify(cfg.foldPow)}, queryPow=${JSON.stringify(cfg.queryPow)}):`);
-console.log(`  R.hex         : ${String(prog.locking.length).padStart(4)} B (limit 201 B) -> ${path.join(outDir, 'R.hex')}`);
-console.log(`  blob1.hex     : ${String(prog.codeCoreBlob.length).padStart(4)} B (raw ${prog.rawCoreLen} B, saved ${prog.compactStats?.savedBytes ?? 0} B) sha256=${hex(prog.h0)}`);
+console.log(`L1_PLONK ${N_INPUTS}-input bare-P2S verifier compiled (${isDev8 ? 'DEV8 pow=8' : 'PROD 128.21b conservative [BCIKS20] Johnson'}, program=${manifest.program}, foldPow=${JSON.stringify(cfg.foldPow)}, queryPow=${JSON.stringify(cfg.queryPow)}):`);
+console.log(`  R.hex         : ${String(prog.locking.length).padStart(4)} B (limit 201 B, pins PROG_HASH_GL16) -> ${path.join(outDir, 'R.hex')}`);
+console.log(`  PROG_HASH_GL16: ${prog.progHashHex}`);
+console.log(`  blob1.hex     : ${String(prog.codeCoreBlob.length).padStart(4)} B (raw ${prog.rawCoreLen} B, saved ${prog.compactStats?.savedBytes ?? 0} B, UNIVERSAL) sha256=${hex(prog.h0)}`);
 console.log(`  blob_gkr4.hex : ${String(prog.meta.gkr4.len).padStart(4)} B (raw ${prog.meta.gkr4.rawBytes} B) sha256=${hex(prog.meta.gkr4.hash)}`);
 console.log(`  blob_air.hex  : ${String(prog.meta.air.len).padStart(4)} B (raw ${prog.meta.air.rawBytes} B) sha256=${hex(prog.meta.air.hash)}`);
 console.log(`  RT_PRE        : ${prog.rtPreHex}`);

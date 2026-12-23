@@ -37,7 +37,10 @@ import {
   secp256k1,
   sha256,
 } from '@bitauth/libauth';
-import {buildProgram, buildSpendTx, N_INPUTS, INPUT_LABELS} from './tx.mjs';
+import {
+  buildProgram, buildSpendTx, N_INPUTS, INPUT_LABELS,
+  PROG_HASH_ROLLUP_HEX, PROG_HASH_FIB_HEX,
+} from './tx.mjs';
 import {PLONK_PROD_CFG, PLONK_DEV8_CFG} from './lib/l1_plonk_air_cashvm.mjs';
 import {ctxOf} from '../../recursive-whir/onchain/lib/ctx.mjs';
 import {pushes} from '../../recursive-rv32im/onchain/lib/asm.mjs';
@@ -232,7 +235,7 @@ function findBchn(explicitPath) {
 
   pushCandidate(explicitPath);
   pushCandidate(process.env.BCHN_BIN);
-  pushCandidate(path.join(os.homedir(), 'BCH-infra', 'bitcoin-cash-node-29.1.0', 'bin'));
+  pushCandidate(path.join(os.homedir(), 'BCH-infra', 'bchn', 'bin'));
 
   const infraDir = path.join(os.homedir(), 'BCH-infra');
   if (fs.existsSync(infraDir)) {
@@ -620,8 +623,8 @@ function makeOutputs(withToken) {
 
 function makeFundingOutputs(locking, outputs) {
   // Input 0: 200,000 sats (+ CashToken if outputs[0] carries one)
-  // Inputs 1..11: 10,000 sats each => total 310,000 sats
-  // Output 0: 190,000 sats => fee = 120,000 sats (~1.20 sat/B > 1.0 sat/B relay floor)
+  // Inputs 1..N_INPUTS-1: 10,000 sats each => total 300,000 sats (11 inputs)
+  // Output 0: 190,000 sats => fee = 110,000 sats (~1.15 sat/B > 1.0 sat/B relay floor)
   const tokOut = outputs.find((o) => o.token);
   return Array.from({length: N_INPUTS}, (_, i) => ({
     lockingBytecode: locking,
@@ -630,45 +633,46 @@ function makeFundingOutputs(locking, outputs) {
   }));
 }
 
-function loadOrGenerateProof(opts, ctxBytesHex) {
-  const isProd = opts.mode === 'prod';
+function loadOrGenerateProofForProgram(program, mode, token, ctxBytesHex, explicitProofDir = null) {
+  const isProd = mode === 'prod';
   const powMode = isProd ? 'prod' : 'dev8';
-  const suffix = `${opts.program}-${powMode}${opts.token ? '-token' : ''}`;
-  const defaultDir = path.join(os.tmpdir(), `l1plonk-smoke-${suffix}-${ctxBytesHex.slice(0, 12)}`);
+  const suffix = `${program}-${powMode}${token ? '-token' : ''}`;
+  const cacheName = `l1plonk-smoke-${suffix}-${ctxBytesHex.slice(0, 12)}`;
+  const defaultDir = path.join(os.tmpdir(), cacheName);
+  const auditCacheDir = path.resolve(__dirname, '../../../../work/stage4/onchain-audit/tmp', cacheName);
   const readDir = (d) => ({
     proofBytes: fs.readFileSync(path.join(d, 'outer_proof.bin')),
     pubStmtBytes: fs.readFileSync(path.join(d, 'pub_stmt.bin')),
     proofDir: d,
   });
 
-  // If user passed --proof-dir and its ctx32 matches, reuse it; otherwise auto-prove into defaultDir!
-  const checkDir = opts.proofDir ?? defaultDir;
-  if (fs.existsSync(path.join(checkDir, 'outer_proof.bin')) && fs.existsSync(path.join(checkDir, 'pub_stmt.bin'))) {
-    const pubStmt = fs.readFileSync(path.join(checkDir, 'pub_stmt.bin'));
-    if (pubStmt.length === 128 && bytesToHex(pubStmt.subarray(96, 128)) === ctxBytesHex) {
-      return {...readDir(checkDir), cached: true};
-    }
-    if (opts.proofDir) {
-      console.log(`Note: --proof-dir ${checkDir} has different ctx32; generating live-CTX proof into ${defaultDir}...`);
-    }
-  }
-  if (opts.proofDir && fs.existsSync(path.join(defaultDir, 'outer_proof.bin')) && fs.existsSync(path.join(defaultDir, 'pub_stmt.bin'))) {
-    const pubStmt = fs.readFileSync(path.join(defaultDir, 'pub_stmt.bin'));
-    if (pubStmt.length === 128 && bytesToHex(pubStmt.subarray(96, 128)) === ctxBytesHex) {
-      return {...readDir(defaultDir), cached: true};
+  for (const d of [explicitProofDir, defaultDir, auditCacheDir]) {
+    if (!d) continue;
+    if (fs.existsSync(path.join(d, 'outer_proof.bin')) && fs.existsSync(path.join(d, 'pub_stmt.bin'))) {
+      const pubStmt = fs.readFileSync(path.join(d, 'pub_stmt.bin'));
+      if (pubStmt.length === 128 && bytesToHex(pubStmt.subarray(96, 128)) === ctxBytesHex) {
+        return {...readDir(d), cached: true};
+      }
+      if (d === explicitProofDir) {
+        console.log(`Note: --proof-dir ${d} has different ctx32; looking for/generating live-CTX proof into ${defaultDir}...`);
+      }
     }
   }
 
   ensureProverBuilt();
   fs.mkdirSync(defaultDir, {recursive: true});
-  console.log(`Generating ${isProd ? '128.21b production (pow=28)' : 'fast dev8 (pow=8)'} L1_PLONK proof (--program ${opts.program}) -> ${defaultDir}...`);
+  console.log(`Generating ${isProd ? '128.21b production (pow=28)' : 'fast dev8 (pow=8)'} L1_PLONK proof (--program ${program}) -> ${defaultDir}...`);
   const t0 = performance.now();
   execFileSync(PROVER_BIN, [
-    'prove-1hop', '--program', opts.program, '--pow', powMode, '--ctx', ctxBytesHex, '--out', defaultDir,
+    'prove-1hop', '--program', program, '--pow', powMode, '--ctx', ctxBytesHex, '--out', defaultDir,
   ], {stdio: 'inherit'});
   const dt = ((performance.now() - t0) / 1000).toFixed(2);
   console.log(`L1_PLONK 1-hop proof generated in ${dt}s.`);
   return {...readDir(defaultDir), cached: false};
+}
+
+function loadOrGenerateProof(opts, ctxBytesHex) {
+  return loadOrGenerateProofForProgram(opts.program, opts.mode, opts.token, ctxBytesHex, opts.proofDir);
 }
 
 function rebaseSpendTx(built, fundingTxid, fundingOutputs) {
@@ -714,7 +718,7 @@ function mutateItem(rebased, inIdx, itemIdx, fn) {
   return {...rebased, items, unl, transaction, raw, txBytes: raw.length};
 }
 
-function buildTamperCases(rebased, withToken) {
+function buildTamperCases(rebased, withToken, crossProgTx = null, crossLabel = '') {
   return [
     {
       name: '1. Tampered CTX output value (+1 sat on out 0)',
@@ -745,7 +749,7 @@ function buildTamperCases(rebased, withToken) {
       })(),
     },
     {
-      name: '3. Tampered PubStmtBytes (IN 0 push 0 bit flip)',
+      name: '3. Tampered PubStmtBytes PROG_HASH (IN 0 push 0 bit flip)',
       tx: mutateItem(rebased, 0, 0, (b) => flipBit(b, 0)),
     },
     {
@@ -769,13 +773,17 @@ function buildTamperCases(rebased, withToken) {
       tx: mutateItem(rebased, 6, 2, (b) => flipBit(b, 0)),
     },
     {
-      name: '9. Tampered Tree2 leaf (IN 11 push 3 bit flip)',
-      tx: mutateItem(rebased, 11, 3, (b) => flipBit(b, 0)),
+      name: '9. Tampered Tree2 leaf (IN 10 push 1 bit flip)',
+      tx: mutateItem(rebased, 10, 1, (b) => flipBit(b, 0)),
     },
     {
-      name: '10. Tampered zero-pad byte (IN 4 sibPad tail, 0 B malleability)',
-      tx: mutateItem(rebased, 4, 2, (b) => flipBit(b, b.length - 1)),
+      name: '10. Tampered zero-pad byte (IN 5 sibs_w_B tail, 0 B malleability)',
+      tx: mutateItem(rebased, 5, 1, (b) => flipBit(b, b.length - 1)),
     },
+    ...(crossProgTx ? [{
+      name: `11. CROSS-PROGRAM ATTACK (${crossLabel})`,
+      tx: crossProgTx,
+    }] : []),
   ];
 }
 
@@ -835,9 +843,14 @@ async function main() {
   const isProd = opts.mode === 'prod';
   const cfg = isProd ? PLONK_PROD_CFG : PLONK_DEV8_CFG;
   const loaded = loadOrGenerateProof(opts, ctxBytesHex);
+  const otherProgram = opts.program === 'rollup' ? 'fib' : 'rollup';
+  const loadedOther = loadOrGenerateProofForProgram(otherProgram, opts.mode, opts.token, ctxBytesHex);
 
-  const prog = buildProgram(cfg);
+  const progHashHex = opts.program === 'fib' ? PROG_HASH_FIB_HEX : PROG_HASH_ROLLUP_HEX;
+  const prog = buildProgram(cfg, {progHash: progHashHex});
   const built = buildSpendTx(prog, loaded.proofBytes, loaded.pubStmtBytes, outputs);
+  const builtCrossProg = buildSpendTx(prog, loadedOther.proofBytes, loadedOther.pubStmtBytes, outputs, {allowProgHashMismatch: true});
+  const crossLabel = `100% valid ${otherProgram}.elf proof vs ${opts.program}.elf-pinned R`;
   const fundingOutputs = makeFundingOutputs(prog.locking, outputs);
 
   const inSats = fundingOutputs.reduce((a, o) => a + o.valueSatoshis, 0n);
@@ -847,12 +860,13 @@ async function main() {
   const score = built.txBytes + prog.locking.length * N_INPUTS;
 
   console.log('========================================================================');
-  console.log('1-Hop L0a (RV32IM) -> L1_PLONK BCHN v29.1.0 Regtest Smoke Check');
+  console.log('1-Hop L0a (RV32IM) -> L1_PLONK BCHN Regtest Smoke Check');
   console.log('========================================================================');
   console.log(`Program      : ${opts.program} | ${isProd ? '128.21b prod conservative [BCIKS20] Johnson (pow=28)' : 'fast dev8 PoW (pow=8)'}${opts.token ? ' + CashToken NFT/FT' : ''}`);
   console.log(`Proof dir    : ${loaded.proofDir} (${loaded.proofBytes.length.toLocaleString()} B outer, ${loaded.cached ? 'cached' : 'fresh'})`);
+  console.log(`PROG_HASH    : ${prog.progHashHex} (pinned in R!)`);
   console.log(`RT_PRE       : ${prog.rtPreHex}`);
-  console.log(`Locking R    : ${prog.locking.length} B bare P2S (limit 201 B) | h0=${bytesToHex(prog.h0).slice(0, 16)}...`);
+  console.log(`Locking R    : ${prog.locking.length} B bare P2S (limit 201 B) | h0=${bytesToHex(prog.h0).slice(0, 16)}... (UNIVERSAL blob1)`);
   console.log(`Code blobs   : CODE_CORE=${prog.codeCoreBlob.length} B + GKR4=${prog.blobs.gkr4.length} B + L1_PLONK_AIR=${prog.blobs.air.length} B`);
   console.log(`Spending tx  : ${built.txBytes.toLocaleString()} B (limit 100,000 B) | score=${score.toLocaleString()} B | inputs=${N_INPUTS}`);
   console.log(`Fee          : ${feeSats.toLocaleString()} sats (${feeRate.toFixed(3)} sat/B, floor 1.000 sat/B; in=${inSats.toLocaleString()}, out=${outSats.toLocaleString()})`);
@@ -905,7 +919,8 @@ async function main() {
     }
     console.log(`  => Honest tx PASS (${stdVm} & ${consVm}): maxUnl=${stdSummary.maxUnl} B | maxOp=${stdSummary.maxOpPct.toFixed(2)}% | maxIter=${stdSummary.maxIterPct.toFixed(1)}% | totalOp=${stdSummary.totalOp.toLocaleString()}`);
 
-    const tampers = buildTamperCases(rebased, opts.token);
+    const crossRebased = rebaseSpendTx(builtCrossProg, fund.txid, fundingOutputs);
+    const tampers = buildTamperCases(rebased, opts.token, crossRebased, crossLabel);
     let rej = 0;
     console.log(`\n[DRY-RUN] Adversarial tamper checks (${tampers.length}/${tampers.length} must be REJECTED):`);
     for (const tc of tampers) {
@@ -922,8 +937,8 @@ async function main() {
     const modeFlag = isProd ? '--prod' : '--dev8';
     const tokFlag = opts.token ? ' --token' : '';
     console.log(`\nDRY-RUN PASS: funding + honest (${rebased.txBytes} B, maxOp=${stdSummary.maxOpPct.toFixed(2)}%) ACCEPTED, ${rej}/${tampers.length} tampers REJECTED.`);
-    console.log('\nRun live against unmodified BCHN v29.1.0:');
-    console.log(`  BCHN_BIN=~/BCH-infra/bitcoin-cash-node-29.1.0/bin node ${path.relative(process.cwd(), fileURLToPath(import.meta.url))} --program ${opts.program} ${modeFlag}${tokFlag}`);
+    console.log('\nRun live against unmodified BCHN:');
+    console.log(`  BCHN_BIN=~/BCH-infra/bchn/bin node ${path.relative(process.cwd(), fileURLToPath(import.meta.url))} --program ${opts.program} ${modeFlag}${tokFlag}`);
     return;
   }
 
@@ -931,7 +946,7 @@ async function main() {
   const bin = findBchn(opts.bchnBin);
   if (!bin) {
     console.error('\nERROR: No stock Bitcoin Cash Node (bitcoind) binary found.');
-    console.error('Checked: --bchn-bin, $BCHN_BIN, ~/BCH-infra/bitcoin-cash-node-29.1.0/bin, PATH.');
+    console.error('Checked: --bchn-bin, $BCHN_BIN, ~/BCH-infra/bchn/bin, ~/BCH-infra/bitcoin-cash-node-*/bin, PATH.');
     console.error('Or run offline patched-libauth verification with --dry-run.');
     process.exit(2);
   }
@@ -1045,7 +1060,8 @@ async function main() {
     const fund3 = rig.fundingTx(fundingOutputs);
     await rig.mine([fund3.raw]);
     const spend3 = rebaseSpendTx(built, fund3.txid, fundingOutputs);
-    const tampers = buildTamperCases(spend3, opts.token);
+    const cross3 = rebaseSpendTx(builtCrossProg, fund3.txid, fundingOutputs);
+    const tampers = buildTamperCases(spend3, opts.token, cross3, crossLabel);
 
     console.log(`[4/4] Adversarial tamper suite on live unspent UTXOs (${tampers.length} cases, policy + block consensus):`);
     let rejected = 0;
@@ -1078,7 +1094,7 @@ async function main() {
     }
 
     console.log('\n========================================================================');
-    console.log(`ALL BCHN v29.1.0 SMOKE CHECKS PASSED!`);
+    console.log(`ALL BCHN SMOKE CHECKS PASSED!`);
     console.log(`  Node       : ${bin.version} (regtest, upgrade12=0, acceptnonstdtxn=0, par=1)`);
     console.log(`  Tx         : ${spend1.txBytes.toLocaleString()} B | ${N_INPUTS} inputs | R=${prog.locking.length} B | fee=${feeSats.toLocaleString()} sats (${feeRate.toFixed(2)} sat/B)`);
     console.log(`  Mempool    : ACCEPTED & MINED`);

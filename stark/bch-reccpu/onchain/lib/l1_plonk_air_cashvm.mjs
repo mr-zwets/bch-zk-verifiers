@@ -1058,6 +1058,17 @@ export function buildPackFp128Ops(packFp64Id) {
 }
 
 function emitUPow127Tail(GH) {
+  if (GH === 8) {
+    // Stack top: [u^1, ..., u^7, u^8] -> computes u^127 = u^64*u^32*u^16*u^8*u^7, drops u^1..u^6
+    return [
+      'DUP', 'DUP', 'MUL', P, 'MOD', // u^16
+      'DUP', 'DUP', 'MUL', P, 'MOD', // u^32
+      'DUP', 'DUP', 'MUL', P, 'MOD', // u^64
+      'MUL', P, 'MOD', 'MUL', P, 'MOD', 'MUL', P, 'MOD', 'MUL', P, 'MOD',
+      'TOALTSTACK',
+      '2DROP', '2DROP', '2DROP',
+    ];
+  }
   if (GH === 16) {
     // Stack top: [u^1, ..., u^15, u^16] -> computes u^127 = u^64*u^32*u^16*u^15, drops u^1..u^14
     return [
@@ -1085,12 +1096,16 @@ function emitUPow127Tail(GH) {
  *   Stack in:  [c_0..c_127, u]
  *   Stack out: [c_0..c_127, u^127, v0, v1, v2]
  */
-export function buildFinalEval128Ops(F = (x) => x, variant = 'looped16') {
-  const GH = variant === 'looped32' ? 32 : 16;
-  const uStep = ['OVER', 'OVER', 'MUL', P, 'MOD', 'SWAP'];
-  const body = ['DUP'];
-  for (let i = 1; i < GH; i++) body.push(...uStep);
-  body.push('DROP');
+export function buildFinalEval128Ops(F = (x) => x, variant = 'looped8') {
+  const GH = variant === 'looped32' ? 32 : (variant === 'looped16' ? 16 : 8);
+  const body = [
+    'DUP', GH - 1, 'TOALTSTACK',
+    'BEGIN',
+      'OVER', 'OVER', 'MUL', P, 'MOD', 'SWAP',
+      'FROMALTSTACK', '1SUB', 'DUP', 'TOALTSTACK', 'NOT',
+    'UNTIL',
+    'FROMALTSTACK', 'DROP', 'DROP',
+  ];
   // Stack: [c_0..c_127, u^1..u^GH] -> push base = 130 (depth of c_{GH-1} with [base, acc] on top), acc = 0
   body.push(PLONK_FINAL_LEN + 2, 0);
   body.push('BEGIN');
@@ -2074,18 +2089,17 @@ export function buildL1PlonkAirBlob({
     ...(coreIdMap ? coreIdMap.values() : [MULE_PK, CANON17, P_PK, MULE_RAW, PK17_TO_24, UNPF_FAST, COLSK, EVAL_EQ]),
     AFN.HPUSH_RT, entryId, -1, -2, -3,
   ]);
-  const frozenOrigIds = new Set([AFN.SBOX7_PK, AFN.M4_PK, AFN.PART_STEP_L1P, AFN.ME_LANE_STEP, AFN.FOLD5_C, AFN.PACK1]);
+  const frozenOrigIds = new Set([AFN.SBOX7_PK, AFN.PACK1]);
   const cmp = compactProgramV2(rawBlob, {
     pinnedIds: allPinned,
     globalIds: new Set(GLOBAL_ONE_BYTE_IDS),
     localOneBytePool,
     frozenOrigIds,
     profile,
-    mode: 'density',
-    maxOpDeltaPerByte: 600,
-    minSave: 5,
-    maxOutlines: 80,
-    skipLoops: true,
+    mode: 'size',
+    minSave: 2,
+    maxOutlines: 180,
+    skipLoops: false,
   });
   return {
     blob: cmp.bytecode,
