@@ -5,6 +5,10 @@
 //! + `ECALL` host ABI:
 //!   - `a7 = 0` (`HALT`):      clean halt (`exit_code = a0`)
 //!   - `a7 = 1` (`READ_PUB`):  read 32-bit public input word `idx = a0` into `a0`
+//!                             (`idx = 0..7`: `pub_inputs[idx]`;
+//!                              `idx = 8..15` (`SYSCALL_READ_CTX`): `ctx` limbs split as
+//!                              `8 + 2*i -> (ctx[i] & 0xFFFF_FFFF) as u32`,
+//!                              `8 + 2*i + 1 -> (ctx[i] >> 32) as u32`)
 //!   - `a7 = 2` (`READ_WIT`):  read 32-bit private witness word `idx = a0` into `a0`
 //!   - `a7 = 3` (`WRITE_OUT`): commit 32-bit public output word `idx = a0, val = a1`
 
@@ -16,6 +20,22 @@ pub const SYSCALL_HALT: u32 = 0;
 pub const SYSCALL_READ_PUB: u32 = 1;
 pub const SYSCALL_READ_WIT: u32 = 2;
 pub const SYSCALL_WRITE_OUT: u32 = 3;
+/// Base `READ_PUB` index (`a0 = 8..15`) exposing the 4 × 56-bit `ctx` limbs as 8 `u32` words.
+pub const SYSCALL_READ_CTX_BASE: u32 = 8;
+pub const CTX_U32_WORDS: usize = 8;
+
+/// Split 4 × 56-bit `ctx` limbs (`< 2^56`) into 8 `u32` words for `READ_PUB` slots `8..15`:
+/// `out[2*i] = (ctx[i] & 0xFFFF_FFFF) as u32`, `out[2*i + 1] = ((ctx[i] >> 32) & 0xFFFF_FFFF) as u32`.
+#[inline]
+pub fn ctx_limbs_to_u32_words(ctx: &[u64; 4]) -> [u32; CTX_U32_WORDS] {
+    let mut out = [0u32; CTX_U32_WORDS];
+    for i in 0..4 {
+        debug_assert!(ctx[i] < (1u64 << 56), "ctx[{}] = 0x{:x} >= 2^56", i, ctx[i]);
+        out[2 * i] = (ctx[i] & 0xFFFF_FFFF) as u32;
+        out[2 * i + 1] = ((ctx[i] >> 32) & 0xFFFF_FFFF) as u32;
+    }
+    out
+}
 
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 #[repr(u8)]
@@ -62,9 +82,10 @@ pub enum Op {
     Divu = 33,
     Rem = 34,
     Remu = 35,
-    // System / Fence
+    // System / Fence / Trap (unreachable UNIMP / EBREAK in .text)
     Ecall = 36,
     Fence = 37,
+    Trap = 38,
 }
 
 #[derive(Copy, Clone, Debug)]
@@ -195,6 +216,10 @@ pub fn decode_rv32im(instr: u32) -> Result<DecodedInstr, String> {
         0x73 => {
             if instr == 0x0000_0073 {
                 Ok(DecodedInstr { op: Op::Ecall, rd: 0, rs1: 0, rs2: 0, imm: 0, use_imm: false })
+            } else if instr == 0x0010_0073 || instr == 0xc000_1073 {
+                // EBREAK (0x00100073) and UNIMP (0xc0001073): unreachable compiler trap blocks in .text.
+                // Decoded cleanly into ROM as Op::Trap, rejected on execution in emulator AND forbidden in AIR!
+                Ok(DecodedInstr { op: Op::Trap, rd: 0, rs1: 0, rs2: 0, imm: 0, use_imm: false })
             } else {
                 Err(format!("Unsupported SYSTEM instr 0x{:08x}", instr))
             }
@@ -269,13 +294,26 @@ pub struct ExecutionTrace {
     pub final_mem: BTreeMap<u32, u32>,
 }
 
-/// Execute an `ElfImage` to `HALT` (or `max_cycles`), recording every cycle.
+/// Execute an `ElfImage` to `HALT` (or `max_cycles`), recording every cycle (with zero `ctx`).
 pub fn emulate_elf(
     elf: &ElfImage,
     pub_inputs: &[u32],
     priv_witness: &[u32],
     max_cycles: usize,
 ) -> Result<ExecutionTrace, String> {
+    emulate_elf_with_ctx(elf, pub_inputs, priv_witness, &[0u64; 4], max_cycles)
+}
+
+/// Execute an `ElfImage` to `HALT` (or `max_cycles`), exposing 4 × 56-bit `ctx` limbs via
+/// `SYSCALL_READ_PUB` indices `8..15` (`SYSCALL_READ_CTX`).
+pub fn emulate_elf_with_ctx(
+    elf: &ElfImage,
+    pub_inputs: &[u32],
+    priv_witness: &[u32],
+    ctx: &[u64; 4],
+    max_cycles: usize,
+) -> Result<ExecutionTrace, String> {
+    let ctx_words = ctx_limbs_to_u32_words(ctx);
     let mut regs = [0u32; 32];
     let mut mem = elf.init_words.clone();
     let mut pc = elf.pc_init;
@@ -501,6 +539,12 @@ pub fn emulate_elf(
                 rd_val = if rs2_val == 0 { rs1_val } else { rs1_val % rs2_val };
             }
             Op::Fence => {}
+            Op::Trap => {
+                return Err(format!(
+                    "Cycle {}: executed TRAP instruction (0x{:08x}) at PC 0x{:08x}",
+                    cyc, instr, pc
+                ));
+            }
             Op::Ecall => {
                 is_ecall = true;
                 syscall_id = regs[17]; // a7
@@ -515,7 +559,16 @@ pub fn emulate_elf(
                     }
                     SYSCALL_READ_PUB => {
                         let idx = ecall_a0 as usize;
-                        ecall_ret = *pub_inputs.get(idx).unwrap_or(&0);
+                        ecall_ret = if idx < SYSCALL_READ_CTX_BASE as usize {
+                            *pub_inputs.get(idx).unwrap_or(&0)
+                        } else if idx < (SYSCALL_READ_CTX_BASE as usize) + CTX_U32_WORDS {
+                            ctx_words[idx - SYSCALL_READ_CTX_BASE as usize]
+                        } else {
+                            return Err(format!(
+                                "Cycle {}: READ_PUB index {} out of range (0..15)",
+                                cyc, idx
+                            ));
+                        };
                         rd_written = 10; // a0
                         rd_val = ecall_ret;
                     }

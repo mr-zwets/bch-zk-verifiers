@@ -4,11 +4,12 @@ use std::time::Instant;
 use bch_reccpu_prover::dm_gl16::{has_avx512f, permute, permute_8x, Gl16Transcript, T};
 use bch_reccpu_prover::field::F;
 use bch_reccpu_prover::inner_rv32im::{
-    load_guest_instance, prove_inner_rv32, verify_inner_rv32, InnerRv32Proof, InnerWhirConfig,
-    ProofDefect, PUB_STMT_BYTES,
+    load_guest_instance, load_guest_instance_with_ctx, prove_inner_rv32, verify_inner_rv32,
+    InnerRv32Proof, InnerWhirConfig, ProofDefect, PUB_STMT_BYTES,
 };
 use bch_reccpu_prover::l1_plonk::{pub_stmt_16_to_bytes, verify_l1_plonk_trace_direct, L1P_N_ROWS};
 use bch_reccpu_prover::l1_plonk_l0a::build_l0a_plonk_trace;
+use bch_reccpu_prover::l1_plonk_l0b::build_l0b_l1_plonk_trace;
 use bch_reccpu_prover::outer_gkr4::OUTER_PUB_STMT_BYTES;
 use bch_reccpu_prover::outer_whir_plonk::{
     prove_outer_plonk, verify_outer_plonk, OuterPlonkConfig, OuterPlonkProof,
@@ -21,7 +22,8 @@ fn parse_profile(val: &str) -> Option<InnerProfile> {
         "auto" => None,
         "m16" | "l0a" | "L0a" => Some(InnerProfile::L0A_M16),
         "m20" | "l0b" | "L0b" => Some(InnerProfile::L0B_M20),
-        other => panic!("invalid --profile '{}': expected 'auto', 'm16', or 'm20'", other),
+        "l0b-1tree" | "3b" => Some(InnerProfile::L0B_1TREE_LB9_2R),
+        other => panic!("invalid --profile '{}': expected 'auto', 'm16', 'm20', or '3b'", other),
     }
 }
 
@@ -75,6 +77,13 @@ fn parse_ctx_hex(s: &str) -> [F; 4] {
             F(u64::from_le_bytes(buf))
         }),
         32 => std::array::from_fn(|i| {
+            assert_eq!(
+                bytes[8 * i + 7],
+                0,
+                "--ctx limb {} MSB byte must be 0x00 (< 2^56), got 0x{:02x}",
+                i,
+                bytes[8 * i + 7]
+            );
             let mut buf = [0u8; 8];
             buf[0..7].copy_from_slice(&bytes[8 * i..8 * i + 7]);
             F(u64::from_le_bytes(buf))
@@ -161,10 +170,9 @@ fn cmd_prove_1hop(program: &str, pow_str: &str, out_dir: &str, ctx_hex: Option<&
     let t_e2e = Instant::now();
 
     // 1. Inner L0a (`RV32IM M16`, `130.96 b` Full-ZK)
-    let (_elf, exec, mut stmt, inner_tr) = load_guest_instance(program, Some(InnerProfile::L0A_M16));
-    if let Some(ch) = ctx_hex {
-        stmt.ctx = parse_ctx_hex(ch);
-    }
+    let ctx_ovr = ctx_hex.map(parse_ctx_hex);
+    let (_elf, exec, stmt, inner_tr) =
+        load_guest_instance_with_ctx(program, Some(InnerProfile::L0A_M16), ctx_ovr);
     verify_trace_direct(&inner_tr, &stmt).expect("direct RV32IM trace verify failed");
 
     let inner_cfg = parse_inner_pow(pow_str, InnerProfile::L0A_M16);
@@ -296,6 +304,145 @@ fn cmd_prove_1hop(program: &str, pow_str: &str, out_dir: &str, ctx_hex: Option<&
     );
 }
 
+fn cmd_prove_3b(program: &str, pow_str: &str, out_dir: &str, ctx_hex: Option<&str>, seed: u64) {
+    let t_e2e = Instant::now();
+
+    // 1. Inner L0b (`L0B_1TREE_LB9_2R`: `8,192 × 64` RV32IM, `m0 = 19`, `130.98 b` Non-ZK Verifiable Compute, In-Trace Boot-Hash)
+    let ctx_ovr = ctx_hex.map(parse_ctx_hex);
+    let (_elf, exec, stmt, inner_tr) =
+        load_guest_instance_with_ctx(program, Some(InnerProfile::L0B_1TREE_LB9_2R), ctx_ovr);
+    verify_trace_direct(&inner_tr, &stmt).expect("direct RV32IM trace verify failed");
+
+    let inner_cfg = parse_inner_pow(pow_str, InnerProfile::L0B_1TREE_LB9_2R);
+    let t_in = Instant::now();
+    let inner_proof = prove_inner_rv32(&inner_tr, &stmt, seed, &inner_cfg, ProofDefect::None);
+    let ms_in = t_in.elapsed().as_secs_f64() * 1000.0;
+    let vt_in =
+        verify_inner_rv32(&inner_proof, &stmt, &inner_cfg).expect("inner L0b 1-tree verify failed");
+
+    // 2. Compile L0b 1-tree verifier directly into 100%-unchanged On-Chain `L1_PLONK_32K` (`32,768 × 32w + 8p`)
+    let t_c = Instant::now();
+    let (l1_trace, l1_bd) = build_l0b_l1_plonk_trace(&inner_proof, &stmt, &inner_cfg)
+        .expect("build_l0b_l1_plonk_trace failed");
+    let ms_compile = t_c.elapsed().as_secs_f64() * 1000.0;
+    verify_l1_plonk_trace_direct(&l1_trace).expect("direct L1_PLONK trace verify failed");
+    let pub_stmt_bytes = pub_stmt_16_to_bytes(&l1_trace.pub_words);
+
+    // 3. Outer 2-Tree `SHA256-WHIR` (`M_w = 20, M_pre = 18`) + `4-ary GKR-LogUp` (`7,344 B`) — 100% unchanged!
+    let outer_cfg = parse_outer_pow(pow_str);
+    let (outer_proof, stats) =
+        prove_outer_plonk(&l1_trace, outer_cfg).expect("prove_outer_plonk failed");
+
+    // 4. Independent Rust verification + codec roundtrip
+    let outer_bin = outer_proof.to_bytes(&outer_cfg);
+    let decoded =
+        OuterPlonkProof::from_bytes(&outer_bin, &stats.rt_pre, &pub_stmt_bytes, &outer_cfg)
+            .expect("OuterPlonkProof::from_bytes roundtrip failed");
+    assert_eq!(decoded, outer_proof);
+
+    let tv = Instant::now();
+    let vtr = verify_outer_plonk(&decoded, &stats.rt_pre, &pub_stmt_bytes, &outer_cfg)
+        .expect("verify_outer_plonk failed");
+    let ms_verify = tv.elapsed().as_secs_f64() * 1000.0;
+
+    // 5. Write exact same directory artifact format consumed by unchanged `onchain/tx.mjs`
+    let dir = Path::new(out_dir);
+    std::fs::create_dir_all(dir).unwrap_or_else(|e| panic!("mkdir {}: {}", out_dir, e));
+
+    std::fs::write(dir.join("outer_proof.bin"), &outer_bin).expect("write outer_proof.bin");
+    std::fs::write(
+        dir.join("outer_proof.json"),
+        outer_proof.to_json_string(&stats.rt_pre, &pub_stmt_bytes, &outer_cfg),
+    )
+    .expect("write outer_proof.json");
+    std::fs::write(dir.join("pub_stmt.bin"), &pub_stmt_bytes).expect("write pub_stmt.bin");
+    let prog_hash_hex = hex_encode(&pub_stmt_bytes[0..40]);
+    let rt_pre_json = format!(
+        concat!(
+            "{{\n",
+            "  \"schema\": \"bch-l1plonk-32w8p-rtpre-v1\",\n",
+            "  \"stage\": \"3b\",\n",
+            "  \"inner_profile\": \"{}\",\n",
+            "  \"program\": \"{}\",\n",
+            "  \"prog_hash_gl16\": \"{}\",\n",
+            "  \"pow\": \"{}\",\n",
+            "  \"fold_pow\": [{}, {}, {}],\n",
+            "  \"query_pow\": [{}, {}, {}],\n",
+            "  \"domain_header_hex\": \"{}\",\n",
+            "  \"rt_pre\": \"{}\",\n",
+            "  \"rt_w\": \"{}\",\n",
+            "  \"used_rows\": {},\n",
+            "  \"total_rows\": {},\n",
+            "  \"num_wires\": {}\n",
+            "}}\n"
+        ),
+        InnerProfile::L0B_1TREE_LB9_2R.name,
+        program,
+        prog_hash_hex,
+        pow_str,
+        outer_cfg.fold_pow[0], outer_cfg.fold_pow[1], outer_cfg.fold_pow[2],
+        outer_cfg.query_pow[0], outer_cfg.query_pow[1], outer_cfg.query_pow[2],
+        hex_encode(&outer_cfg.domain_header()),
+        hex_encode(&stats.rt_pre),
+        hex_encode(&outer_proof.rt_w),
+        l1_bd.total_used,
+        L1P_N_ROWS,
+        l1_trace.num_wires,
+    );
+    std::fs::write(dir.join("rt_pre.json"), rt_pre_json).expect("write rt_pre.json");
+    std::fs::write(
+        dir.join("parity.json"),
+        vtr.to_parity_json(
+            &stats.rt_pre,
+            &outer_proof.rt_w,
+            &pub_stmt_bytes,
+            &outer_proof.w_eval,
+            &outer_proof.p_eval,
+            &outer_proof.w_next_eval,
+        ),
+    )
+    .expect("write parity.json");
+
+    let bd = &stats.breakdown;
+    let rss_str = read_peak_rss_mb()
+        .map(|m| format!("{:.1} MB", m))
+        .unwrap_or_else(|| "n/a".to_string());
+    println!(
+        "[PROVE-3B {} pow={}] PASS! out={} | cycles={} rom={} init={} | L0b={:.2}s ({} perms) | L1_PLONK={}/{} ({:.1}%, spare={}, compile={:.1}ms) | Outer={:.2}s (pre={:.2}s w={:.2}s gkr={:.2}s zc={:.2}s sh={:.2}s whir={:.2}s) | E2E={:.2}s | verify={:.2}ms | peak_rss={}",
+        program,
+        pow_str,
+        out_dir,
+        exec.steps.len(),
+        stmt.rom.len(),
+        stmt.elf_init.len(),
+        ms_in / 1000.0,
+        vt_in.total_dm_gl16_perms,
+        l1_bd.total_used,
+        L1P_N_ROWS,
+        100.0 * l1_bd.total_used as f64 / L1P_N_ROWS as f64,
+        l1_bd.spare_rows,
+        ms_compile,
+        stats.ms_total / 1000.0,
+        stats.ms_tree_pre / 1000.0,
+        stats.ms_tree_w / 1000.0,
+        stats.ms_gkr4 / 1000.0,
+        stats.ms_zc / 1000.0,
+        stats.ms_sh / 1000.0,
+        stats.ms_whir / 1000.0,
+        t_e2e.elapsed().as_secs_f64(),
+        ms_verify,
+        rss_str,
+    );
+    println!(
+        "  proof={} B ({:.2} KB) | prog_hash={} | rt_pre={} | sibs={:?}",
+        bd.total_bytes,
+        bd.total_bytes as f64 / 1024.0,
+        prog_hash_hex,
+        hex_encode(&stats.rt_pre),
+        bd.sib_counts,
+    );
+}
+
 fn cmd_verify_1hop(in_dir: &str, pow_override: Option<&str>) {
     let dir = Path::new(in_dir);
     let outer_bin = std::fs::read(dir.join("outer_proof.bin"))
@@ -399,12 +546,17 @@ fn main() {
             let out_dir = out_path.as_deref().expect("prove-1hop requires --out <dir>");
             cmd_prove_1hop(&program, p_str, out_dir, ctx_hex.as_deref(), seed);
         }
-        "verify-1hop" => {
+        "verify-1hop" | "verify-3b" => {
             let in_dir = dir_path
                 .as_deref()
                 .or(out_path.as_deref())
-                .expect("verify-1hop requires --dir <dir>");
+                .expect("verify-1hop/verify-3b requires --dir <dir>");
             cmd_verify_1hop(in_dir, pow_str.as_deref());
+        }
+        "prove-3b" => {
+            let p_str = pow_str.as_deref().unwrap_or("dev8");
+            let out_dir = out_path.as_deref().expect("prove-3b requires --out <dir>");
+            cmd_prove_3b(&program, p_str, out_dir, ctx_hex.as_deref(), seed);
         }
         "bench" | "prove" => {
             let p_str = pow_str.as_deref().unwrap_or("dev8");
@@ -459,7 +611,7 @@ fn main() {
             }
         }
         other => {
-            eprintln!("Usage: bch-reccpu-prover [prove-1hop|verify-1hop|bench|prove|bench-pow] [--program fib|rollup|sha256|all] [--pow dev8|prod|<bits>] [--out <dir>] [--dir <dir>] [--ctx <hex32>]");
+            eprintln!("Usage: bch-reccpu-prover [prove-1hop|verify-1hop|prove-3b|verify-3b|bench|prove|bench-pow] [--program fib|rollup|sha256|rust_sha256|rust_rollup_compact|all] [--pow dev8|prod|<bits>] [--out <dir>] [--dir <dir>] [--ctx <hex32>]");
             panic!("unknown subcommand '{}'", other);
         }
     }

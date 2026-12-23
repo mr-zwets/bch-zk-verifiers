@@ -56,7 +56,8 @@ const PROVER_BIN = path.join(PROVER_DIR, 'target/release/bch-reccpu-prover');
 
 function parseArgs(argv) {
   const opts = {
-    program: 'rollup', // 'rollup' | 'fib'
+    stage: '3a',       // '3a' (L0a M16) | '3b' (L0b 1-tree M19 8K RV32IM)
+    program: null,     // default: 'rollup' for 3a, 'sha256' for 3b
     mode: 'prod',      // 'prod' (128.21b) | 'dev8' (pow=8)
     token: false,
     proofDir: null,
@@ -74,14 +75,28 @@ function parseArgs(argv) {
     else if (a === '--dry-run') opts.dryRun = true;
     else if (a === '--keep-datadir') opts.keepDatadir = true;
     else if (a === '--help' || a === '-h') opts.help = true;
+    else if (a === '--stage' && i + 1 < argv.length) opts.stage = argv[++i];
     else if (a === '--program' && i + 1 < argv.length) opts.program = argv[++i];
     else if (a === '--proof-dir' && i + 1 < argv.length) opts.proofDir = path.resolve(argv[++i]);
     else if (a === '--bchn-bin' && i + 1 < argv.length) opts.bchnBin = argv[++i];
     else if (a === '--reps' && i + 1 < argv.length) opts.reps = Math.max(1, Number(argv[++i]));
     else throw new Error(`Unknown or incomplete argument: ${a}`);
   }
-  if (opts.program !== 'rollup' && opts.program !== 'fib') {
-    throw new Error(`Unsupported --program "${opts.program}" (expected "rollup" or "fib")`);
+  if (opts.stage !== '3a' && opts.stage !== '3b') {
+    throw new Error(`Unsupported --stage "${opts.stage}" (expected "3a" or "3b")`);
+  }
+  if (!opts.program) {
+    opts.program = opts.stage === '3b' ? 'sha256' : 'rollup';
+  }
+  if (opts.stage === '3a') {
+    if (opts.program !== 'rollup' && opts.program !== 'fib') {
+      throw new Error(`Unsupported Stage 3a --program "${opts.program}" (expected "rollup" or "fib")`);
+    }
+  } else {
+    const valid3b = ['sha256', 'rust_sha256', 'rust_rollup_compact'];
+    if (!valid3b.includes(opts.program)) {
+      throw new Error(`Unsupported Stage 3b --program "${opts.program}" (expected ${valid3b.join(' | ')})`);
+    }
   }
   return opts;
 }
@@ -90,9 +105,10 @@ function printUsage() {
   console.log(`Usage: node bch-zk-verifiers/stark/bch-reccpu/onchain/node-smoke.mjs [options]
 
 Options:
-  --program <name>     Guest program: rollup (default) or fib
+  --stage <3a|3b>      Pipeline stage: 3a (L0a M16, default) or 3b (L0b 1-tree 8K RV32IM)
+  --program <name>     Guest program: 3a=[rollup|fib], 3b=[sha256|rust_sha256|rust_rollup_compact]
   --prod               Full 128.21b conservative [BCIKS20] Johnson PoW (pow=28) [default]
-  --dev8               Fast dev PoW (pow=8, ~17s prove)
+  --dev8               Fast dev PoW (pow=8)
   --token              Include a real on-chain CashToken NFT+FT output in CTX
   --proof-dir <dir>    Use a pre-generated L1_PLONK proof dir (outer_proof.bin + pub_stmt.bin)
   --bchn-bin <path>    Path to BCHN bin directory or bitcoind binary
@@ -633,18 +649,28 @@ function makeFundingOutputs(locking, outputs) {
   }));
 }
 
-function loadOrGenerateProofForProgram(program, mode, token, ctxBytesHex, explicitProofDir = null) {
+function loadOrGenerateProofForProgram(stage, program, mode, token, ctxBytesHex, explicitProofDir = null) {
   const isProd = mode === 'prod';
   const powMode = isProd ? 'prod' : 'dev8';
-  const suffix = `${program}-${powMode}${token ? '-token' : ''}`;
+  const stageTag = stage === '3b' ? '3b-' : '';
+  const suffix = `${stageTag}${program}-${powMode}${token ? '-token' : ''}`;
   const cacheName = `l1plonk-smoke-${suffix}-${ctxBytesHex.slice(0, 12)}`;
   const defaultDir = path.join(os.tmpdir(), cacheName);
-  const auditCacheDir = path.resolve(__dirname, '../../../../work/stage4/onchain-audit/tmp', cacheName);
-  const readDir = (d) => ({
-    proofBytes: fs.readFileSync(path.join(d, 'outer_proof.bin')),
-    pubStmtBytes: fs.readFileSync(path.join(d, 'pub_stmt.bin')),
-    proofDir: d,
-  });
+  const auditCacheDir = stage === '3a'
+    ? path.resolve(__dirname, '../../../../work/stage4/onchain-audit/tmp', cacheName)
+    : null;
+  const readDir = (d) => {
+    const rtJsonPath = path.join(d, 'rt_pre.json');
+    const rtPreHex = fs.existsSync(rtJsonPath)
+      ? JSON.parse(fs.readFileSync(rtJsonPath, 'utf8')).rt_pre
+      : null;
+    return {
+      proofBytes: fs.readFileSync(path.join(d, 'outer_proof.bin')),
+      pubStmtBytes: fs.readFileSync(path.join(d, 'pub_stmt.bin')),
+      rtPreHex,
+      proofDir: d,
+    };
+  };
 
   for (const d of [explicitProofDir, defaultDir, auditCacheDir]) {
     if (!d) continue;
@@ -661,18 +687,19 @@ function loadOrGenerateProofForProgram(program, mode, token, ctxBytesHex, explic
 
   ensureProverBuilt();
   fs.mkdirSync(defaultDir, {recursive: true});
-  console.log(`Generating ${isProd ? '128.21b production (pow=28)' : 'fast dev8 (pow=8)'} L1_PLONK proof (--program ${program}) -> ${defaultDir}...`);
+  const subCmd = stage === '3b' ? 'prove-3b' : 'prove-1hop';
+  console.log(`Generating ${isProd ? '128.21b production (pow=28)' : 'fast dev8 (pow=8)'} Stage ${stage.toUpperCase()} L1_PLONK proof (--program ${program}) -> ${defaultDir}...`);
   const t0 = performance.now();
   execFileSync(PROVER_BIN, [
-    'prove-1hop', '--program', program, '--pow', powMode, '--ctx', ctxBytesHex, '--out', defaultDir,
+    subCmd, '--program', program, '--pow', powMode, '--ctx', ctxBytesHex, '--out', defaultDir,
   ], {stdio: 'inherit'});
   const dt = ((performance.now() - t0) / 1000).toFixed(2);
-  console.log(`L1_PLONK 1-hop proof generated in ${dt}s.`);
+  console.log(`L1_PLONK Stage ${stage.toUpperCase()} proof generated in ${dt}s.`);
   return {...readDir(defaultDir), cached: false};
 }
 
 function loadOrGenerateProof(opts, ctxBytesHex) {
-  return loadOrGenerateProofForProgram(opts.program, opts.mode, opts.token, ctxBytesHex, opts.proofDir);
+  return loadOrGenerateProofForProgram(opts.stage, opts.program, opts.mode, opts.token, ctxBytesHex, opts.proofDir);
 }
 
 function rebaseSpendTx(built, fundingTxid, fundingOutputs) {
@@ -843,11 +870,27 @@ async function main() {
   const isProd = opts.mode === 'prod';
   const cfg = isProd ? PLONK_PROD_CFG : PLONK_DEV8_CFG;
   const loaded = loadOrGenerateProof(opts, ctxBytesHex);
-  const otherProgram = opts.program === 'rollup' ? 'fib' : 'rollup';
-  const loadedOther = loadOrGenerateProofForProgram(otherProgram, opts.mode, opts.token, ctxBytesHex);
+  const otherProgram = opts.stage === '3b'
+    ? (opts.program === 'sha256' ? 'rust_sha256' : 'sha256')
+    : (opts.program === 'rollup' ? 'fib' : 'rollup');
+  const loadedOther = loadOrGenerateProofForProgram(opts.stage, otherProgram, opts.mode, opts.token, ctxBytesHex);
 
-  const progHashHex = opts.program === 'fib' ? PROG_HASH_FIB_HEX : PROG_HASH_ROLLUP_HEX;
-  const prog = buildProgram(cfg, {progHash: progHashHex});
+  if (opts.stage === '3b') {
+    if (!loaded.rtPreHex || !loadedOther.rtPreHex) {
+      throw new Error('Stage 3b requires rt_pre.json in both proof directories!');
+    }
+    if (loaded.rtPreHex !== loadedOther.rtPreHex) {
+      throw new Error(`Stage 3b universal RT_PRE mismatch: ${opts.program}=${loaded.rtPreHex} vs ${otherProgram}=${loadedOther.rtPreHex}`);
+    }
+  }
+
+  const progHashHex = opts.stage === '3b'
+    ? bytesToHex(loaded.pubStmtBytes.subarray(0, 40))
+    : (opts.program === 'fib' ? PROG_HASH_FIB_HEX : PROG_HASH_ROLLUP_HEX);
+  const prog = buildProgram(cfg, {
+    progHash: progHashHex,
+    ...(opts.stage === '3b' ? {rtPre: loaded.rtPreHex} : {}),
+  });
   const built = buildSpendTx(prog, loaded.proofBytes, loaded.pubStmtBytes, outputs);
   const builtCrossProg = buildSpendTx(prog, loadedOther.proofBytes, loadedOther.pubStmtBytes, outputs, {allowProgHashMismatch: true});
   const crossLabel = `100% valid ${otherProgram}.elf proof vs ${opts.program}.elf-pinned R`;
@@ -860,13 +903,18 @@ async function main() {
   const score = built.txBytes + prog.locking.length * N_INPUTS;
 
   console.log('========================================================================');
-  console.log('1-Hop L0a (RV32IM) -> L1_PLONK BCHN Regtest Smoke Check');
+  console.log(opts.stage === '3b'
+    ? 'Stage 3B Direct 1-Hop L0b (8K RV32IM 1-Tree, Non-ZK) -> L1_PLONK BCHN Smoke'
+    : '1-Hop L0a (RV32IM) -> L1_PLONK BCHN Regtest Smoke Check');
   console.log('========================================================================');
-  console.log(`Program      : ${opts.program} | ${isProd ? '128.21b prod conservative [BCIKS20] Johnson (pow=28)' : 'fast dev8 PoW (pow=8)'}${opts.token ? ' + CashToken NFT/FT' : ''}`);
+  const modeDesc = opts.stage === '3b'
+    ? (isProd ? '128.21b prod Verifiable Compute (Non-ZK, pow=28)' : 'fast dev8 Verifiable Compute (Non-ZK, pow=8)')
+    : (isProd ? '128.21b prod conservative [BCIKS20] Johnson (pow=28)' : 'fast dev8 PoW (pow=8)');
+  console.log(`Program      : ${opts.program} (stage=${opts.stage}) | ${modeDesc}${opts.token ? ' + CashToken NFT/FT' : ''}`);
   console.log(`Proof dir    : ${loaded.proofDir} (${loaded.proofBytes.length.toLocaleString()} B outer, ${loaded.cached ? 'cached' : 'fresh'})`);
   console.log(`PROG_HASH    : ${prog.progHashHex} (pinned in R!)`);
   console.log(`RT_PRE       : ${prog.rtPreHex}`);
-  console.log(`Locking R    : ${prog.locking.length} B bare P2S (limit 201 B) | h0=${bytesToHex(prog.h0).slice(0, 16)}... (UNIVERSAL blob1)`);
+  console.log(`Locking R    : ${prog.locking.length} B bare P2S (limit 201 B) | h0=${bytesToHex(prog.h0)} (UNIVERSAL blob1, ${prog.codeCoreBlob.length} B)`);
   console.log(`Code blobs   : CODE_CORE=${prog.codeCoreBlob.length} B + GKR4=${prog.blobs.gkr4.length} B + L1_PLONK_AIR=${prog.blobs.air.length} B`);
   console.log(`Spending tx  : ${built.txBytes.toLocaleString()} B (limit 100,000 B) | score=${score.toLocaleString()} B | inputs=${N_INPUTS}`);
   console.log(`Fee          : ${feeSats.toLocaleString()} sats (${feeRate.toFixed(3)} sat/B, floor 1.000 sat/B; in=${inSats.toLocaleString()}, out=${outSats.toLocaleString()})`);
@@ -938,7 +986,7 @@ async function main() {
     const tokFlag = opts.token ? ' --token' : '';
     console.log(`\nDRY-RUN PASS: funding + honest (${rebased.txBytes} B, maxOp=${stdSummary.maxOpPct.toFixed(2)}%) ACCEPTED, ${rej}/${tampers.length} tampers REJECTED.`);
     console.log('\nRun live against unmodified BCHN:');
-    console.log(`  BCHN_BIN=~/BCH-infra/bchn/bin node ${path.relative(process.cwd(), fileURLToPath(import.meta.url))} --program ${opts.program} ${modeFlag}${tokFlag}`);
+    console.log(`  BCHN_BIN=~/BCH-infra/bchn/bin node ${path.relative(process.cwd(), fileURLToPath(import.meta.url))} --stage ${opts.stage} --program ${opts.program} ${modeFlag}${tokFlag}`);
     return;
   }
 

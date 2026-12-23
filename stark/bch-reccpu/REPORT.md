@@ -1,8 +1,12 @@
-# Stage 3 v2.1 (`L1_PLONK` / `bch-reccpu`) — Hardened 1-Tx `96.0 KB` Fund-Guarding Post-Quantum Universal RISC-V Verifier on Bitcoin Cash (BCH-2026)
+# Stage 3 v2.1 & Stage 3B Phase 1 (`L1_PLONK` / `bch-reccpu`) — Hardened 1-Tx `96.0 KB` Fund-Guarding Post-Quantum Universal RISC-V Verifier on Bitcoin Cash (BCH-2026)
 
-**Status:** **PASSED — 100% Verified End-to-End on Live Unmodified Bitcoin Cash Node `v29.2.0-07576013c` + All 4 Strict `libauth` BCH-2026 VMs (Fund-Guarding `PROG_HASH_GL16` Pinned in `R`, `4,014 B` Headroom Under `100 KB`)**
+**Status:** **PASSED — 100% Verified End-to-End on Live Unmodified Bitcoin Cash Node `v29.2.0-07576013c` + All 4 Strict `libauth` BCH-2026 VMs (Fund-Guarding `PROG_HASH_GL16` Pinned in `R`, `4,014 B` Headroom Under `100 KB`, Now Settling Compiled C & Safe Rust `#![no_std]` Binaries up to `6,144` Cycles!)**
 
-This report records our hardened **128-bit provably sound (`128.21` bits conservative `[BCIKS20]` Johnson, `pow <= 28`), Full-ZK, fund-guarding universal RISC-V (`RV32IM`) ELF32 recursive STARK** settling **real compiled C binaries** (`rollup_transfer.elf` at 390 cycles and `fibonacci.elf` at 77 cycles, with **0 ELF bytes on chain**) natively in **ONE SINGLE standard Bitcoin Cash (BCH-2026) transaction (`95,986 B <= 100,000 B` — `4,014 B` of real byte headroom)** across **`11` inputs**, accepted by default mempool policy, mined, and block-connected single-threaded in **`22.53–25.23 ms`** on unmodified **Bitcoin Cash Node `v29.2.0-07576013c`** — with **zero `TCAT` chaining**, **zero dummy padding**, **zero malleability** (`sizeConstant: true`), **on-chain `PROG_HASH_GL16` pinning** in a single **`120 B <= 201 B` bare-P2S locking script `R`** (while keeping `blob1` 100% universal across all guest ELFs), and **on-chain `exit_code == 0` enforcement**.
+This report records our hardened **128-bit provably sound (`128.21` bits conservative `[BCIKS20]` Johnson, `pow <= 28`), fund-guarding universal RISC-V (`RV32IM`) ELF32 recursive STARK** settling **real compiled C and safe Rust `#![no_std]` binaries** with **0 ELF bytes on chain** natively in **ONE SINGLE standard Bitcoin Cash (BCH-2026) transaction (`95,986 B <= 100,000 B` — `4,014 B` of real byte headroom)** across **`11` inputs** on unmodified **Bitcoin Cash Node `v29.2.0-07576013c`** — with **zero `TCAT` chaining**, **zero dummy padding**, **zero malleability** (`sizeConstant: true`), **on-chain `PROG_HASH_GL16` pinning** in a single **`120 B <= 201 B` bare-P2S locking script `R`** (while keeping `blob1` 100% universal across all guest ELFs), and **on-chain `exit_code == 0` enforcement**.
+
+Two inner guest modes share the **100% identical, byte-frozen `95,986 B` on-chain `L1_PLONK` CashVM verifier (`onchain/tx.mjs`)**:
+1. **Stage 3B Phase 1 (`L0B_1TREE_LB9_2R`, up to `6,144` cycles — Verifiable Compute, Non-ZK, `128.212 b`):** Settles real compiled C FIPS 180-4 SHA-256 (`sha256_preimage.elf`, `4,810` cycles), compiled safe Rust `#![no_std]` SHA-256 (`rust_sha256.elf`, `5,267` cycles), and compiled safe Rust `#![no_std]` 4-account/4-transfer rollup batches (`rust_rollup_compact.elf`, `1,539` cycles) in **`19.14–20.37 ms`** median single-thread block connect on unmodified BCHN `v29.2.0` (`11/11` live tampers rejected, incl. cross-program attacks).
+2. **Stage 3a / v2.1 (`L0A_M16`, up to `447` cycles — Full B1–B3 Zero-Knowledge, `128.21 b`):** Settles compiled C `rollup_transfer.elf` (`390` cycles) and `fibonacci.elf` (`77` cycles) with full witness hiding in **`22.53–25.23 ms`** on unmodified BCHN `v29.2.0` (`11/11` live tampers rejected).
 
 ---
 
@@ -107,7 +111,45 @@ node onchain/encode.mjs --prod --program rollup
 # 3. Full kernel parity + 4-VM E2E matrix (20/20) + 55 adversarial tampers (55/55, incl. 2/2 cross-program)
 node onchain/test-tx.mjs
 
-# 4. Live unmodified Bitcoin Cash Node v29.2.0 regtest smoke checks (1-tx 95,986 B + 11 live tampers incl. cross-program)
+# 4. Live unmodified Bitcoin Cash Node v29.2.0 regtest smoke checks — Stage 3a (447-cycle Full-ZK)
 BCHN_BIN=~/BCH-infra/bchn/bin node onchain/node-smoke.mjs --program rollup --prod --token --reps 5
 BCHN_BIN=~/BCH-infra/bchn/bin node onchain/node-smoke.mjs --program fib    --prod --token --reps 5
+
+# 5. Live unmodified Bitcoin Cash Node v29.2.0 regtest smoke checks — Stage 3B Phase 1 (6,144-cycle C & safe Rust #![no_std], Verifiable Compute Non-ZK)
+BCHN_BIN=~/BCH-infra/bchn/bin node onchain/node-smoke.mjs --stage 3b --program sha256              --prod --token --reps 5
+BCHN_BIN=~/BCH-infra/bchn/bin node onchain/node-smoke.mjs --stage 3b --program rust_sha256         --prod --token --reps 5
+BCHN_BIN=~/BCH-infra/bchn/bin node onchain/node-smoke.mjs --stage 3b --program rust_rollup_compact --prod --token --reps 5
 ```
+
+---
+
+## 6. Stage 3B Phase 1: `6,144`-Cycle Compiled C & Safe Rust `#![no_std]` Settlement (Same `95,986 B` On-Chain Verifier)
+
+Stage 3B Phase 1 breaks the `447`-cycle ceiling nearly **14×** (to **`6,144` execution cycles**, `MAX_ROM = 1,024`, `MAX_INIT = 1,024`) while leaving **`prover/src/l1_plonk.rs`, `prover/src/outer_whir_plonk.rs`, `prover/src/l1_plonk_l0a.rs`, and `onchain/tx.mjs` 100% byte-for-byte unchanged (`0 B` on-chain growth!)**.
+
+### Architecture & Honest Privacy Classification
+- **Inner Prover (`L0B_1TREE_LB9_2R`, `8,192 × 64`, `m0 = 19`, Verifiable Compute / Non-ZK):**
+  - Execution window `rows 0..6,143` (`6,144` RV32IM cycles) + deterministic `512 × 4 = 2,048`-row in-trace `DM-GL16` boot-hash window (`rows 6,144..8,191`, `is_boot = x[12] * x[11]`), eliminating both `ELF_STREAM` and a separate `Tree_elf` Merkle tree.
+  - Row `6,144` (`eq_first_boot`) initializes **capacity lanes `st[11..16] = [DOMAIN_ELF_META, pc_init, elf_max_addr, n_elf_init, 0]`** with rate lanes `st[0..11] = 0` before adding Block-0's `RATE = 11` payload into `st[0..11]` (making additive metadata/ROM cancellation mathematically impossible), hashes all `1,024` ROM + `1,024` RAM init entries across `512` `DM-GL16` permutations, and enforces `t_b[0..5] == PROG_HASH_GL16` on row `8,191`.
+  - Adds **`SYSCALL_READ_CTX`** (`ctx[0..4] < 2^56` range-checked & split into 8 `u32` words on `READ_PUB` slots `8..15`) and **`forbid_trap = true`** (`fsys * s1 == 0`, rejecting `UNIMP`/`EBREAK`).
+  - 2-round 3-ary `DM-GL16` WHIR: `m0 = 19, lb0 = 10, K = [6, 5], ds = [2], ood = [1], Q = [22, 16], fp = qp = [28, 28], mf = 8` (`a_final[256]`), `cap_d3 = 2` (`cap0[6]` & `cap1[8]` folded up to `rt0`/`rt1` via in-circuit `compress3`, `caps = [0, 0]`, `1,153` verifier perms).
+  - **`whir_bits.py` (`zk = False`, `multifold_conservative = True`, `pow <= 28`):** inner `130.9800 b` (`r1_fold_pg`) + outer `L1_PLONK_32K` `128.4413 b` + `2^-188` `fin_sc` batching = **`128.212 bits >= 128.00 bits`** E2E conservative `[BCIKS20]` Johnson.
+  - **Honest Privacy Note:** Because `m0 = 19` omits `X_0` trace doubling to fit directly inside the unchanged `32,768`-row `L1_PLONK_32K` circuit (`31,309 / 32,768` prod rows = `95.5%`, `+1,459` spare rows), Stage 3B Phase 1 is **public verifiable compute (Non-ZK)** — ideal for Layer-2 validity rollups, bridges, and verifiable C/Rust software, not private witnesses. Stage 3a (`L0a`, `447` cycles) remains **Full B1–B3 Zero-Knowledge**, and full-ZK multi-thousand-cycle proving is targeted via off-chain folding in Phase 2 / Stage 5.
+- **Universal On-Chain Artifacts (100% Bit-Identical Across All 3 Binaries):**
+  - Universal `RT_PRE`: `0b2dfce01baa2210e0214a6b5bbe0cc42c4b59fe13e52c4452c9e872f74a56d0`
+  - Universal `blob1` (`6,817 B`, `h0 = SHA256(blob1)`): `559e8c952a296aded7e840d5eaf1de81f1c740156012cf6bed74e4aae9574cb2`
+
+### Live Unmodified Bitcoin Cash Node `v29.2.0-07576013c` Results (`--stage 3b --prod --token --reps 5`)
+
+| Guest ELF (`guests/` & `guests-rs/`) | Lang / Shape | Prod Prove (`pow=28`) | Pinned `PROG_HASH_GL16` (in `120 B` `R`) | Tx Size (`11` in) | `bchStdPatched` Max Op | BCHN `par=1` Block Connect (`5/5` median) | Live Tampers (Policy + Consensus) | Regtest Spending `txid` |
+|---|---|---:|---|---:|---:|---:|---|---|
+| **`sha256_preimage.elf`** | Compiled C (`4,810` cyc, `225` ROM, `289` init) | `60.13 s` | `f8b2ad09534ce262...` | **`95,986 B`** | `91.36%` | **`19.14 ms`** (`19.06–20.50 ms`) | **`11/11` REJECTED** (incl. `rust_sha256` cross-ELF) | `4f306b9e0d4569c7...` |
+| **`rust_sha256.elf`** | Safe `#![no_std]` Rust (`5,267` cyc, `296` ROM, `360` init) | `79.14 s` | `046596e11fef5405...` | **`95,986 B`** | `91.85%` | **`20.37 ms`** (`19.28–20.84 ms`) | **`11/11` REJECTED** (incl. `sha256` cross-ELF) | `a9b97f1220b58ead...` |
+| **`rust_rollup_compact.elf`** | Safe `#![no_std]` Rust 4-acct/4-tx (`1,539` cyc, `372` ROM/init) | `85.97 s` | `402b0a58b7891d94...` | **`95,986 B`** | `90.95%` | **`20.12 ms`** (`19.46–20.14 ms`) | **`11/11` REJECTED** (incl. `sha256` cross-ELF) | `20f593769f127771...` |
+
+### Internal 2-Critic Adversarial Code Review & Regression Coverage
+Before finalizing Stage 3B Phase 1, two independent internal audit passes checked `rv32im_air.rs`, `inner_rv32im.rs`, `l1_plonk_l0b.rs`, `guests-rs/`, `main.rs`, and `node-smoke.mjs`, catching and closing:
+1. **Block-0 metadata capacity-lane separation:** Moved `[DOMAIN_ELF_META, pc_init, elf_max_addr, n_elf_init, 0]` from rate lanes `st[0..4]` to capacity lanes `st[11..16]` and added wrap-free range checks (`elf_max_addr < 2^32`, `n_elf_init <= 1,024`), defeating additive Block-0 cancellation exploits (`test_boot_hash_block0_capacity_defeats_exploits_a_and_b`).
+2. **Honest Non-ZK labeling:** Removed dead pseudo-ZK blinding machinery from `m0 = 19` (reclaiming `+256` cycles and `+1,182` spare `L1_PLONK_32K` rows) and labeled `L0B_1TREE_LB9_2R` explicitly as Non-ZK verifiable compute.
+3. **Circuit & CLI hardening:** Pinned all 8 trailing zero-pad lanes of `io_hash_gl16` to `b.zero`, bounded top limbs in 6-limb `dev8` PoW checks (`1 <= bits <= 8`), and threaded `--ctx` into emulation before trace generation.
+4. **Full suite:** `25/25` Rust unit & integration tests (`cargo test --release`, `0` warnings) + `55/55` `test-tx.mjs` tampers + `33/33` live BCHN `v29.2.0` tampers across all 3 binaries PASS. *(Still awaiting independent external human audit.)*

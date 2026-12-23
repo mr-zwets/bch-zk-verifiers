@@ -1,0 +1,35 @@
+[package]
+name = "bch-reccpu-guests-rs"
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+description = "Idiomatic #![no_std] Rust RV32IM guest programs for BCH-RecCPU"
+
+[features]
+default = []
+compact = []
+
+[lib]
+name = "bch_reccpu_guests_rs"
+path = "src/lib.rs"
+
+[[bin]]
+name = "rust_sha256"
+path = "src/bin/rust_sha256.rs"
+test = false
+bench = false
+
+[[bin]]
+name = "rust_rollup_batch"
+path = "src/bin/rust_rollup_batch.rs"
+test = false
+bench = false
+
+[profile.release]
+opt-level = "z"
+lto = "fat"
+codegen-units = 1
+panic = "abort"
+overflow-checks = false
+debug-assertions = false
+strip = "none"

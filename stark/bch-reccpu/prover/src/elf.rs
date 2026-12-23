@@ -181,4 +181,10 @@ impl ElfImage {
             .map_err(|e| format!("Failed to read ELF {}: {}", path.display(), e))?;
         Self::parse(&bytes)
     }
+
+    /// Maximum 4-byte aligned word address present in `init_words` (`0` if empty).
+    #[inline]
+    pub fn elf_max_addr(&self) -> u32 {
+        self.init_words.keys().next_back().copied().unwrap_or(0)
+    }
 }

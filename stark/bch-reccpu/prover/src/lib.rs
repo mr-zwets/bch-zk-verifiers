@@ -10,6 +10,9 @@ pub mod gkr4_logup;
 pub mod inner_rv32im;
 pub mod l1_plonk;
 pub mod l1_plonk_l0a;
+pub mod l1_plonk_l0b;
+// Preserved for Stage 3B Phase 2 multi-chunk binary-tree IVC (`WCPU-128` + `l1_plonk_wcpu128`):
+pub mod l1_plonk_wcpu128;
 pub mod merkle;
 pub mod outer_gkr4;
 pub mod outer_whir;
@@ -19,3 +22,7 @@ pub mod reccpu_asm;
 pub mod reccpu_isa;
 pub mod rv32im_air;
 pub mod sha256;
+// Preserved for Stage 3B Phase 2 multi-chunk binary-tree IVC:
+pub mod wcpu128_air;
+pub mod wcpu128_isa;
+pub mod wcpu128_prover;
