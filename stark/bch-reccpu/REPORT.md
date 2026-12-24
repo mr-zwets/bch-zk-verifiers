@@ -16,7 +16,7 @@ Two inner guest modes use the same on-chain source and script template (`onchain
 - Whoever relies on a locking script must recompute `PROG_HASH_GL16` from the ELF with the reference loader (`ElfImage::parse` + `from_elf_and_io`). The circuit binds the hashed data but does not check that entries are sorted, distinct, aligned, decoded correctly and `u32`; the loader provides this and refuses overlapping segments. The same holds for the I/O hash.
 - Usable limits: Stage 3a 447 cycles; Stage 3B 6,143 cycles including the final `ECALL`, 1,024 ROM words, 1,024 initial words, 6,111 further RAM words above the ELF with gaps of at most 65,536 words. Code is fixed at load time.
 - The `55/55` named offline tampers use Stage 3a proofs; for Stage 3B every pushed item (`37`) is changed once offline, plus the 11 node cases per program. Tampers edit finished transactions; the encoder verifies a proof before encoding, so defective proofs do not reach the scripts in these tests.
-- Circuit tests: 29 changed proofs or statements for Stage 3B and 24 for Stage 3a are rejected by the compiled constraints themselves, with the trace builder's own checks switched off. They cover every proof field the circuit reads at least once, not every constraint.
+- Circuit tests: 29 changed proofs or statements for Stage 3B and 24 for Stage 3a are rejected by the compiled constraints themselves, with the trace builder's own checks switched off. They cover most kinds of proof field the circuit reads, not every field and not every constraint.
 - `rust_rollup_compact.elf` is a small demo: 4 accounts, a non-cryptographic state root and no signatures.
 - The `wcpu128` files are not used by this verifier.
 - The Stage 3a circuit has no constraint for `EBREAK`/`UNIMP`, so `from_elf_and_io` refuses programs that contain them in that mode. Someone who computes a Stage 3a program hash with other software must apply the same rule. Stage 3B forbids them in the circuit.
@@ -49,7 +49,7 @@ Two inner guest modes use the same on-chain source and script template (`onchain
 2. **Zero-Duplication Unsharded 4-Tree Merkle Multiproofs (`-2,272 B`) & 11-Input Collapse:**
    - Extending post-order DFS `MERKLE_PRUNED` by 1 byte (`SWAP -> ROT ROT`) enables seamless 2-buffer sibling streaming (`sibsA || sibsB`) across two inputs with zero sibling duplication (`HFN_UNPACK_SIBS2` verifies exact fixed lengths and all-zero padding tails across both buffers, preserving `sizeConstant: true` and `0 B` malleability).
    - Eliminated sharding duplication across all 4 trees (`Tree_w`: `452 -> 431` sibs = `-672 B`; `Tree_pre`: `452 -> 431` sibs = `-672 B`; `Tree1`: `336 -> 320` sibs = `-512 B`; `Tree2`: `263 -> 250` sibs = `-416 B`) and consolidated all 21 `Tree_pre` leaves onto a single input (`IN 6`), collapsing the transaction from `12` inputs to **`11` inputs**.
-3. **CashVM Code & `SHARED` Compaction (`-1,197 B`):**
+3. **CashVM Code & `SHARED` Compaction (`-1,198 B`):**
    - Removed redundant `rtW`, `rt1`, `rt2` (`96 B`, read directly from `IN 0`'s `proofHead` via `HFN_READ_RT`) and `betaPre` (`24 B`, kept local on altstack in `IN 0`) from `SHARED` (`1,765 B -> 1,645 B`).
    - Added compact `looped8` `FINAL_EVAL(128)` (`456 B -> 134 B`), extracted shared `HFN_READ_END` / `HFN_READ_FIRST` / `HFN_ADD_SHARD` / `HFN_VERIFY_Q` / `HFN_PUSH_YBI` / `HFN_SLICE_LEAVES` / `HFN_HASH_LEAVES` helpers, and relaxed non-inner-loop freeze sets in `blob1` (`7,778 B -> 6,816 B`) and `blob_air` (`4,643 B -> 4,527 B`).
 

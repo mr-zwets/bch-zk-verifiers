@@ -660,9 +660,6 @@ function loadOrGenerateProofForProgram(stage, program, mode, token, ctxBytesHex,
   const suffix = `${stageTag}${program}-${powMode}${token ? '-token' : ''}`;
   const cacheName = `l1plonk-smoke-${suffix}-${ctxBytesHex.slice(0, 12)}`;
   const defaultDir = path.join(os.tmpdir(), cacheName);
-  const auditCacheDir = stage === '3a'
-    ? path.resolve(__dirname, '../../../../work/stage4/onchain-audit/tmp', cacheName)
-    : null;
   const readDir = (d) => {
     const rtJsonPath = path.join(d, 'rt_pre.json');
     const rtPreHex = fs.existsSync(rtJsonPath)
@@ -676,7 +673,7 @@ function loadOrGenerateProofForProgram(stage, program, mode, token, ctxBytesHex,
     };
   };
 
-  for (const d of [explicitProofDir, defaultDir, auditCacheDir]) {
+  for (const d of [explicitProofDir, defaultDir]) {
     if (!d) continue;
     if (fs.existsSync(path.join(d, 'outer_proof.bin')) && fs.existsSync(path.join(d, 'pub_stmt.bin'))) {
       const pubStmt = fs.readFileSync(path.join(d, 'pub_stmt.bin'));

@@ -1365,7 +1365,6 @@ impl L1PlonkBuilder {
     }
 }
 
-/// Direct row-by-row AIR + 4-frac GKR-LogUp + `gkr4_cashvm.mjs` bridge verification of an `L1PlonkTrace`.
 /// Rows whose own constraints fail (tests only; does not include the lookup sum).
 #[cfg(test)]
 pub(crate) fn failing_rows(trace: &L1PlonkTrace) -> Vec<usize> {
@@ -1381,6 +1380,7 @@ pub(crate) fn failing_rows(trace: &L1PlonkTrace) -> Vec<usize> {
         .collect()
 }
 
+/// Direct row-by-row AIR + 4-frac GKR-LogUp + `gkr4_cashvm.mjs` bridge verification of an `L1PlonkTrace`.
 pub fn verify_l1_plonk_trace_direct(trace: &L1PlonkTrace) -> Result<(), String> {
     if trace.w_rows.len() != L1P_N_ROWS || trace.p_rows.len() != L1P_N_ROWS {
         return Err("wrong row count".into());

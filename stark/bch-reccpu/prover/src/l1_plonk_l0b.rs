@@ -3612,7 +3612,7 @@ mod tests {
         p14.mid_ood_y[0] = p14.mid_ood_y[0].add(EF::ONE);
         must_fail("mid_ood_y_0", p14, good_s.clone());
 
-        // 15..29: the remaining proof fields the circuit reads
+        // 15..29: further proof fields the circuit reads
         let ef1 = |x: &mut EF| *x = x.add(EF::ONE);
         type Change<'a> = (&'a str, Box<dyn Fn(&mut InnerRv32Proof) + 'a>);
         let more: Vec<Change> = vec![
