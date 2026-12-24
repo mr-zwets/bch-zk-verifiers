@@ -13,11 +13,12 @@ Two inner guest modes use the same on-chain source and script template (`onchain
 - All node runs are on a local regtest network. No independent review has been done; the security-level figures are calculated (protocol error only, hash digest not included) and unreviewed.
 - The script checks which program ran, exit code 0, the proof, and the binding to the transaction outputs. It does **not** compare the program's I/O counts or I/O hash with expected values, and it does not restrict the outputs. The contract using it must do that; this prototype is not ready to guard funds.
 - `R` requires exactly 11 inputs with the same script, so no separate vault or fee input can join the transaction.
-- Whoever relies on a locking script must recompute `PROG_HASH_GL16` from the ELF with the reference loader (`ElfImage::parse` + `from_elf_and_io`). The circuit binds the hashed data but does not check that entries are sorted, distinct, aligned, decoded correctly and `u32`; the loader provides this. The same holds for the I/O hash.
+- Whoever relies on a locking script must recompute `PROG_HASH_GL16` from the ELF with the reference loader (`ElfImage::parse` + `from_elf_and_io`). The circuit binds the hashed data but does not check that entries are sorted, distinct, aligned, decoded correctly and `u32`; the loader provides this, except that it accepts overlapping segments. The same holds for the I/O hash.
 - Usable limits: Stage 3a 447 cycles; Stage 3B 6,143 cycles including the final `ECALL`, 1,024 ROM words, 1,024 initial words, 6,111 further RAM words above the ELF with gaps of at most 65,536 words. Code is fixed at load time.
 - The `55/55` offline tampers use Stage 3a proofs; Stage 3B transactions are covered by the 11 node cases per program. Tampers edit finished transactions; the encoder verifies a proof before encoding, so defective proofs do not reach the scripts in these tests. The 14 Stage 3B circuit tamper cases stop in the trace builder and do not exercise the compiled constraints.
 - `rust_rollup_compact.elf` is a small demo: 4 accounts, a non-cryptographic state root and no signatures.
 - The `wcpu128` files are not used by this verifier.
+- Open findings: the Stage 3a circuit has no constraint that forbids `EBREAK`/`UNIMP` (Stage 3B has it; none of the shipped programs contains these instructions), and the script does not range-check `sigma_shift_pre`.
 
 ---
 
@@ -32,7 +33,7 @@ Two inner guest modes use the same on-chain source and script template (`onchain
 | **Total CashVM Verifier Code** | `69.2 KB` | `13,232 B` (`7,778 + 811 + 4,643`) | **`12,155 B`** (`6,817 + 811 + 4,527 B`) | **`-1,077 B`** |
 | **Merkle Sibling Payload (4 Trees)** | — | `48,096 B` (2-shard/tree) | **`45,824 B`** (unsharded 0-dup!) | **`-2,272 B`** |
 | **Bare-P2S Locking Bytecode (`R`)** | `3 × 70 B` (unpinned) | `1 × 70 B` (unpinned!) | **`1 × 120 B`** (`<= 201 B`, **pins `PROG_HASH_GL16`**!) | **Program-pinned** |
-| **Same `blob1` for every ELF of one mode** | No | Yes | **Yes** (`h0` bit-identical for all ELFs!) | 1 audited `blob1` for all |
+| **Same `blob1` for every ELF of one mode** | No | Yes | **Yes** (`h0` bit-identical for all ELFs!) | 1 `blob1` per mode |
 | **`exit_code == 0` Enforced On-Chain** | No | No | **Yes** (`ROLE_HEAD` checks `pub96[48..52] == 0`) | Closes error-exit bypass |
 | **Dummy Padding / Malleability** | `0 B / 0 B` | `0 B / 0 B` (`sizeConstant: true`) | **`0 B / 0 B`** (`sizeConstant: true`) | Zero malleability |
 | **Conservative `[BCIKS20]` Johnson** | `128.63 bits` | `128.21 bits` | **`128.21 bits`** (`pow <= 28`, Full B1–B3 ZK) | Unchanged (`>= 128.00 b`) |
@@ -41,7 +42,7 @@ Two inner guest modes use the same on-chain source and script template (`onchain
 1. **On-Chain `PROG_HASH_GL16` Pinning in `R` (`120 B <= 201 B`) + `exit_code == 0`:**
    - Every covenant UTXO pins its exact 40-byte `PROG_HASH_GL16` directly in `R` via one single `EQUALVERIFY` against `IN 0` push 0 (`0 INPUTBYTECODE 42 SPLIT DROP <0x4c 0x60 || PROG_HASH_GL16> EQUALVERIFY`).
    - Because `R` also verifies `TXINPUTCOUNT == 11` and `UTXOBYTECODE == ACTIVEBYTECODE` on all 11 inputs, **no proof of any other RISC-V program can spend the UTXO** (verified live on unmodified BCHN `v29.2.0`: a 100% valid `fibonacci.elf` proof is rejected against `rollup_transfer.elf`-pinned UTXOs under both mempool policy and block consensus, and vice versa!).
-   - **`blob1` (`CODE_CORE`, `6,817 B`) remains 100% universal** across all `RV32IM` guest ELFs — one audited `blob1` (`h0`) serves every program while each covenant UTXO only changes its 40-byte `PROG_HASH_GL16` inside `R`.
+   - **`blob1` (`CODE_CORE`, `6,817 B`) is the same** for all guest ELFs of one mode — one `blob1` (`h0`) per mode serves every program while each covenant UTXO only changes its 40-byte `PROG_HASH_GL16` inside `R`.
    - `ROLE_HEAD` (`IN 0`) additionally enforces `pub96[48..52] == 0x00000000` (`exit_code == 0`), preventing failed guest executions from settling.
 2. **Zero-Duplication Unsharded 4-Tree Merkle Multiproofs (`-2,272 B`) & 11-Input Collapse:**
    - Extending post-order DFS `MERKLE_PRUNED` by 1 byte (`SWAP -> ROT ROT`) enables seamless 2-buffer sibling streaming (`sibsA || sibsB`) across two inputs with zero sibling duplication (`HFN_UNPACK_SIBS2` verifies exact fixed lengths and all-zero padding tails across both buffers, preserving `sizeConstant: true` and `0 B` malleability).
@@ -102,7 +103,7 @@ Two inner guest modes use the same on-chain source and script template (`onchain
 | Artifact | Bytes | SHA-256 / Notes |
 |---|---:|---|
 | `R.hex` (`rollup`) | `120 B` | Bare-P2S locking script (`<= 201 B`) pinning `PROG_HASH_GL16` (`b482a5539baf7951...`) + universal `h0` |
-| `blob1.hex` (`CODE_CORE`) | `6,817 B` | `86027825c51684eb11db156a58302644b2bf17c404c69798a33c75c86b18d3f5` (**100% UNIVERSAL across all ELFs!**) |
+| `blob1.hex` (`CODE_CORE`) | `6,817 B` | `86027825c51684eb11db156a58302644b2bf17c404c69798a33c75c86b18d3f5` (Stage 3a; the same for all its ELFs) |
 | `blob_gkr4.hex` (`GKR4`) | `811 B` | `f8671d09ee027384c39e464c4b25ae748cea55a8e282d5bbf42852198682e56e` |
 | `blob_air.hex` (`L1_PLONK_AIR`) | `4,527 B` | `612befed9e5b7d46a3e62d14bf10657a7b5b156d36cc258a2e25176e70bae0d9` |
 
@@ -126,7 +127,7 @@ node onchain/test-tx.mjs
 BCHN_BIN=~/BCH-infra/bchn/bin node onchain/node-smoke.mjs --program rollup --prod --token --reps 5
 BCHN_BIN=~/BCH-infra/bchn/bin node onchain/node-smoke.mjs --program fib    --prod --token --reps 5
 
-# 5. Live unmodified Bitcoin Cash Node v29.2.0 regtest smoke checks — Stage 3B Phase 1 (6,144-cycle C & safe Rust #![no_std], Verifiable Compute Non-ZK)
+# 5. Live unmodified Bitcoin Cash Node v29.2.0 regtest smoke checks — Stage 3B Phase 1 (up to 6,143 cycles, C & safe Rust #![no_std], Verifiable Compute Non-ZK)
 BCHN_BIN=~/BCH-infra/bchn/bin node onchain/node-smoke.mjs --stage 3b --program sha256              --prod --token --reps 5
 BCHN_BIN=~/BCH-infra/bchn/bin node onchain/node-smoke.mjs --stage 3b --program rust_sha256         --prod --token --reps 5
 BCHN_BIN=~/BCH-infra/bchn/bin node onchain/node-smoke.mjs --stage 3b --program rust_rollup_compact --prod --token --reps 5
@@ -134,18 +135,18 @@ BCHN_BIN=~/BCH-infra/bchn/bin node onchain/node-smoke.mjs --stage 3b --program r
 
 ---
 
-## 6. Stage 3B Phase 1: `6,144`-Cycle Compiled C & Safe Rust `#![no_std]` Settlement (Same `95,986 B` On-Chain Verifier)
+## 6. Stage 3B Phase 1: Compiled C & Safe Rust `#![no_std]` Settlement (Same Verifier Design, `95,986 B`)
 
 Stage 3B Phase 1 breaks the `447`-cycle ceiling nearly **14×** (to **`6,143` execution cycles**, in `6,144` rows, `MAX_ROM = 1,024`, `MAX_INIT = 1,024`) while leaving **`prover/src/l1_plonk.rs`, `prover/src/outer_whir_plonk.rs`, `prover/src/l1_plonk_l0a.rs`, and `onchain/tx.mjs` 100% byte-for-byte unchanged (`0 B` on-chain growth!)**.
 
 ### Architecture & Honest Privacy Classification
 - **Inner Prover (`L0B_1TREE_LB9_2R`, `8,192 × 64`, `m0 = 19`, Verifiable Compute / Non-ZK):**
-  - Execution window `rows 0..6,143` (`6,144` RV32IM cycles) + deterministic `512 × 4 = 2,048`-row in-trace `DM-GL16` boot-hash window (`rows 6,144..8,191`, `is_boot = x[12] * x[11]`), eliminating both `ELF_STREAM` and a separate `Tree_elf` Merkle tree.
+  - Execution window `rows 0..6,143` (`6,144` rows, at most `6,143` cycles) + deterministic `512 × 4 = 2,048`-row in-trace `DM-GL16` boot-hash window (`rows 6,144..8,191`, `is_boot = x[12] * x[11]`), eliminating both `ELF_STREAM` and a separate `Tree_elf` Merkle tree.
   - Row `6,144` (`eq_first_boot`) initializes **capacity lanes `st[11..16] = [DOMAIN_ELF_META, pc_init, elf_max_addr, n_elf_init, 0]`** with rate lanes `st[0..11] = 0` before adding Block-0's `RATE = 11` payload into `st[0..11]` (making additive metadata/ROM cancellation mathematically impossible), hashes all `1,024` ROM + `1,024` RAM init entries across `512` `DM-GL16` permutations, and enforces `t_b[0..5] == PROG_HASH_GL16` on row `8,191`.
   - Adds **`SYSCALL_READ_CTX`** (`ctx[0..4] < 2^56` range-checked & split into 8 `u32` words on `READ_PUB` slots `8..15`) and **`forbid_trap = true`** (`fsys * s1 == 0`, rejecting `UNIMP`/`EBREAK`).
   - 2-round 3-ary `DM-GL16` WHIR: `m0 = 19, lb0 = 10, K = [6, 5], ds = [2], ood = [1], Q = [22, 16], fp = qp = [28, 28], mf = 8` (`a_final[256]`), `cap_d3 = 2` (`cap0[6]` & `cap1[8]` folded up to `rt0`/`rt1` via in-circuit `compress3`, `caps = [0, 0]`, `1,153` verifier perms).
   - **`whir_bits.py` (`zk = False`, `multifold_conservative = True`, `pow <= 28`):** inner `130.9800 b` (`r1_fold_pg`) + outer `L1_PLONK_32K` `128.4413 b` + `2^-188` `fin_sc` batching = **`128.212 bits >= 128.00 bits`** E2E conservative `[BCIKS20]` Johnson.
-  - **Honest Privacy Note:** Because `m0 = 19` omits `X_0` trace doubling to fit directly inside the unchanged `32,768`-row `L1_PLONK_32K` circuit (`31,309 / 32,768` prod rows = `95.5%`, `+1,459` spare rows), Stage 3B Phase 1 is **public verifiable compute (Non-ZK)** — ideal for Layer-2 validity rollups, bridges, and verifiable C/Rust software, not private witnesses. Stage 3a (`L0a`, `447` cycles) remains **Full B1–B3 Zero-Knowledge**, and full-ZK multi-thousand-cycle proving is targeted via off-chain folding in Phase 2 / Stage 5.
+  - **Honest Privacy Note:** Because `m0 = 19` omits `X_0` trace doubling to fit directly inside the unchanged `32,768`-row `L1_PLONK_32K` circuit (`31,309 / 32,768` prod rows = `95.5%`, `+1,459` spare rows), Stage 3B Phase 1 is **public verifiable compute (Non-ZK)** — ideal for Layer-2 validity rollups, bridges, and verifiable C/Rust software, not private witnesses. Stage 3a (`L0a`, `447` cycles) remains **Full B1–B3 Zero-Knowledge**.
 - **Universal On-Chain Artifacts (100% Bit-Identical Across All 3 Binaries):**
   - Universal `RT_PRE`: `0b2dfce01baa2210e0214a6b5bbe0cc42c4b59fe13e52c4452c9e872f74a56d0`
   - Universal `blob1` (`6,817 B`, `h0 = SHA256(blob1)`): `559e8c952a296aded7e840d5eaf1de81f1c740156012cf6bed74e4aae9574cb2`
@@ -163,4 +164,4 @@ Before finalizing Stage 3B Phase 1, two independent internal audit passes checke
 1. **Block-0 metadata capacity-lane separation:** Moved `[DOMAIN_ELF_META, pc_init, elf_max_addr, n_elf_init, 0]` from rate lanes `st[0..4]` to capacity lanes `st[11..16]` and added wrap-free range checks (`elf_max_addr < 2^32`, `n_elf_init <= 1,024`), defeating additive Block-0 cancellation exploits (`test_boot_hash_block0_capacity_defeats_exploits_a_and_b`).
 2. **Honest Non-ZK labeling:** Removed dead pseudo-ZK blinding machinery from `m0 = 19` (reclaiming `+256` cycles and `+1,182` spare `L1_PLONK_32K` rows) and labeled `L0B_1TREE_LB9_2R` explicitly as Non-ZK verifiable compute.
 3. **Circuit & CLI hardening:** Pinned all 8 trailing zero-pad lanes of `io_hash_gl16` to `b.zero`, bounded top limbs in 6-limb `dev8` PoW checks (`1 <= bits <= 8`), and threaded `--ctx` into emulation before trace generation.
-4. **Full suite:** `25/25` Rust unit & integration tests (`cargo test --release`, `0` warnings) + `55/55` `test-tx.mjs` tampers + `33/33` live BCHN `v29.2.0` tampers across all 3 binaries PASS. *(Still awaiting independent external human audit.)*
+4. **Full suite:** `25/25` Rust unit & integration tests (`cargo test --release`, `0` warnings) + `55/55` `test-tx.mjs` tampers (Stage 3a proofs) + `33/33` live BCHN `v29.2.0` tampers across all 3 binaries PASS. *(No independent review yet.)*
