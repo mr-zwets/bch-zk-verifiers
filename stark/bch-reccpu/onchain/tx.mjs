@@ -6,7 +6,7 @@
 //   - Reuses 100% bit-exact Gate 0a `gkr4_cashvm.mjs` (`logLeaves = 15`, `7,344 B` proof)
 //   - Full 160-constraint `L1_PLONK` AIR + 4-frac GKR-LogUp leaf (`l1_plonk_air_cashvm.mjs`)
 //   - Immutable universal `RT_PRE` + 100% universal `blob1` (`CODE_CORE`) shared by ALL `L0a` guest ELFs
-//   - Fund-guarding on-chain `PROG_HASH_GL16` (`40 B`) pinned directly in bare-P2S `R` (`120 B <= 201 B`)
+//   - On-chain `PROG_HASH_GL16` (`40 B`) pinned directly in bare-P2S `R` (`120 B <= 201 B`)
 //     + `exit_code == 0` enforced in `ROLE_HEAD` + CashToken NFT+FT `CTX` bound into `PubStmtBytes[96..128]`
 //   - `0 B` dummy padding, `0 B` malleability, `sizeConstant: true` (worst-case unsharded `maxSibs` layout!)
 //
