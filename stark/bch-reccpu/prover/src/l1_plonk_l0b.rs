@@ -35,7 +35,7 @@ use crate::gkr4_logup::GKR4_DEG;
 use crate::inner_rv32im::{
     InnerRv32Proof, InnerWhirConfig, PubStmtBytes, MAX_PUB_IN, MAX_PUB_OUT,
 };
-use crate::l1_plonk::{L1PlonkBuilder, L1PlonkTrace, Wire3, L1P_N_ROWS};
+use crate::l1_plonk::{host_checks, L1PlonkBuilder, L1PlonkTrace, Wire3, L1P_N_ROWS};
 use crate::l1_plonk_l0a::{pack_pub_stmt_16, DOMAIN_IO_PUB};
 use crate::rv32im_air::{
     InnerProfile, PublicStatement, C_A0, C_B0, C_DT1_HI, C_DT2_HI, C_DTD_HI, C_FIN_TS, C_FIN_VAL,
@@ -3261,7 +3261,7 @@ pub fn build_l0b_l1_plonk_trace(
     let mut pow_batch = Vec::with_capacity(tr.deferred_pows.len());
     for (st0_w, bits) in tr.deferred_pows {
         let st0_val = b.val_f(st0_w).0;
-        if (st0_val & ((1u64 << bits) - 1)) != 0 {
+        if host_checks() && (st0_val & ((1u64 << bits) - 1)) != 0 {
             return Err(format!("L0B_1TREE_LB9_2R PoW check failed (bits={})", bits));
         }
         let pow_idx = k.pow_scales.iter().position(|(bt, _, _, _, _, _)| *bt == bits).unwrap();
@@ -3339,12 +3339,12 @@ pub fn build_l0b_l1_plonk_trace(
         let lane_val = b.val_f(lane_w).0;
         let idx_val = b.val_f(idx_w).0;
         let mask = (1u64 << tree_h) - 1;
-        if idx_val != (lane_val & mask) {
+        if host_checks() && idx_val != (lane_val & mask) {
             return Err(format!("L0b query idx mismatch: {} != {}", idx_val, lane_val & mask));
         }
         let top_val = lane_val >> tree_h;
         let hi_q_val = top_val >> 11;
-        if hi_q_val == max_hi_u64[kind] {
+        if host_checks() && hi_q_val == max_hi_u64[kind] {
             return Err("wrap-free query lane top guard triggered".into());
         }
         let idx_l2 = if kind == 0 {
@@ -3440,7 +3440,9 @@ pub fn build_l0b_l1_plonk_trace(
 mod tests {
     use super::*;
     use crate::inner_rv32im::{load_guest_instance, prove_inner_rv32, verify_inner_rv32, ProofDefect};
-    use crate::l1_plonk::{pub_stmt_16_to_bytes, verify_l1_plonk_trace_direct, L1P_N_COLS_P};
+    use crate::l1_plonk::{
+        failing_rows, pub_stmt_16_to_bytes, verify_l1_plonk_trace_direct, with_record_only, L1P_N_COLS_P,
+    };
     use crate::outer_whir_plonk::{prove_outer_plonk, verify_outer_plonk, OuterPlonkConfig};
     use std::time::Instant;
 
@@ -3514,6 +3516,7 @@ mod tests {
 
         // 14 Adversarial mutations on `L0B_1TREE_LB9_2R` proof/statement -> ALL must fail in L1_PLONK_32K!
         let (good_p, good_s) = saved_sha256.unwrap();
+        let good_p_rows = first_p_rows.as_ref().unwrap();
         let must_fail = |name: &str, p: InnerRv32Proof, s: PublicStatement| {
             let res = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                 let (tr, _) = build_l0b_l1_plonk_trace(&p, &s, &cfg_l0)?;
@@ -3525,6 +3528,18 @@ mod tests {
                 Ok(Ok(())) => false,
             };
             assert!(failed, "ADVERSARIAL TAMPER '{}' UNEXPECTEDLY PASSED!", name);
+
+            // Again with the builder's own value checks off, so the circuit constraints decide.
+            let (tr, bd) = with_record_only(|| build_l0b_l1_plonk_trace(&p, &s, &cfg_l0))
+                .unwrap_or_else(|e| panic!("{name}: builder stopped before the circuit check: {e}"));
+            assert_eq!(&tr.p_rows, good_p_rows, "{name}: circuit layout changed");
+            assert!(verify_l1_plonk_trace_direct(&tr).is_err(), "{name}: accepted by the circuit constraints");
+            let rows = failing_rows(&tr);
+            let ends = [bd.after_consts, bd.after_pub_io, bd.after_transcript, bd.after_air_zc, bd.after_whir, bd.after_phase5];
+            let per_phase: Vec<usize> = (0..6)
+                .map(|i| rows.iter().filter(|&&r| r < ends[i] && (i == 0 || r >= ends[i - 1])).count())
+                .collect();
+            eprintln!("[L0b circuit] {name:<16} rejected, failing rows [const pub transcript air whir pow/query] = {per_phase:?}");
         };
 
         // 1. Wrong PROG_HASH_GL16
@@ -3597,6 +3612,32 @@ mod tests {
         p14.mid_ood_y[0] = p14.mid_ood_y[0].add(EF::ONE);
         must_fail("mid_ood_y_0", p14, good_s.clone());
 
-        eprintln!("[L0b-1tree->L1_32K] ALL 3 ELFs bit-identical universal RT_PRE + 14/14 tampers REJECTED!");
+        // 15..29: the remaining proof fields the circuit reads
+        let ef1 = |x: &mut EF| *x = x.add(EF::ONE);
+        type Change<'a> = (&'a str, Box<dyn Fn(&mut InnerRv32Proof) + 'a>);
+        let more: Vec<Change> = vec![
+            ("gkr4_output", Box::new(|p| ef1(&mut p.gkr4.pl0))),
+            ("gkr4_sumcheck", Box::new(|p| ef1(&mut p.gkr4.layers[0].sc_polys[0][0]))),
+            ("gkr4_children", Box::new(|p| ef1(&mut p.gkr4.layers[0].children[0]))),
+            ("zc_sc", Box::new(|p| ef1(&mut p.zc_sc[0][0]))),
+            ("zc_sc_deg9_hi", Box::new(|p| ef1(&mut p.zc_sc_deg9_hi.as_mut().unwrap()[0]))),
+            ("col_eval", Box::new(|p| ef1(&mut p.col_eval[0]))),
+            ("next_eval", Box::new(|p| ef1(&mut p.next_eval[0]))),
+            ("next_eval_boot", Box::new(|p| ef1(&mut p.next_eval_boot_hi.as_mut().unwrap()[0]))),
+            ("sh_sc", Box::new(|p| ef1(&mut p.sh_sc[0][0]))),
+            ("sigma_shift", Box::new(|p| ef1(&mut p.sigma_shift))),
+            ("round_sc", Box::new(|p| ef1(&mut p.round_sc[0][0][0]))),
+            ("query_pow", Box::new(|p| p.round_query_pow[0] ^= 1)),
+            ("fin_sc", Box::new(|p| ef1(&mut p.fin_sc[0][0]))),
+            ("tree0_sib", Box::new(|p| p.tree0_openings[0].sibs[0][0][0] = p.tree0_openings[0].sibs[0][0][0].add(F::ONE))),
+            ("tree1_leaf", Box::new(|p| ef1(&mut p.tree_ef_openings[0][0].leaf[0]))),
+        ];
+        for (name, change) in &more {
+            let mut p = good_p.clone();
+            change(&mut p);
+            must_fail(name, p, good_s.clone());
+        }
+
+        eprintln!("[L0b-1tree->L1_32K] 3 ELFs share one RT_PRE; 29/29 changed proofs rejected by builder and circuit");
     }
 }

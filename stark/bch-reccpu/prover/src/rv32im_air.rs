@@ -869,6 +869,12 @@ impl PublicStatement {
         let mut rom = Vec::with_capacity(elf.code_words.len());
         for (&pc, &instr) in &elf.code_words {
             let dec = decode_rv32im(instr)?;
+            if dec.op == Op::Trap && !profile.forbid_trap() {
+                return Err(format!(
+                    "EBREAK/UNIMP at 0x{:08x}: profile {} has no constraint for trap instructions",
+                    pc, profile.name
+                ));
+            }
             rom.push(RomEntry::from_decoded(pc, dec));
         }
         assert!(rom.len() <= profile.n_exec(), "ROM {} > n_exec {}", rom.len(), profile.n_exec());

@@ -32,13 +32,12 @@ import {
   buildProgram, buildSpendTx, headOffsetsPlonk,
   N_INPUTS, INPUT_LABELS, RT_PRE_PROD_HEX,
   PROG_HASH_ROLLUP_HEX, PROG_HASH_FIB_HEX,
+  PROG_HASH_3B_HEX, RT_PRE_3B_PROD_HEX,
 } from './tx.mjs';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const PROVER_BIN = path.resolve(__dirname, '../prover/target/release/bch-reccpu-prover');
-const FIXTURES_DIR = fs.existsSync('/tmp/l1plonk_out')
-  ? '/tmp/l1plonk_out'
-  : path.resolve(__dirname, '../../../../work/stage4/onchain-audit/fixtures');
+const FIXTURES_DIR = path.join(__dirname, 'fixtures');
 
 const u64le = (v) => {
   const b = new Uint8Array(8);
@@ -237,6 +236,19 @@ for (const [label, vals, a0, a1, a2, leafIdx] of [
   console.log(`  [PASS] FOLD_T0_BASE_K3 (${label.padEnd(6)})      : bit-exact (op=${r.opCost.toLocaleString()})`);
 }
 
+// 1c-bis. UNP_PK_CANON (used for sigma_shift_pre and GKR values): accepts limbs up to P-1, refuses P
+for (let limb = 0; limb < 3; limb++) {
+  for (const [v, ok] of [[P - 1n, true], [P, false]]) {
+    const enc = Uint8Array.from(Buffer.concat([0, 1, 2].map((i) => u64le(i === limb ? v : 5n))));
+    const lock = asm(-1, 'DEFINE', -1, 'INVOKE', idOf(HFN_M21.UNP_PK_CANON), 'INVOKE', 'DROP', 'DEPTH', 'NOT', 'VERIFY', 1);
+    for (const vm of ['bchStdPatched', 'bchConsPatched']) {
+      const r = evaluate(vm, lock, pushes([enc, testCoreRaw]));
+      assert.equal(r.accepted, ok, `UNP_PK_CANON limb ${limb} = ${v}: ${r.error}`);
+    }
+  }
+}
+console.log('  [PASS] UNP_PK_CANON                : accepts P-1, refuses P, on each limb');
+
 // 1d. EVAL_W0_PLONK + PACK_FP_128 + FINAL_EVAL_128(looped8) + GKR4(logLeaves=15) on real fib_prod proof!
 const fibProdProof = fs.readFileSync(path.join(FIXTURES_DIR, 'fib_prod', 'outer_proof.bin'));
 const fibProdPub = fs.readFileSync(path.join(FIXTURES_DIR, 'fib_prod', 'pub_stmt.bin'));
@@ -326,7 +338,10 @@ const liveCtx = ctxOf(liveOutputs);
 const liveCtxBytesHex = hex(liveCtx.bytes);
 
 // Check/generate cached live CashToken-CTX dev8 proof so we test 100% unmodified ctxCode() + all 7 CTX tampers!
-const liveProofDir = path.join(os.tmpdir(), `l1plonk-test-live-ctx-${liveCtxBytesHex.slice(0, 12)}`);
+const liveFixture = path.join(FIXTURES_DIR, 'fib_dev8_live_ctx');
+const liveProofDir = hex(fs.readFileSync(path.join(liveFixture, 'pub_stmt.bin')).subarray(96, 128)) === liveCtxBytesHex
+  ? liveFixture
+  : path.join(os.tmpdir(), `l1plonk-test-live-ctx-${liveCtxBytesHex.slice(0, 12)}`);
 if (!fs.existsSync(path.join(liveProofDir, 'outer_proof.bin')) ||
     hex(fs.readFileSync(path.join(liveProofDir, 'pub_stmt.bin')).subarray(96, 128)) !== liveCtxBytesHex) {
   fs.mkdirSync(liveProofDir, {recursive: true});
@@ -351,18 +366,28 @@ const e2eCases = [
     progHash: PROG_HASH_FIB_HEX,
     liveCtx: true,
   },
+  {
+    name: 'sha256_3b_prod',
+    dir: path.join(FIXTURES_DIR, 'sha256_3b_prod'),
+    cfg: PLONK_PROD_CFG,
+    progHash: PROG_HASH_3B_HEX.sha256,
+    rtPre: RT_PRE_3B_PROD_HEX,
+    liveCtx: false,
+  },
 ];
 
 let totalVmChecks = 0;
 let builtFibProd = null;
 let builtRollupProd = null;
 let builtLiveCtx = null;
+let built3b = null;
 
 for (const tc of e2eCases) {
   const proof = fs.readFileSync(path.join(tc.dir, 'outer_proof.bin'));
   const pub = fs.readFileSync(path.join(tc.dir, 'pub_stmt.bin'));
   const prog = buildProgram(tc.cfg, {
     progHash: tc.progHash,
+    ...(tc.rtPre ? {rtPre: tc.rtPre} : {}),
     ...(tc.liveCtx ? {} : {testStaticCtx: pub.subarray(96, 128)}),
   });
   const built = buildSpendTx(prog, proof, pub, liveOutputs);
@@ -405,6 +430,7 @@ for (const tc of e2eCases) {
   }
   if (tc.name === 'fib_prod') builtFibProd = {prog, built, proof, pub};
   if (tc.name === 'rollup_prod') builtRollupProd = {prog, built, proof, pub};
+  if (tc.name === 'sha256_3b_prod') built3b = {prog, built, proof, pub};
   if (tc.name === 'fib_dev8_LIVE_TOKEN_CTX') builtLiveCtx = {prog, built, proof, pub};
 }
 
@@ -413,6 +439,29 @@ for (const tc of e2eCases) {
   const liveProdBuilt = buildSpendTx(prodProgFib, builtFibProd.proof, builtFibProd.pub, liveOutputs);
   assert.ok(liveProdBuilt.txBytes <= 96_000, `LIVE-CTX prod tx ${liveProdBuilt.txBytes} B > 96,000 B!`);
   console.log(`  [SIZE CHECK]   fib_prod (LIVE ctxCode)    tx=${String(liveProdBuilt.txBytes).padStart(6)} B  R=${prodProgFib.locking.length} B  blob1=${prodProgFib.codeCoreBlob.length} B  blob_air=${prodProgFib.blobs.air.length} B (headroom=${100_000 - liveProdBuilt.txBytes} B)`);
+}
+
+// Optional pin of the whole public statement (program, entry point, exit code, input/output hash) in R
+for (const [name, b, rtPre] of [['fib_prod', builtFibProd, undefined], ['sha256_3b_prod', built3b, RT_PRE_3B_PROD_HEX]]) {
+  const stmt96 = Uint8Array.from(b.pub.subarray(0, 96));
+  const opts = {progHash: stmt96.subarray(0, 40), ...(rtPre ? {rtPre} : {}), testStaticCtx: b.pub.subarray(96, 128)};
+  const pinned = buildProgram(PLONK_PROD_CFG, {...opts, pinnedStatement: stmt96});
+  assert.equal(hex(pinned.h0), hex(b.prog.h0), `${name}: pinning the statement must not change blob1`);
+  assert.ok(pinned.locking.length <= 201, `${name}: pinned R=${pinned.locking.length} B > 201 B`);
+  const tx = buildSpendTx(pinned, b.proof, b.pub, liveOutputs);
+  for (const vm of ALL_4_VMS) assert.equal(evalTxAllInputs(vm, tx).accepted, true, `${name}: pinned statement refused on ${vm}`);
+  // R pinned to other inputs/outputs, another entry point or another exit code must refuse this proof
+  for (const off of [40, 48, 56, 95]) {
+    const other = buildProgram(PLONK_PROD_CFG, {...opts, pinnedStatement: flipByte(stmt96, off)});
+    const res = evalTxAllInputs('bchStdPatched', buildSpendTx(other, b.proof, b.pub, liveOutputs));
+    assert.equal(res.accepted, false, `${name}: proof accepted for a different pinned statement (byte ${off})`);
+  }
+  console.log(`  [PASS] pinned statement (${name}): R=${pinned.locking.length} B, tx=${tx.txBytes} B, same blob1; 4 other statements refused`);
+}
+function flipByte(buf, i) {
+  const out = Uint8Array.from(buf);
+  out[i] ^= 1;
+  return out;
 }
 
 // =========================================================================
@@ -626,6 +675,19 @@ for (const tc of tampers) {
   rejectedCount++;
   console.log(`  [REJECTED] ${tc.name.padEnd(58)} -> ${failedIns}`);
 }
+
+// Stage 3B: change one byte in every pushed item of every input
+let items3b = 0;
+for (let i = 0; i < N_INPUTS; i++) {
+  for (let j = 0; j < built3b.built.items[i].length; j++) {
+    const tx = mutateItem(built3b.built, i, j, (b) => flipBit(b, b.length >> 1));
+    for (const vm of ['bchStdPatched', 'bchConsPatched']) {
+      assert.equal(evalTxAllInputs(vm, tx).accepted, false, `Stage 3B: changed item accepted (IN ${i} push ${j}) on ${vm}`);
+    }
+    items3b++;
+  }
+}
+console.log(`  [REJECTED] Stage 3B: ${items3b}/${items3b} pushed items, one changed byte each`);
 
 console.log('\n========================================================================');
 console.log(`ALL L1_PLONK TESTS PASSED!`);

@@ -1,4 +1,5 @@
 {
+  "stage": "3a",
   "profile": "prod",
   "program": "rollup",
   "progHashHex": "b482a5539baf795190d11c10d95aadfd9d4e0c2100bba61581a70a4ab766268f6e2c6778107c8b35",
@@ -40,11 +41,11 @@
   "codeCore": {
     "file": "blob1.hex",
     "universalAcrossElfs": true,
-    "bytes": 6817,
-    "rawBytes": 9110,
-    "savedBytes": 2293,
+    "bytes": 6816,
+    "rawBytes": 9076,
+    "savedBytes": 2260,
     "outlinesAdded": 55,
-    "sha256": "86027825c51684eb11db156a58302644b2bf17c404c69798a33c75c86b18d3f5"
+    "sha256": "3f31332770f907f02bc847e984aebb3e38c3d960c9cb02ee23114b69db0bbb62"
   },
   "blobs": {
     "gkr4": {

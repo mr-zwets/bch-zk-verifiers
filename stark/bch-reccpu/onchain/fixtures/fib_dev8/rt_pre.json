@@ -1,0 +1,13 @@
+{
+  "schema": "bch-l1plonk-32w8p-rtpre-v1",
+  "program": "fib",
+  "pow": "dev8",
+  "fold_pow": [8, 8, 8],
+  "query_pow": [8, 8, 8],
+  "domain_header_hex": "6c31706c6f6e6b33320114120a05030404020115100d07090808080808080f10",
+  "rt_pre": "f5bd204bd45e381187440955b1c22e1154c81f4bb7ddd788012ecaa8e1a2b5bc",
+  "rt_w": "2f07fa127fa64d638c5c0ad4acd6900d3ee8acbec0e4c736ef68fc52e6d1fefc",
+  "used_rows": 32168,
+  "total_rows": 32768,
+  "num_wires": 26038
+}

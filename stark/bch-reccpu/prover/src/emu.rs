@@ -218,7 +218,9 @@ pub fn decode_rv32im(instr: u32) -> Result<DecodedInstr, String> {
                 Ok(DecodedInstr { op: Op::Ecall, rd: 0, rs1: 0, rs2: 0, imm: 0, use_imm: false })
             } else if instr == 0x0010_0073 || instr == 0xc000_1073 {
                 // EBREAK (0x00100073) and UNIMP (0xc0001073): unreachable compiler trap blocks in .text.
-                // Decoded cleanly into ROM as Op::Trap, rejected on execution in emulator AND forbidden in AIR!
+                // Decoded cleanly into ROM as Op::Trap, rejected on execution in the emulator.
+                // The AIR forbids it only when `profile.forbid_trap()`; other profiles refuse such ELFs in
+                // `PublicStatement::from_elf_and_io`.
                 Ok(DecodedInstr { op: Op::Trap, rd: 0, rs1: 0, rs2: 0, imm: 0, use_imm: false })
             } else {
                 Err(format!("Unsupported SYSTEM instr 0x{:08x}", instr))

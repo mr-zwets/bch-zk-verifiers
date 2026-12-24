@@ -563,6 +563,40 @@ struct WireMeta {
     fanout: u64,
 }
 
+// Test-only: record mismatching values instead of stopping in the builder, so that
+// `verify_l1_plonk_trace_direct` (the circuit constraints) gives the verdict on a changed trace.
+#[cfg(test)]
+thread_local! {
+    static RECORD_ONLY: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// Run `f` with the builder's own value checks switched off (tests only).
+#[cfg(test)]
+pub(crate) fn with_record_only<R>(f: impl FnOnce() -> R) -> R {
+    struct Reset;
+    impl Drop for Reset {
+        fn drop(&mut self) {
+            RECORD_ONLY.with(|c| c.set(false));
+        }
+    }
+    let _reset = Reset;
+    RECORD_ONLY.with(|c| c.set(true));
+    f()
+}
+
+/// `true` outside `with_record_only`; always `true` in non-test builds.
+#[inline]
+pub(crate) fn host_checks() -> bool {
+    #[cfg(test)]
+    {
+        !RECORD_ONLY.with(|c| c.get())
+    }
+    #[cfg(not(test))]
+    {
+        true
+    }
+}
+
 /// Simultaneous circuit + witness builder for `32w + 8p` `L1_PLONK`.
 ///
 /// **Static-Topology Invariant:** `p_rows` (`Tree_pre`, `RT_PRE`) depends ONLY on the circuit
@@ -882,7 +916,9 @@ impl L1PlonkBuilder {
     #[track_caller]
     pub fn assert_ef_fma_eq(&mut self, a: Wire3, b: Wire3, c: Wire3, d: Wire3) {
         let lhs = self.val_ef(a).mul(self.val_ef(b)).add(self.val_ef(c));
-        assert_eq!(lhs, self.val_ef(d), "assert_ef_fma_eq failed: {:?} != {:?}", lhs, self.val_ef(d));
+        if host_checks() {
+            assert_eq!(lhs, self.val_ef(d), "assert_ef_fma_eq failed: {:?} != {:?}", lhs, self.val_ef(d));
+        }
         let r = self.alloc_row(true);
         set_mode_bits(&mut self.w_rows[r], &mut self.p_rows[r], MODE_EF);
         self.use_wire(r, 0, a);
@@ -937,7 +973,9 @@ impl L1PlonkBuilder {
         let vc = self.val(c);
         let vd = self.val(d);
         for t in 0..3 {
-            assert_eq!(va[t].mul(vb[t]).add(vc[t]), vd[t], "assert_lane_fma_eq failed lane {}", t);
+            if host_checks() {
+                assert_eq!(va[t].mul(vb[t]).add(vc[t]), vd[t], "assert_lane_fma_eq failed lane {}", t);
+            }
         }
         let r = self.alloc_row(true);
         set_mode_bits(&mut self.w_rows[r], &mut self.p_rows[r], MODE_LANE);
@@ -1007,8 +1045,10 @@ impl L1PlonkBuilder {
         let tgt = self.w012_u11;
         self.break_s_chain_for_b3(tgt);
         let val = self.val(w);
-        assert!(val[0].0 < L1P_U11_MAX && val[1] == F::ZERO && val[2] == F::ZERO, "range_u11 failed: {:?}", val);
-        self.u11_counts[val[0].0 as usize] += 1;
+        if host_checks() {
+            assert!(val[0].0 < L1P_U11_MAX && val[1] == F::ZERO && val[2] == F::ZERO, "range_u11 failed: {:?}", val);
+        }
+        self.u11_counts[(val[0].0 % L1P_U11_MAX) as usize] += 1;
         let r = self.alloc_row(false);
         set_mode_bits(&mut self.w_rows[r], &mut self.p_rows[r], MODE_U11);
         self.w_rows[r][0] = F(2).neg();
@@ -1130,7 +1170,9 @@ impl L1PlonkBuilder {
                 _ => v1[0],
             };
             let sel = t0.mul(ch0).add(t1.mul(ch1)).add(t2.mul(ch2));
-            assert_eq!(sel, cur[j], "dm_io_hi_merkle3 child[{}] mismatch!", j);
+            if host_checks() {
+                assert_eq!(sel, cur[j], "dm_io_hi_merkle3 child[{}] mismatch!", j);
+            }
         }
         let mut next_s = [F::ZERO; T];
         next_s[0..11].copy_from_slice(&self.cur_state[0..11]);
@@ -1324,6 +1366,21 @@ impl L1PlonkBuilder {
 }
 
 /// Direct row-by-row AIR + 4-frac GKR-LogUp + `gkr4_cashvm.mjs` bridge verification of an `L1PlonkTrace`.
+/// Rows whose own constraints fail (tests only; does not include the lookup sum).
+#[cfg(test)]
+pub(crate) fn failing_rows(trace: &L1PlonkTrace) -> Vec<usize> {
+    let alpha = EF([F(0x1234_5678_9abc_def1), F(0x0fed_cba9_8765_4321), F(0x7777_1111_2222_3333)]);
+    (0..L1P_N_ROWS)
+        .filter(|&r| {
+            let rn = (r + 1) & (L1P_N_ROWS - 1);
+            let w: [EF; L1P_N_COLS_W] = std::array::from_fn(|c| EF::from_base(trace.w_rows[r][c]));
+            let wn: [EF; L1P_N_NEXT_W] = std::array::from_fn(|c| EF::from_base(trace.w_rows[rn][c]));
+            let p: [EF; L1P_N_COLS_P] = std::array::from_fn(|c| EF::from_base(trace.p_rows[r][c]));
+            eval_l1p_air(&w, &wn, &p, EF::from_base(F((r & 0x1ff) as u64)), alpha) != EF::ZERO
+        })
+        .collect()
+}
+
 pub fn verify_l1_plonk_trace_direct(trace: &L1PlonkTrace) -> Result<(), String> {
     if trace.w_rows.len() != L1P_N_ROWS || trace.p_rows.len() != L1P_N_ROWS {
         return Err("wrong row count".into());

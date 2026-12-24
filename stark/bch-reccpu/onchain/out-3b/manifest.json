@@ -1,0 +1,64 @@
+{
+  "stage": "3b",
+  "profile": "prod",
+  "program": "sha256",
+  "progHashHex": "f8b2ad09534ce26204c1cd6600dcac5b0b4e368dd7f808fdb76b12008a51d7cd5e0ced126fdc3bb8",
+  "securityBitsConservativeJohnson": 128.21,
+  "nInputs": 11,
+  "inputLabels": [
+    "HEAD",
+    "CODE_CORE",
+    "GKR4(L=15)",
+    "L1_PLONK_AIR",
+    "TREE_W_0(8+M)",
+    "TREE_W_1(13)",
+    "TREE_PRE(21+M)",
+    "TREE1_0(6+M)",
+    "TREE1_1(10)",
+    "TREE2_0(5+M)",
+    "TREE2_1(8)"
+  ],
+  "powCfg": {
+    "foldPow": [
+      28,
+      28,
+      28
+    ],
+    "queryPow": [
+      28,
+      28,
+      28
+    ]
+  },
+  "domainHeaderHex": "6c31706c6f6e6b33320114120a05030404020115100d07091c1c1c1c1c1c0f10",
+  "rtPreHex": "0b2dfce01baa2210e0214a6b5bbe0cc42c4b59fe13e52c4452c9e872f74a56d0",
+  "locking": {
+    "file": "R.hex",
+    "bytes": 120,
+    "limitBytes": 201,
+    "pinsProgHashGl16": true
+  },
+  "codeCore": {
+    "file": "blob1.hex",
+    "universalAcrossElfs": true,
+    "bytes": 6816,
+    "rawBytes": 9076,
+    "savedBytes": 2260,
+    "outlinesAdded": 55,
+    "sha256": "110476119188070bca185f218e5d06db55eb26ce265f344272ba3ad7518f218c"
+  },
+  "blobs": {
+    "gkr4": {
+      "file": "blob_gkr4.hex",
+      "bytes": 811,
+      "rawBytes": 877,
+      "sha256": "f8671d09ee027384c39e464c4b25ae748cea55a8e282d5bbf42852198682e56e"
+    },
+    "air": {
+      "file": "blob_air.hex",
+      "bytes": 4527,
+      "rawBytes": 6153,
+      "sha256": "612befed9e5b7d46a3e62d14bf10657a7b5b156d36cc258a2e25176e70bae0d9"
+    }
+  }
+}

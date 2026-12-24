@@ -4634,6 +4634,67 @@ mod tests {
         }
     }
 
+    /// Profiles without a trap constraint must refuse programs that contain EBREAK or UNIMP.
+    #[test]
+    fn test_profiles_without_trap_constraint_refuse_trap_instructions() {
+        use crate::elf::ElfImage;
+        use std::collections::BTreeMap;
+        let elf_with = |last: u32| {
+            // addi a0,x0,0 ; addi a7,x0,0 ; ecall ; <last>
+            let words: BTreeMap<u32, u32> = [0x0000_0513u32, 0x0000_0893, 0x0000_0073, last]
+                .iter()
+                .enumerate()
+                .map(|(i, &w)| (0x1000 + 4 * i as u32, w))
+                .collect();
+            ElfImage {
+                pc_init: 0x1000,
+                segments: Vec::new(),
+                init_words: words.clone(),
+                code_words: words,
+                prog_hash: [0u8; 32],
+            }
+        };
+        let stmt = |last, profile| {
+            PublicStatement::from_elf_and_io(&elf_with(last), profile, &[], &BTreeMap::new(), 0, [F::ZERO; 4])
+        };
+        assert!(!InnerProfile::L0A_M16.forbid_trap() && InnerProfile::L0B_1TREE_LB9_2R.forbid_trap());
+        for trap in [0x0010_0073, 0xc000_1073] {
+            assert!(stmt(trap, InnerProfile::L0A_M16).is_err());
+            assert!(stmt(trap, InnerProfile::L0B_1TREE_LB9_2R).is_ok());
+        }
+        assert!(stmt(0x0000_0013, InnerProfile::L0A_M16).is_ok()); // NOP
+    }
+
+    /// The loader refuses two PT_LOAD segments that cover the same address.
+    #[test]
+    fn test_loader_refuses_overlapping_segments() {
+        use crate::elf::ElfImage;
+        let elf = |second_vaddr: u32| {
+            let mut b = vec![0u8; 52 + 2 * 32 + 8];
+            b[0..7].copy_from_slice(&[0x7f, b'E', b'L', b'F', 1, 1, 1]);
+            let mut put = |off: usize, v: &[u8]| b[off..off + v.len()].copy_from_slice(v);
+            put(16, &2u16.to_le_bytes()); // ET_EXEC
+            put(18, &243u16.to_le_bytes()); // EM_RISCV
+            put(20, &1u32.to_le_bytes());
+            put(24, &0x1000u32.to_le_bytes()); // entry
+            put(28, &52u32.to_le_bytes()); // phoff
+            put(40, &52u16.to_le_bytes());
+            put(42, &32u16.to_le_bytes());
+            put(44, &2u16.to_le_bytes());
+            for (i, vaddr) in [0x1000u32, second_vaddr].into_iter().enumerate() {
+                let words = [1u32, 116 + 4 * i as u32, vaddr, vaddr, 4, 4, 5, 4];
+                for (j, w) in words.iter().enumerate() {
+                    put(52 + 32 * i + 4 * j, &w.to_le_bytes());
+                }
+            }
+            put(116, &0x0000_0013u32.to_le_bytes());
+            put(120, &0x0000_0013u32.to_le_bytes());
+            ElfImage::parse(&b)
+        };
+        elf(0x1004).expect("adjacent segments are fine");
+        assert!(elf(0x1000).unwrap_err().contains("Overlapping"));
+    }
+
     #[test]
     fn test_syscall_read_ctx_and_unreachable_trap_and_large_rom_400() {
         use crate::elf::{ElfImage, ElfSegment, PF_R, PF_X};

@@ -27,7 +27,7 @@ use crate::gkr4_logup::GKR4_DEG;
 use crate::inner_rv32im::{
     InnerRv32Proof, InnerWhirConfig, PubStmtBytes, MAX_PUB_IN, MAX_PUB_OUT, SALT_ELEMS,
 };
-use crate::l1_plonk::{L1PlonkBuilder, L1PlonkTrace, Wire3};
+use crate::l1_plonk::{host_checks, L1PlonkBuilder, L1PlonkTrace, Wire3};
 use crate::rv32im_air::{
     InnerProfile, PublicStatement, C_A0, C_B0, C_DT1_HI, C_DT2_HI, C_DTD_HI, C_FIN_TS, C_FIN_VAL,
     C_F_ARITH, C_F_BIT, C_F_CTRL, C_F_DIV, C_F_MEM, C_F_MUL, C_F_SHIFT, C_HALTED, C_IMM, C_M_ROM,
@@ -2954,7 +2954,7 @@ pub fn build_l0a_plonk_trace(
     let mut pow_batch: Vec<PowLimbs> = Vec::with_capacity(tr.deferred_pows.len());
     for (st0_w, bits) in tr.deferred_pows {
         let st0_val = b.val_f(st0_w).0;
-        if (st0_val & ((1u64 << bits) - 1)) != 0 {
+        if host_checks() && (st0_val & ((1u64 << bits) - 1)) != 0 {
             return Err(format!("L0a PoW check failed (bits={})", bits));
         }
         let pow_idx = k
@@ -2999,12 +2999,12 @@ pub fn build_l0a_plonk_trace(
         let lane_val = b.val_f(lane_w).0;
         let idx_val = b.val_f(idx_w).0;
         let mask = (1u64 << tree_h) - 1;
-        if idx_val != (lane_val & mask) {
+        if host_checks() && idx_val != (lane_val & mask) {
             return Err(format!("query idx mismatch: {} != {}", idx_val, lane_val & mask));
         }
         let hi_val = lane_val >> tree_h;
         let max_hi = ((P - 1) >> tree_h) - 1;
-        if hi_val > max_hi {
+        if host_checks() && hi_val > max_hi {
             return Err("wrap-free query lane == P-1 guard triggered".into());
         }
         let idx_lo = b.witness_u11(idx_val & 0x7ff);
@@ -3094,7 +3094,7 @@ pub fn build_l0a_plonk_trace(
 mod tests {
     use super::*;
     use crate::inner_rv32im::{load_guest_instance, prove_inner_rv32, verify_inner_rv32, ProofDefect};
-    use crate::l1_plonk::{verify_l1_plonk_trace_direct, L1P_N_ROWS};
+    use crate::l1_plonk::{failing_rows, verify_l1_plonk_trace_direct, with_record_only, L1P_N_ROWS};
 
     #[test]
     fn test_l1_plonk_l0a_fib_and_rollup_identical_rt_pre() {
@@ -3160,5 +3160,45 @@ mod tests {
             build_l0a_plonk_trace(&bad_proof, &fib_stmt, &cfg)
         }));
         assert!(res.is_err() || res.unwrap().is_err(), "tampered inner L0a proof must be rejected!");
+
+        // 5. The same kind of change must also be rejected by the circuit constraints themselves,
+        //    with the builder's own value checks switched off.
+        let ef1 = |x: &mut EF| *x = x.add(EF::ONE);
+        type Change<'a> = (&'a str, Box<dyn Fn(&mut InnerRv32Proof, &mut PublicStatement) + 'a>);
+        let cases: Vec<Change> = vec![
+            ("prog_hash_gl16", Box::new(|_, s| s.prog_hash_gl16[0] = s.prog_hash_gl16[0].add(F::ONE))),
+            ("exit_code", Box::new(|_, s| s.exit_code ^= 1)),
+            ("ctx", Box::new(|_, s| s.ctx[0] = s.ctx[0].add(F::ONE))),
+            ("rt0_in", Box::new(|p, _| p.rt0_in[0] = p.rt0_in[0].add(F::ONE))),
+            ("mid_roots", Box::new(|p, _| p.mid_roots[0][0] = p.mid_roots[0][0].add(F::ONE))),
+            ("gkr4_sumcheck", Box::new(|p, _| ef1(&mut p.gkr4.layers[0].sc_polys[0][0]))),
+            ("gkr4_children", Box::new(|p, _| ef1(&mut p.gkr4.layers[0].children[0]))),
+            ("h_zc", Box::new(|p, _| ef1(&mut p.h_zc))),
+            ("zc_sc", Box::new(|p, _| ef1(&mut p.zc_sc[0][0]))),
+            ("v_g_zc", Box::new(|p, _| ef1(&mut p.v_g_zc))),
+            ("h_sh", Box::new(|p, _| ef1(&mut p.h_sh))),
+            ("v_g_sh", Box::new(|p, _| ef1(&mut p.v_g_sh))),
+            ("col_eval", Box::new(|p, _| ef1(&mut p.col_eval[0]))),
+            ("next_eval", Box::new(|p, _| ef1(&mut p.next_eval[0]))),
+            ("sh_sc", Box::new(|p, _| ef1(&mut p.sh_sc[0][0]))),
+            ("sigma_shift", Box::new(|p, _| ef1(&mut p.sigma_shift))),
+            ("round_sc", Box::new(|p, _| ef1(&mut p.round_sc[0][0][0]))),
+            ("fold_pow", Box::new(|p, _| p.round_fold_pow[0] ^= 1)),
+            ("query_pow", Box::new(|p, _| p.round_query_pow[0] ^= 1)),
+            ("mid_ood_y", Box::new(|p, _| ef1(&mut p.mid_ood_y[0]))),
+            ("a_final", Box::new(|p, _| ef1(&mut p.a_final[0]))),
+            ("fin_sc", Box::new(|p, _| ef1(&mut p.fin_sc[0][0]))),
+            ("tree0_leaf", Box::new(|p, _| p.tree0_openings[0].leaf[0] = p.tree0_openings[0].leaf[0].add(F::ONE))),
+            ("tree1_leaf", Box::new(|p, _| ef1(&mut p.tree_ef_openings[0][0].leaf[0]))),
+        ];
+        for (name, change) in &cases {
+            let (mut p, mut s) = (fib_proof.clone(), fib_stmt.clone());
+            change(&mut p, &mut s);
+            let (tr, _) = with_record_only(|| build_l0a_plonk_trace(&p, &s, &cfg))
+                .unwrap_or_else(|e| panic!("{name}: builder stopped before the circuit check: {e}"));
+            assert_eq!(tr.p_rows, fib_trace.p_rows, "{name}: circuit layout changed");
+            assert!(verify_l1_plonk_trace_direct(&tr).is_err(), "{name}: accepted by the circuit constraints");
+            eprintln!("[L0a circuit] {name:<16} rejected, {} failing rows", failing_rows(&tr).len());
+        }
     }
 }

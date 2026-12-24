@@ -40,6 +40,7 @@ import {
 import {
   buildProgram, buildSpendTx, N_INPUTS, INPUT_LABELS,
   PROG_HASH_ROLLUP_HEX, PROG_HASH_FIB_HEX,
+  PROG_HASH_3B_HEX, RT_PRE_3B_PROD_HEX, RT_PRE_3B_DEV8_HEX,
 } from './tx.mjs';
 import {PLONK_PROD_CFG, PLONK_DEV8_CFG} from './lib/l1_plonk_air_cashvm.mjs';
 import {ctxOf} from '../../recursive-whir/onchain/lib/ctx.mjs';
@@ -60,6 +61,7 @@ function parseArgs(argv) {
     program: null,     // default: 'rollup' for 3a, 'sha256' for 3b
     mode: 'prod',      // 'prod' (128.21b) | 'dev8' (pow=8)
     token: false,
+    pinStatement: false,
     proofDir: null,
     bchnBin: null,
     reps: 5,
@@ -72,6 +74,7 @@ function parseArgs(argv) {
     if (a === '--prod') opts.mode = 'prod';
     else if (a === '--dev8' || a === '--dev' || a === '--fast') opts.mode = 'dev8';
     else if (a === '--token') opts.token = true;
+    else if (a === '--pin-statement') opts.pinStatement = true;
     else if (a === '--dry-run') opts.dryRun = true;
     else if (a === '--keep-datadir') opts.keepDatadir = true;
     else if (a === '--help' || a === '-h') opts.help = true;
@@ -107,6 +110,7 @@ function printUsage() {
 Options:
   --stage <3a|3b>      Pipeline stage: 3a (L0a M16, default) or 3b (L0b 1-tree 8K RV32IM)
   --program <name>     Guest program: 3a=[rollup|fib], 3b=[sha256|rust_sha256|rust_rollup_compact]
+  --pin-statement      R also fixes the public inputs/outputs, entry point and exit code
   --prod               Full 128.21b conservative [BCIKS20] Johnson PoW (pow=28) [default]
   --dev8               Fast dev PoW (pow=8)
   --token              Include a real on-chain CashToken NFT+FT output in CTX
@@ -882,14 +886,25 @@ async function main() {
     if (loaded.rtPreHex !== loadedOther.rtPreHex) {
       throw new Error(`Stage 3b universal RT_PRE mismatch: ${opts.program}=${loaded.rtPreHex} vs ${otherProgram}=${loadedOther.rtPreHex}`);
     }
+    const wantRtPre = isProd ? RT_PRE_3B_PROD_HEX : RT_PRE_3B_DEV8_HEX;
+    if (loaded.rtPreHex !== wantRtPre) {
+      throw new Error(`Stage 3b RT_PRE ${loaded.rtPreHex} differs from the published ${wantRtPre} (tx.mjs)`);
+    }
+    for (const [name, l] of [[opts.program, loaded], [otherProgram, loadedOther]]) {
+      const got = bytesToHex(l.pubStmtBytes.subarray(0, 40));
+      if (got !== PROG_HASH_3B_HEX[name]) {
+        throw new Error(`Stage 3b ${name}: program hash ${got} differs from the published ${PROG_HASH_3B_HEX[name]} (tx.mjs)`);
+      }
+    }
   }
 
   const progHashHex = opts.stage === '3b'
-    ? bytesToHex(loaded.pubStmtBytes.subarray(0, 40))
+    ? PROG_HASH_3B_HEX[opts.program]
     : (opts.program === 'fib' ? PROG_HASH_FIB_HEX : PROG_HASH_ROLLUP_HEX);
   const prog = buildProgram(cfg, {
     progHash: progHashHex,
-    ...(opts.stage === '3b' ? {rtPre: loaded.rtPreHex} : {}),
+    ...(opts.stage === '3b' ? {rtPre: isProd ? RT_PRE_3B_PROD_HEX : RT_PRE_3B_DEV8_HEX} : {}),
+    ...(opts.pinStatement ? {pinnedStatement: loaded.pubStmtBytes.subarray(0, 96)} : {}),
   });
   const built = buildSpendTx(prog, loaded.proofBytes, loaded.pubStmtBytes, outputs);
   const builtCrossProg = buildSpendTx(prog, loadedOther.proofBytes, loadedOther.pubStmtBytes, outputs, {allowProgHashMismatch: true});

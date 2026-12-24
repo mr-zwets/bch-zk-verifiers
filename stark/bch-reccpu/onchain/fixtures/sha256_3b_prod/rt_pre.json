@@ -1,0 +1,16 @@
+{
+  "schema": "bch-l1plonk-32w8p-rtpre-v1",
+  "stage": "3b",
+  "inner_profile": "L0b-1tree-m19-lb10-2r",
+  "program": "sha256",
+  "prog_hash_gl16": "f8b2ad09534ce26204c1cd6600dcac5b0b4e368dd7f808fdb76b12008a51d7cd5e0ced126fdc3bb8",
+  "pow": "prod",
+  "fold_pow": [28, 28, 28],
+  "query_pow": [28, 28, 28],
+  "domain_header_hex": "6c31706c6f6e6b33320114120a05030404020115100d07091c1c1c1c1c1c0f10",
+  "rt_pre": "0b2dfce01baa2210e0214a6b5bbe0cc42c4b59fe13e52c4452c9e872f74a56d0",
+  "rt_w": "67c70567869b0c47f972916f44bac32c989603821fdb9bc6168c2bab7e98d63f",
+  "used_rows": 31309,
+  "total_rows": 32768,
+  "num_wires": 23263
+}

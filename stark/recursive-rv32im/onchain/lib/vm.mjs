@@ -2,15 +2,18 @@
 // Also loads patched @bitauth/libauth (charging OP_DEFINE body bytes as in stock BCHN 29.1.0)
 // from zk-verifier-bench/node_modules so op-cost checks match BCHN 100%.
 import fs from 'node:fs';
+import {fileURLToPath, pathToFileURL} from 'node:url';
 import {
   ConsensusBch2025, createInstructionSetBch2026, createVirtualMachine,
   createTestAuthenticationProgramBch, ripemd160, secp256k1, sha1, sha256,
 } from '@bitauth/libauth';
 
-const PATCHED_PATH = '/home/mrzwets/BCH-projects/verifier.cash/zk-verifier-bench/node_modules/@bitauth/libauth/build/index.js';
+// Expects zk-verifier-bench checked out (and installed) next to this repo, or PATCHED_LIBAUTH=<path to build/index.js>.
+const PATCHED_PATH = process.env.PATCHED_LIBAUTH
+  ?? fileURLToPath(new URL('../../../../../zk-verifier-bench/node_modules/@bitauth/libauth/build/index.js', import.meta.url));
 let patchedLibauth = null;
 if (fs.existsSync(PATCHED_PATH)) {
-  patchedLibauth = await import(PATCHED_PATH);
+  patchedLibauth = await import(pathToFileURL(PATCHED_PATH).href);
 }
 export const hasPatchedLibauth = patchedLibauth !== null;
 

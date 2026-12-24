@@ -115,7 +115,9 @@ impl ElfImage {
                     .checked_add(j)
                     .ok_or_else(|| "PT_LOAD address overflow".to_string())?;
                 let val = if j < p_filesz { data[j as usize] } else { 0u8 };
-                mem_bytes.insert(addr, val);
+                if mem_bytes.insert(addr, val).is_some() {
+                    return Err(format!("Overlapping PT_LOAD segments at 0x{:08x}", addr));
+                }
             }
 
             if (p_flags & PF_X) != 0 {

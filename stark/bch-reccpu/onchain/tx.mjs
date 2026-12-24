@@ -66,6 +66,15 @@ export const PROG_HASH_BYTES = 40;
 export const PROG_HASH_ROLLUP_HEX = 'b482a5539baf795190d11c10d95aadfd9d4e0c2100bba61581a70a4ab766268f6e2c6778107c8b35';
 export const PROG_HASH_FIB_HEX    = 'e51db4ae603b7588373c618f8a619694626d3a3ce924e457df0336483493e544321944692cebe362';
 
+// Stage 3B (8K-cycle RV32IM mode): its own `RT_PRE` and program hashes
+export const RT_PRE_3B_PROD_HEX = '0b2dfce01baa2210e0214a6b5bbe0cc42c4b59fe13e52c4452c9e872f74a56d0';
+export const RT_PRE_3B_DEV8_HEX = '0419f01f40d2141fb3376ef5ec9a5d53c45bf7950703ed6678780457ec20e4a2';
+export const PROG_HASH_3B_HEX = Object.freeze({
+  sha256: 'f8b2ad09534ce26204c1cd6600dcac5b0b4e368dd7f808fdb76b12008a51d7cd5e0ced126fdc3bb8',
+  rust_sha256: '046596e11fef540587a5706d904301f3228c12ffc00e41ec9c99599dca3f17d74855e9f0f8a81645',
+  rust_rollup_compact: '402b0a58b7891d94957dde01612c0b5de976ee72b0b9d7f0b65228dab94d50642c34d374bcd5c4fe',
+});
+
 export const N_INPUTS = 11;
 export const INPUT_LABELS = Object.freeze([
   'HEAD', 'CODE_CORE', 'GKR4(L=15)', 'L1_PLONK_AIR',
@@ -434,7 +443,7 @@ function buildRoleHead(cfg, off) {
     ...pk24To17, 2, 'PICK', HFN_M21.MULE_RAW, 'INVOKE',       // eta * sigSh
     'FROMALTSTACK', 'ADD', FN_M21.CANON17, 'INVOKE',          // wPart = sigColW + eta*sigSh
     'TOALTSTACK',                                             // alt: [aux24_w, sigColP_pk, wPart]
-    ...pk24To17, FN_M21.MULE_PK, 'INVOKE',                    // eta * sigShPre
+    HFN_M21.UNP_PK_CANON, 'INVOKE', FN_M21.MULE_PK, 'INVOKE', // eta * sigShPre (range-checked: every limb < P)
     'FROMALTSTACK', 'FROMALTSTACK', 'SWAP', 'TOALTSTACK',     // alt: [aux24_w, wPart] | [..., beta_pre, beta_pre_save, eta*sigShPre, sigColP]
     'ADD', FN_M21.CANON17, 'INVOKE',                          // pPart
     'SWAP', 'TOALTSTACK',                                     // alt: [aux24_w, wPart, beta_pre_save] | [..., beta_pre, pPart]
@@ -1022,8 +1031,14 @@ function parseProgHash(progHash) {
   return bytes;
 }
 
+/**
+ * `pinnedStatement` (optional, 96 B = `PubStmtBytes[0..96]`): also fix the program's public inputs
+ * and outputs (their hash), entry point and exit code in `R`. Without it `R` fixes only the program,
+ * and the application must check the inputs and outputs itself.
+ */
 export function buildProgram(cfg = PLONK_PROD_CFG, {
   progHash,
+  pinnedStatement = null,
   rtPre = null,
   finalEvalVariant = 'looped8',
   compact = true,
@@ -1240,7 +1255,12 @@ export function buildProgram(cfg = PLONK_PROD_CFG, {
 
   const h0 = sha256(codeCoreBlob);
   const p0 = pushPrefix(codeCoreBlob.length);
-  const progPrefix = Uint8Array.from([...pushPrefix(PUB96_BYTES), ...progHashBytes]); // 42 B: [0x4c, 0x60, PROG_HASH_GL16(40B)]
+  const pinned = pinnedStatement === null ? progHashBytes : Uint8Array.from(pinnedStatement);
+  if (pinnedStatement !== null) {
+    if (pinned.length !== PUB96_BYTES) throw new Error(`buildProgram: pinnedStatement must be ${PUB96_BYTES} bytes (got ${pinned.length})`);
+    if (Buffer.compare(pinned.subarray(0, PROG_HASH_BYTES), progHashBytes) !== 0) throw new Error('buildProgram: pinnedStatement is for a different program than progHash');
+  }
+  const progPrefix = Uint8Array.from([...pushPrefix(PUB96_BYTES), ...pinned]); // [0x4c, 0x60, PROG_HASH_GL16(40B) or all 96 B]
 
   // Single 120 B <= 201 B bare-P2S locking bytecode R shared by ALL 11 inputs:
   //   1. Fixes TXINPUTCOUNT == 11 and identical locking bytecode R across all 11 inputs.
