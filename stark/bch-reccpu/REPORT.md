@@ -242,3 +242,17 @@ Two independent internal audit passes reviewed `rv32im_air.rs`, `gkr4_logup.rs`,
 4. Coset-shifted Tree 0 (`g = 7`) and Tree 1 (`g_1 = 7^{64}`), eliminating the `0.54%` subgroup B2 annihilation case with 0 extra PLONK rows.
 5. Hardened `rust_private_pool.elf` to full 256-bit `sk`/`pk`/`cm`/`nullifier`/`merkle_root`/`tx_out_hash` + 128-bit blinds (eliminating `2^{32}` truncation attacks) and `rust_private_rollup.elf` with 128-bit per-account blinding salts.
 6. **Full suite:** `33/33` Rust tests (`0` warnings), `Δ^{10} == 0` across all 12 row variables, `32/32` Stage 5 `with_record_only` circuit tampers, `24/24` default + Stage 5 `test-tx.mjs` runs, `0 B` diff on frozen `onchain/tx.mjs` / `l1_plonk.rs` / `outer_whir_plonk.rs`, and `22/22` live BCHN `v29.2.0` tampers PASS. *(No independent external review yet.)*
+
+---
+
+## 9. Tier A CashVM Superoptimization: 10-Input Universal Verifier (`94,266 B`, `5,734 B` Headroom)
+
+With zero changes to Rust, proof format, or any universal `RT_PRE` commitment (`0 B` diff in `prover/` and `guests-rs/`), Tier A compresses the universal CashVM verifier (`onchain/tx.mjs`, `l1_plonk_air_cashvm.mjs`, `gkr4_cashvm.mjs`, `outer_kernels_m21.mjs`) from **`95,985 B` (`11` inputs, `91.55%` maxOp)** down to **`94,266 B` (`10` inputs, `89.72%` maxOp)** — expanding guaranteed Stage 4 covenant headroom under `100,000 B` by **`+42.8%`** (`4,015 B -> 5,734 B`), while keeping strict `sizeConstant: true` and `0 B` malleability:
+
+- **On-chain SHA-256 `RC_AT(idx)` (`-1,183 B`) + `blob_air` / `blob_gkr4` dedup (`-377 B`):** Generates all `154` `DM-GL16` Poseidon2 round constants on chain (`SHA256("rec3-dm-gl16-rc-v1" || u32le(idx))[0..8]` LE, `0` rejections across `0..153`, bit-exact with `dm_gl16.rs`), derives `P_PK` multiples from `CODE_CORE`'s `id=2`, and shrinks `blob_air` `4,527 B -> 3,053 B` (`-1,474 B`) and `blob_gkr4` `811 B -> 725 B` (`-86 B`).
+- **Surgical hot-loop un-outlining & `11 -> 10` input collapse:** Un-outlines `POW25` & `MK_POW` (`-808k` ops), packs `q1Unique`/`q2Unique` as 3-byte LE with `0x00`-padded `BIN2NUM` (`-29 B`), eliminates `IN 6` (`TREE_PRE`) by placing `Tree_pre` Merkle verification on `IN 7` and `Tree_pre` 21 base-K3 folds on `IN 9`, and replaces unreduced `MULE_RAW` with canonical `MULE_PK` across all leaf-accumulation loops (mathematically eliminating the `~6.7%` `CANON17` sign-bit completeness overflow on random proofs; `20/20` random-seed live-CTX proofs + `3/3` worst-case `(P-1)` tests PASS).
+- **Live unmodified BCHN `v29.2.0-07576013c` (`--prod --token --reps 5`, `par=1`, `maxscriptcachesize=0`):**
+  - Stage 3B-P2 `rust_rollup_pq_signed`: **`94,266 B`** (`10` in, `R = 120 B`), median **`19.61 ms`**, `89.68%` maxOp, `11/11` tampers REJECTED.
+  - Stage 5 `rust_private_pool` (Full ZK): **`94,266 B`** (`10` in, `R = 120 B`), median **`19.47 ms`**, `89.69%` maxOp, `11/11` tampers REJECTED.
+  - Stage 5 `rust_private_rollup` (Full ZK): **`94,266 B`** (`10` in, `R = 120 B`), median **`19.46 ms`**, `89.72%` maxOp, `11/11` tampers REJECTED.
+  - Default `test-tx.mjs`: `24/24` 4-VM runs + `56/56` tampers + `37/37` Stage 3B tampers PASS; signed off by internal CashVM security critic (`PASS`). *(No independent external review yet.)*

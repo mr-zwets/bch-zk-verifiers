@@ -32,7 +32,8 @@ import {
   buildProgram, buildSpendTx, headOffsetsPlonk,
   N_INPUTS, INPUT_LABELS, RT_PRE_PROD_HEX,
   PROG_HASH_ROLLUP_HEX, PROG_HASH_FIB_HEX,
-  PROG_HASH_3B_HEX, RT_PRE_3B_PROD_HEX,
+  PROG_HASH_3B_HEX, RT_PRE_3B_PROD_HEX, RT_PRE_3B_DEV8_HEX,
+  PROG_HASH_3B_P2_HEX, RT_PRE_3B_P2_PROD_HEX, RT_PRE_3B_P2_DEV8_HEX,
 } from './tx.mjs';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -47,10 +48,10 @@ const u64le = (v) => {
 const hex = (b) => Buffer.from(b).toString('hex');
 const fromHex = (h) => Uint8Array.from(Buffer.from(h, 'hex'));
 
-// Optional targeted CLI mode: `node onchain/test-tx.mjs --stage 5 --program private_pool|private_rollup|fib|rollup [--prod|--dev8] [--token]`
-function parseStage5Cli(argv) {
+// Optional targeted CLI mode: `node onchain/test-tx.mjs --stage 3b|3b-p2|5 --program <name> [--prod|--dev8] [--token]`
+function parseTargetedCli(argv) {
   if (!argv.includes('--stage')) return null;
-  const opts = {stage: null, program: 'private_pool', mode: 'dev8', token: false};
+  const opts = {stage: null, program: null, mode: 'dev8', token: false};
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i];
     if (a === '--stage' && i + 1 < argv.length) opts.stage = argv[++i];
@@ -60,27 +61,33 @@ function parseStage5Cli(argv) {
     else if (a === '--token') opts.token = true;
     else throw new Error(`Unknown CLI arg in test-tx.mjs: ${a}`);
   }
-  if (opts.stage !== '5') {
-    throw new Error(`test-tx.mjs targeted CLI currently supports --stage 5 (got "${opts.stage}")`);
+  const validStages = {
+    '3b':    {subCmd: 'prove-3b',    def: 'sha256',               progs: ['sha256', 'rust_sha256', 'rust_rollup_compact']},
+    '3b-p2': {subCmd: 'prove-3b-p2', def: 'rust_rollup_pq_signed', progs: ['rust_rollup_p2', 'rust_rollup_pq_signed']},
+    '5':     {subCmd: 'prove-5',     def: 'private_pool',         progs: ['private_pool', 'private_rollup', 'fib', 'rollup']},
+  };
+  const spec = validStages[opts.stage];
+  if (!spec) {
+    throw new Error(`test-tx.mjs targeted CLI supports --stage 3b | 3b-p2 | 5 (got "${opts.stage}")`);
   }
-  const valid5 = ['private_pool', 'private_rollup', 'fib', 'rollup'];
-  if (!valid5.includes(opts.program)) {
-    throw new Error(`Unsupported Stage 5 --program "${opts.program}" (expected ${valid5.join(' | ')})`);
+  if (!opts.program) opts.program = spec.def;
+  if (!spec.progs.includes(opts.program)) {
+    throw new Error(`Unsupported Stage ${opts.stage} --program "${opts.program}" (expected ${spec.progs.join(' | ')})`);
   }
-  return opts;
+  return {...opts, subCmd: spec.subCmd};
 }
 
-const stage5Cli = parseStage5Cli(process.argv.slice(2));
-if (stage5Cli) {
+const targetedCli = parseTargetedCli(process.argv.slice(2));
+if (targetedCli) {
   assert.equal(hasPatchedLibauth, true, 'Patched libauth VMs must be available!');
-  const isProd = stage5Cli.mode === 'prod';
+  const isProd = targetedCli.mode === 'prod';
   const cfg = isProd ? PLONK_PROD_CFG : PLONK_DEV8_CFG;
   const powMode = isProd ? 'prod' : 'dev8';
   const ALL_4_VMS = ['bchStdPatched', 'bchConsPatched', 'bchStd', 'bchCons'];
   const outs = [{
     lockingBytecode: fromHex('76a91411223344556677889900aabbccddeeff1122334488ac'),
     valueSatoshis: 190_000n,
-    ...(stage5Cli.token ? {
+    ...(targetedCli.token ? {
       token: {
         amount: 42_000_000n,
         category: new Uint8Array(32).fill(0x5a),
@@ -90,20 +97,27 @@ if (stage5Cli) {
   }];
   const liveCtx = ctxOf(outs);
   const liveCtxHex = hex(liveCtx.bytes);
-  const outDir = path.join(os.tmpdir(), `l1plonk-test-stage5-${stage5Cli.program}-${powMode}${stage5Cli.token ? '-token' : ''}-${liveCtxHex.slice(0, 12)}`);
+  const outDir = path.join(os.tmpdir(), `l1plonk-test-stage${targetedCli.stage}-${targetedCli.program}-${powMode}${targetedCli.token ? '-token' : ''}-${liveCtxHex.slice(0, 12)}`);
   fs.mkdirSync(outDir, {recursive: true});
   if (!fs.existsSync(path.join(outDir, 'outer_proof.bin')) ||
       !fs.existsSync(path.join(outDir, 'rt_pre.json')) ||
       hex(fs.readFileSync(path.join(outDir, 'pub_stmt.bin')).subarray(96, 128)) !== liveCtxHex) {
-    console.log(`Generating Stage 5 Full-ZK proof (${stage5Cli.program}, ${powMode}${stage5Cli.token ? ', CashToken CTX' : ''}) -> ${outDir}...`);
+    console.log(`Generating Stage ${targetedCli.stage.toUpperCase()} proof (${targetedCli.program}, ${powMode}${targetedCli.token ? ', CashToken CTX' : ''}) -> ${outDir}...`);
     execFileSync(PROVER_BIN, [
-      'prove-5', '--program', stage5Cli.program, '--pow', powMode, '--ctx', liveCtxHex, '--out', outDir,
+      targetedCli.subCmd, '--program', targetedCli.program, '--pow', powMode, '--ctx', liveCtxHex, '--out', outDir,
     ], {stdio: 'inherit'});
   }
   const proof = fs.readFileSync(path.join(outDir, 'outer_proof.bin'));
   const pub = fs.readFileSync(path.join(outDir, 'pub_stmt.bin'));
   const rtMeta = JSON.parse(fs.readFileSync(path.join(outDir, 'rt_pre.json'), 'utf8'));
   const progHashHex = hex(pub.subarray(0, 40));
+  if (targetedCli.stage === '3b') {
+    assert.equal(progHashHex, PROG_HASH_3B_HEX[targetedCli.program], 'Stage 3B PROG_HASH mismatch');
+    assert.equal(rtMeta.rt_pre, isProd ? RT_PRE_3B_PROD_HEX : RT_PRE_3B_DEV8_HEX, 'Stage 3B RT_PRE mismatch');
+  } else if (targetedCli.stage === '3b-p2') {
+    assert.equal(progHashHex, PROG_HASH_3B_P2_HEX[targetedCli.program], 'Stage 3B-P2 PROG_HASH mismatch');
+    assert.equal(rtMeta.rt_pre, isProd ? RT_PRE_3B_P2_PROD_HEX : RT_PRE_3B_P2_DEV8_HEX, 'Stage 3B-P2 RT_PRE mismatch');
+  }
   const prog = buildProgram(cfg, {progHash: progHashHex, rtPre: rtMeta.rt_pre});
   const built = buildSpendTx(prog, proof, pub, outs);
 
@@ -121,7 +135,7 @@ if (stage5Cli) {
       const r = evaluate(vmName, built.sourceOutputs[i].lockingBytecode, built.transaction.inputs[i].unlockingBytecode, {
         inputIndex: i, sourceOutputs: built.sourceOutputs, transaction: built.transaction,
       });
-      assert.equal(r.accepted, true, `Stage 5 ${stage5Cli.program} [${vmName}] IN ${i} (${INPUT_LABELS[i]}) FAILED: ${r.error}`);
+      assert.equal(r.accepted, true, `Stage ${targetedCli.stage} ${targetedCli.program} [${vmName}] IN ${i} (${INPUT_LABELS[i]}) FAILED: ${r.error}`);
       if (vmName === 'bchStdPatched') {
         const uLen = built.unl[i].length;
         const pct = (r.opCost / ((uLen + 41) * 800)) * 100;
@@ -133,12 +147,12 @@ if (stage5Cli) {
     }
   }
   console.log('========================================================================');
-  console.log(`[STAGE 5 FULL-ZK 4/4 VMs PASS] program=${stage5Cli.program} mode=${powMode}${stage5Cli.token ? ' + CashToken CTX' : ''}`);
+  console.log(`[STAGE ${targetedCli.stage.toUpperCase()} 4/4 VMs PASS] program=${targetedCli.program} mode=${powMode}${targetedCli.token ? ' + CashToken CTX' : ''}`);
   console.log(`  tx=${built.txBytes} B  R=${prog.locking.length} B  blob1=${prog.codeCoreBlob.length} B  maxUnl=${maxUnl} B  maxOp=${maxOpPct.toFixed(2)}%  totalOp=${totalOp.toLocaleString()}`);
   console.log(`  PROG_HASH=${progHashHex}`);
-  console.log(`  RT_PRE_5 =${rtMeta.rt_pre} (used_rows=${rtMeta.used_rows}/${rtMeta.total_rows})`);
+  console.log(`  RT_PRE   =${rtMeta.rt_pre}${rtMeta.used_rows !== undefined ? ` (used_rows=${rtMeta.used_rows}/${rtMeta.total_rows})` : ''}`);
 
-  // Tamper sweep: flip 1 bit in every pushed item across all 11 inputs + live CTX output tamper!
+  // Tamper sweep: flip 1 bit in every pushed item across all N_INPUTS inputs + live CTX output tamper!
   const flipB = (buf, idx) => { const c = Uint8Array.from(buf); c[idx] ^= 1; return c; };
   let itemCount = 0;
   for (let i = 0; i < N_INPUTS; i++) {
@@ -155,7 +169,7 @@ if (stage5Cli) {
           });
           if (!r.accepted) { allOk = false; break; }
         }
-        assert.equal(allOk, false, `Stage 5 tamper IN ${i} push ${j} unexpectedly accepted on ${vm}`);
+        assert.equal(allOk, false, `Stage ${targetedCli.stage} tamper IN ${i} push ${j} unexpectedly accepted on ${vm}`);
       }
       itemCount++;
     }
@@ -171,7 +185,7 @@ if (stage5Cli) {
       });
       if (!r.accepted) { allOk = false; break; }
     }
-    assert.equal(allOk, false, `Stage 5 live CTX tamper accepted on ${vm}`);
+    assert.equal(allOk, false, `Stage ${targetedCli.stage} live CTX tamper accepted on ${vm}`);
   }
   console.log(`  [REJECTED] ${itemCount}/${itemCount} pushed-item tampers + live CTX tamper rejected on bchStdPatched & bchConsPatched!`);
   console.log('========================================================================');
@@ -238,7 +252,7 @@ function buildTestCoreRaw() {
     [FN_M21.FINAL_EVAL, asm(...buildFinalEval128Ops((x) => x, 'looped8'))],
     [FN_M21.EVAL_W0_M21, asm(...buildEvalW0PlonkOps((x) => x))],
   ]);
-  const unusedBaseIds = new Set([FN_M21.SQE, FN_M21.SUBE, HFN_M21.SUB_PK, HFN_M21.ADD_PK, HFN_M21.UNP_FWD_PK]);
+  const unusedBaseIds = new Set([FN_M21.SQE, FN_M21.SUBE, HFN_M21.SUB_PK, HFN_M21.ADD_PK, HFN_M21.UNP_FWD_PK, HFN_M21.UNPF_FAST]);
   const defs = [];
   for (const d of parsed0.defs) {
     if (unusedBaseIds.has(d.id)) continue;
@@ -304,7 +318,7 @@ for (const [name] of fixtureSpecs) {
     exp48, 'EQUALVERIFY',
     'DEPTH', 'NOT', 'VERIFY', 1,
   );
-  const unl = pushes([rZcB, rLeafB, outEvalsB, chalsB, prodProg.blobs.air, new Uint8Array(2500)]);
+  const unl = pushes([rZcB, rLeafB, outEvalsB, chalsB, prodProg.blobs.air, new Uint8Array(4000)]);
   const r = runKernel(lock, unl);
   console.log(`  [PASS] L1_PLONK_AIR parity (${name.padEnd(11)}) : JS==Rust==CashVM bit-exact (op=${r.opCost.toLocaleString()})`);
 }
@@ -335,7 +349,7 @@ for (const [label, fill] of [['ALL_P_MINUS_1', P - 1n], ['ALL_ZERO', 0n], ['ALL_
     exp48, 'EQUALVERIFY',
     'DEPTH', 'NOT', 'VERIFY', 1,
   );
-  const unl = pushes([rZcB, rLeafB, outEvalsB, chalsB, prodProg.blobs.air, new Uint8Array(2500)]);
+  const unl = pushes([rZcB, rLeafB, outEvalsB, chalsB, prodProg.blobs.air, new Uint8Array(4000)]);
   const r = runKernel(lock, unl);
   console.log(`  [PASS] L1_PLONK_AIR stress (${label.padEnd(13)}) : bit-exact (op=${r.opCost.toLocaleString()})`);
 }
@@ -751,22 +765,23 @@ const tampers = [
   {name: '34. Tree_w leaf bit flip (IN 5 push 2)', tx: mutateItem(F, 5, 2, (b) => flipBit(b, 0))},
   {name: '35. Tree_w Merkle sibling A bit flip (IN 4 push 2)', tx: mutateItem(F, 4, 2, (b) => flipBit(b, 0))},
   {name: '35b. Tree_w Merkle sibling B bit flip (IN 5 push 1)', tx: mutateItem(F, 5, 1, (b) => flipBit(b, 0))},
-  {name: '36. Tree_pre leaf bit flip (IN 1 push 3)', tx: mutateItem(F, 1, 3, (b) => flipBit(b, 0))},
-  {name: '37. Tree_pre Merkle sibling A bit flip (IN 6 push 2)', tx: mutateItem(F, 6, 2, (b) => flipBit(b, 0))},
-  {name: '37b. Tree_pre Merkle sibling B bit flip (IN 10 push 0)', tx: mutateItem(F, 10, 0, (b) => flipBit(b, 0))},
+  {name: '36. Tree_pre leaf bit flip (IN 1 push 2)', tx: mutateItem(F, 1, 2, (b) => flipBit(b, 0))},
+  {name: '37. Tree_pre Merkle sibling A bit flip (IN 7 push 2)', tx: mutateItem(F, 7, 2, (b) => flipBit(b, 0))},
+  {name: '37b. Tree_pre Merkle sibling B bit flip (IN 9 push 1)', tx: mutateItem(F, 9, 1, (b) => flipBit(b, 0))},
   {name: '38. Tree1 leaf bit flip (IN 7 push 3)', tx: mutateItem(F, 7, 3, (b) => flipBit(b, 0))},
-  {name: '39. Tree1 Merkle sibling bit flip (IN 7 push 2)', tx: mutateItem(F, 7, 2, (b) => flipBit(b, 0))},
-  {name: '40. Tree2 leaf bit flip (IN 10 push 1)', tx: mutateItem(F, 10, 1, (b) => flipBit(b, 0))},
-  {name: '41. Tree2 Merkle sibling bit flip (IN 9 push 1)', tx: mutateItem(F, 9, 1, (b) => flipBit(b, 0))},
+  {name: '39. Tree1 Merkle sibling A bit flip (IN 6 push 2)', tx: mutateItem(F, 6, 2, (b) => flipBit(b, 0))},
+  {name: '39b. Tree1 Merkle sibling B bit flip (IN 8 push 2)', tx: mutateItem(F, 8, 2, (b) => flipBit(b, 0))},
+  {name: '40. Tree2 leaf bit flip (IN 9 push 2)', tx: mutateItem(F, 9, 2, (b) => flipBit(b, 0))},
+  {name: '41. Tree2 Merkle sibling bit flip (IN 8 push 1)', tx: mutateItem(F, 8, 1, (b) => flipBit(b, 0))},
 
   // --- Partial Sums, Zero-Pad Malleability, DEPTH, & TXINPUTCOUNT (10 tampers) ---
   {name: '42. AUX_OUT partial sum bit flip (IN 1 push 1)', tx: mutateItem(F, 1, 1, (b) => flipBit(b, 0))},
   {name: '43. GKR_OUT bit flip (IN 2 push 2)', tx: mutateItem(F, 2, 2, (b) => flipBit(b, 0))},
   {name: '44. AIR_OUT bit flip (IN 3 push 2)', tx: mutateItem(F, 3, 2, (b) => flipBit(b, 0))},
   {name: '45. OUT48 partial sum bit flip (IN 4 push 0)', tx: mutateItem(F, 4, 0, (b) => flipBit(b, 0))},
-  {name: '46. OUT24 partial sum bit flip (IN 6 push 0)', tx: mutateItem(F, 6, 0, (b) => flipBit(b, 0))},
+  {name: '46. OUT24 partial sum bit flip (IN 9 push 0)', tx: mutateItem(F, 9, 0, (b) => flipBit(b, 0))},
   {name: '47. Zero-pad byte malleability (IN 5 sibs_w_B tail)', tx: mutateItem(F, 5, 1, (b) => flipBit(b, b.length - 1))},
-  {name: '47b. Zero-pad byte malleability (IN 10 sibs_pre_B tail)', tx: mutateItem(F, 10, 0, (b) => flipBit(b, b.length - 1))},
+  {name: '47b. Zero-pad byte malleability (IN 9 sibs_pre_B tail)', tx: mutateItem(F, 9, 1, (b) => flipBit(b, b.length - 1))},
   {
     name: '48. Extra push / DEPTH malleability (IN 1)',
     tx: (() => {

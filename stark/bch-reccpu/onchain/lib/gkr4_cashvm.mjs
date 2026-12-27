@@ -607,22 +607,11 @@ export function buildGkr4Blob({logLeaves}) {
     defsMeta.push({name, id, bodyBytes: bodyBytes.length, totalBytes: full.length});
   };
 
-  // 0. SQZ_EF_PK: [st] -> [st', r_pk]  (canonical r_pk matching st'[0..24], zero altstack, zero PK_EF!)
+  // 0. SQZ_EF_PK: [st] -> [st', r_pk] (reuses CODE_CORE SQZ_EF + pk17 -> -50 B!)
   def('SQZ_EF_PK', GFN.SQZ_EF_PK,
-    'BEGIN',
-      Uint8Array.of(1), 'CAT', 'SHA256', 'DUP',
-      8, 'SPLIT', 8, 'SPLIT', 8, 'SPLIT', 'DROP',
-      'ROT', B0, 'CAT', 'BIN2NUM',
-      'ROT', B0, 'CAT', 'BIN2NUM',
-      'ROT', B0, 'CAT', 'BIN2NUM',
-      '2DUP', 'MAX', 3, 'PICK', 'MAX', P, 'LESSTHAN',
-      'IF',
-        SHL, 'LSHIFTNUM', 'ADD',
-        SHL, 'LSHIFTNUM', 'ADD', 1,
-      'ELSE',
-        '2DROP', 'DROP', 0,
-      'ENDIF',
-    'UNTIL',
+    FN.SQZ_EF, 'INVOKE',
+    SHL, 'LSHIFTNUM', 'ADD',
+    SHL, 'LSHIFTNUM', 'ADD',
   );
 
   // 60. ADD_FRAC: [p0, q0, p1, q1] -> [p_out, q_out]
@@ -711,7 +700,7 @@ export function buildGkr4Blob({logLeaves}) {
       // [cl_pk(8), remSc(7), st''(6), r_pk(5), c0(4), c2(3), c3(2), c4(1), c5(0)]
       // sumAll = c5 + c4 + c3 + c2 + 2*c0; c1_b = cl_pk - sumAll + 6*P_PK (lanes in [6, 7*P-1], zero CANON17!)
       '2DUP', 'ADD', 3, 'PICK', 'ADD', 4, 'PICK', 'ADD', 5, 'PICK', 'DUP', 'ADD', 'ADD',
-      9, 'ROLL', 'SWAP', 'SUB', 6n * P_PACKED, 'ADD', 'TOALTSTACK',
+      9, 'ROLL', 'SWAP', 'SUB', FN.P_PK, 'INVOKE', 6, 'MUL', 'ADD', 'TOALTSTACK',
       // Unrolled 5-step Horner: ((((c5*r + c4)*r + c3)*r + c2)*r + c1_b)*r + c0
       5, 'PICK', FN.MULE_PK, 'INVOKE', 'ADD',                    // t4 < 2*P
       4, 'PICK', FN.MULE_PK, 'INVOKE', 'ADD',                    // t3 < 2*P

@@ -133,7 +133,7 @@ export const HOT_GLOBAL_ORDER = Object.freeze([
   HFN_M21.PK17_TO_24,    // -> 5
   FN_M21.UNPK_SK,        // -> 6
   FN_M21.COLSK,          // -> 7
-  FN_M21.UNP_F,          // -> 8
+  FN_M21.UNP_EF,         // -> 8  (10 static call sites; replaces 1-call UNP_F!)
   FN_M21.OBS,            // -> 9
 ]);
 
@@ -322,9 +322,9 @@ export function buildCoreDefsM21({finalEvalVariant = 'looped32'} = {}) {
     def(FN_M21.MK_POW,
       'TOALTSTACK',
       'BEGIN',
-        1, 9, 'NUM2BIN', 'OVER', 3, 'TOALTSTACK',
+        1, 9, 'NUM2BIN', 'OVER', 15, 'TOALTSTACK',
         'BEGIN',
-          ...entry, ...entry, ...entry, ...entry, ...entry,
+          ...entry,
           'FROMALTSTACK', '1SUB', 'DUP', 'TOALTSTACK', 'NOT',
         'UNTIL',
         'FROMALTSTACK', 'DROP', 'ROT', 'DROP',
@@ -601,7 +601,7 @@ export function buildCoreDefsM21({finalEvalVariant = 'looped32'} = {}) {
     'BEGIN',
       48, 'SPLIT', 'TOALTSTACK',
       24, 'SPLIT',
-      ...pk24To17, 'SWAP', ...pk24To17, 'SWAP',
+      HFN_M21.UNP_PK_CANON, 'INVOKE', 'SWAP', HFN_M21.UNP_PK_CANON, 'INVOKE', 'SWAP',
       '2DUP', FN_M21.MULE_PK, 'INVOKE',
       'DUP', '1ADD', FN_M21.P_PK, 'INVOKE', 'DUP', 'ADD', 'ADD', 3, 'PICK', 'SUB', 2, 'PICK', 'SUB', FN_M21.CANON17, 'INVOKE',
       3, 'PICK', 'DUP', 'ADD', 3, 'PICK', 'ADD', FN_M21.P_PK, 'INVOKE', 3, 'MUL', 'ADD', '1SUB', 2, 'PICK', 'DUP', 'ADD', 'SUB', FN_M21.CANON17, 'INVOKE',
@@ -642,8 +642,8 @@ export function buildCoreDefsM21({finalEvalVariant = 'looped32'} = {}) {
   {
     const pack1 = [
       8, 'SPLIT', 8, 'SPLIT',
-      B0, 'CAT', Z9, 'SWAP', 'CAT', 'CAT',
-      Z9, 'SWAP', 'CAT', 'CAT', 'BIN2NUM',
+      B0, 'CAT', 0, 9, 'NUM2BIN', 'SWAP', 'CAT', 'CAT',
+      0, 9, 'NUM2BIN', 'SWAP', 'CAT', 'CAT', 'BIN2NUM',
     ];
     def(FN_M21.PACK_FP_64,
       384, 'SPLIT', 384, 'SPLIT', 384, 'SPLIT',
@@ -652,10 +652,7 @@ export function buildCoreDefsM21({finalEvalVariant = 'looped32'} = {}) {
       'BEGIN',
         'FROMALTSTACK', 'FROMALTSTACK', 'SWAP', 'TOALTSTACK',
         'BEGIN',
-          96, 'SPLIT', 'TOALTSTACK',
-          24, 'SPLIT', 'SWAP', ...pack1, 'SWAP',
-          24, 'SPLIT', 'SWAP', ...pack1, 'SWAP',
-          24, 'SPLIT', 'SWAP', ...pack1, 'SWAP',
+          24, 'SPLIT', 'TOALTSTACK',
           ...pack1,
           'FROMALTSTACK', 'SIZE', 'NOT',
         'UNTIL',
@@ -741,7 +738,7 @@ export function buildRecCoreOpsDefsM21() {
   );
 
   // 36. GET_PK17: [blob, byte_off] -> [ef_pk17]
-  def(HFN_M21.GET_PK17, 'SPLIT', 'NIP', 24, 'SPLIT', 'DROP', ...pk24To17);
+  def(HFN_M21.GET_PK17, 'SPLIT', 'NIP', 24, 'SPLIT', 'DROP', HFN_M21.UNP_PK_CANON, 'INVOKE');
 
   // 51. PK17_TO_24: [ef_pk17_canon] -> [24B]
   def(HFN_M21.PK17_TO_24,
@@ -806,11 +803,11 @@ export function buildRecCoreOpsDefsM21() {
 
   // 49. EVAL_EQ_POW_EF: [u_24B, z_blob_24mB] -> [eq0, eq1, eq2] (works for M1=16 & M2=12!)
   def(HFN_M21.EVAL_EQ_POW_EF,
-    'SWAP', ...pk24To17, 'SWAP',
+    'SWAP', HFN_M21.UNP_PK_CANON, 'INVOKE', 'SWAP',
     1, 'ROT', 'ROT',
     'BEGIN',
       24, 'SPLIT', 'TOALTSTACK',
-      ...pk24To17,
+      HFN_M21.UNP_PK_CANON, 'INVOKE',
       'OVER', 'DUP', FN_M21.MULE_PK, 'INVOKE', 'TOALTSTACK',
       '2DUP', FN_M21.MULE_PK, 'INVOKE', 'DUP', 'ADD',
       'SWAP', 'SUB', 'SWAP', 'SUB', FN_M21.P_PK, 'INVOKE', 'DUP', 'ADD', 'ADD', '1ADD',
@@ -900,7 +897,7 @@ export function buildRecCoreOpsDefsM21() {
     1, 'ROT', 'ROT',
     'BEGIN',
       24, 'SPLIT', 'TOALTSTACK', 'SWAP', 24, 'SPLIT', 'TOALTSTACK',
-      ...pk24To17, 'SWAP', ...pk24To17,
+      HFN_M21.UNP_PK_CANON, 'INVOKE', 'SWAP', HFN_M21.UNP_PK_CANON, 'INVOKE',
       '2DUP', FN_M21.MULE_PK, 'INVOKE', 'DUP', 'ADD',
       'SWAP', 'SUB', 'SWAP', 'SUB', FN_M21.P_PK, 'INVOKE', 'DUP', 'ADD', 'ADD', '1ADD',
       FN_M21.MULE_PK, 'INVOKE',
@@ -916,7 +913,7 @@ export function buildRecCoreOpsDefsM21() {
     'BEGIN',
       24, 'SPLIT', 'TOALTSTACK',
       'SWAP', 24, 'SPLIT', 'TOALTSTACK',
-      ...pk24To17, 'SWAP', ...pk24To17,
+      HFN_M21.UNP_PK_CANON, 'INVOKE', 'SWAP', HFN_M21.UNP_PK_CANON, 'INVOKE',
       '2DUP', FN_M21.MULE_PK, 'INVOKE',
       'DUP', 'DUP', 'ADD', 3, 'PICK', 'SUB', 2, 'PICK', 'SUB',
       FN_M21.P_PK, 'INVOKE', 'DUP', 'ADD', 'ADD', '1ADD',
@@ -991,7 +988,7 @@ export function buildRecCoreOpsDefsM21() {
   //     Max lane after 8 rounds <= 8 * 3 * (P-1)^2 + (P-1) < 24*P^2 < 2^133 << 2^135 (zero overflow!).
   def(FN_M21.EVAL_FINAL_MLE,
     24, 'SPLIT', 'TOALTSTACK',
-    HFN_M21.UNPF_FAST, 'INVOKE', FN_M21.COLSK, 'INVOKE',
+    FN_M21.UNP_EF, 'INVOKE', FN_M21.COLSK, 'INVOKE',
     3, 'ROLL', -1, 'TOALTSTACK',
     'BEGIN',
       'SIZE', 192, 'SUB', 'SPLIT',
@@ -1014,7 +1011,7 @@ export function buildRecCoreOpsDefsM21() {
     'BEGIN',
       'FROMALTSTACK', 24, 'SPLIT', 'TOALTSTACK',
       -1, 'TOALTSTACK',
-      HFN_M21.UNPF_FAST, 'INVOKE', FN_M21.COLSK, 'INVOKE',
+      FN_M21.UNP_EF, 'INVOKE', FN_M21.COLSK, 'INVOKE',
       'BEGIN',
         2, 'PICK', 2, 'PICK', 2, 'PICK', 6, 'ROLL',
         FN_M21.MUL_COL17_PK, 'INVOKE',
@@ -1246,7 +1243,7 @@ export function adaptGkr4BlobForCore(coreInfo, {logLeaves = 15, profile = null, 
     return {blob: gkrRaw, rawBytes: gkrRaw.length, entryId: GFN.GKR4_VERIFY, geometry};
   }
   // Only remap GKR4's actual imported CODE_CORE IDs + move local SQZ_EF_PK (0) to 69!
-  const gkrCoreImports = [FN_M21.UNP_F, FN_M21.OBS, HFN_M21.UNP_PK_CANON, FN_M21.CANON17, HFN_M21.PK17_TO_24, FN_M21.P_PK, HFN_M21.MULE_RAW, FN_M21.MULE_PK];
+  const gkrCoreImports = [FN_M21.UNP_F, FN_M21.SQZ_EF, FN_M21.OBS, HFN_M21.UNP_PK_CANON, FN_M21.CANON17, HFN_M21.PK17_TO_24, FN_M21.P_PK, HFN_M21.MULE_RAW, FN_M21.MULE_PK];
   const gkrMap = new Map([[0, 69]]);
   for (const cid of gkrCoreImports) gkrMap.set(cid, coreInfo.id(cid));
   const gkrMapped = remapExternalCalls(gkrRaw, gkrMap);

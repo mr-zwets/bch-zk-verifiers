@@ -656,13 +656,13 @@ function makeOutputs(withToken) {
 }
 
 function makeFundingOutputs(locking, outputs) {
-  // Input 0: 200,000 sats (+ CashToken if outputs[0] carries one)
-  // Inputs 1..N_INPUTS-1: 10,000 sats each => total 300,000 sats (11 inputs)
-  // Output 0: 190,000 sats => fee = 110,000 sats (~1.15 sat/B > 1.0 sat/B relay floor)
+  // Input 0: 210,000 sats (+ CashToken if outputs[0] carries one)
+  // Inputs 1..N_INPUTS-1: 10,000 sats each => total 300,000 sats (10 inputs)
+  // Output 0: 190,000 sats => fee = 110,000 sats (~1.167 sat/B > 1.0 sat/B relay floor)
   const tokOut = outputs.find((o) => o.token);
   return Array.from({length: N_INPUTS}, (_, i) => ({
     lockingBytecode: locking,
-    valueSatoshis: i === 0 ? 200_000n : 10_000n,
+    valueSatoshis: i === 0 ? 210_000n : 10_000n,
     ...(i === 0 && tokOut ? {token: tokOut.token} : {}),
   }));
 }
@@ -811,12 +811,12 @@ function buildTamperCases(rebased, withToken, crossProgTx = null, crossLabel = '
       tx: mutateItem(rebased, 4, 2, (b) => flipBit(b, 0)),
     },
     {
-      name: '8. Tampered Tree_pre Merkle sibling (IN 6 push 2 bit flip)',
-      tx: mutateItem(rebased, 6, 2, (b) => flipBit(b, 0)),
+      name: '8. Tampered Tree_pre Merkle sibling (IN 7 push 2 bit flip)',
+      tx: mutateItem(rebased, 7, 2, (b) => flipBit(b, 0)),
     },
     {
-      name: '9. Tampered Tree2 leaf (IN 10 push 1 bit flip)',
-      tx: mutateItem(rebased, 10, 1, (b) => flipBit(b, 0)),
+      name: '9. Tampered Tree2 leaf (IN 9 push 2 bit flip)',
+      tx: mutateItem(rebased, 9, 2, (b) => flipBit(b, 0)),
     },
     {
       name: '10. Tampered zero-pad byte (IN 5 sibs_w_B tail, 0 B malleability)',

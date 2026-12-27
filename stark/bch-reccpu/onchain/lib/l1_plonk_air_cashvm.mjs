@@ -29,9 +29,6 @@ import {
 import {verifyGkr4JS, gkr4Geometry} from './gkr4_cashvm.mjs';
 
 const B0 = Uint8Array.of(0);
-const Z9 = new Uint8Array(9);
-const P2_PK = 2n * P_PACKED;
-const P_PK_P1 = P_PACKED + 1n;
 
 // =========================================================================
 // Exact Locked `L1_PLONK` (`32w + 8p`) Parameters
@@ -1000,34 +997,31 @@ export function buildFoldT0BaseK3Ops(F = (x) => x) {
  */
 export function buildEvalW0PlonkOps(F = (x) => x) {
   const sb = new StackBuilder(['z', 'rzc', 'rsh', 'gcol', 'bsh', 'eta']);
-  const getZ = (i, name = null) => { sb.pick('z'); sb.op(1, name, i * 24, F(BASE_HFN.GET_PK17), 'INVOKE'); };
+  const colWLoop = [
+    'BEGIN',
+      'ROT', 24, 'SPLIT', 'TOALTSTACK',
+      F(BASE_HFN.UNP_PK_CANON), 'INVOKE',
+      'DUP', 2, 'PICK', F(BASE_FN.MULE_PK), 'INVOKE', 'SWAP', 'SUB', F(BASE_FN.P_PK), 'INVOKE', 'ADD', '1ADD',
+      'ROT', F(BASE_FN.MULE_PK), 'INVOKE', 'SWAP',
+      'FROMALTSTACK', 'DUP', 'SIZE', 'NIP', 'IF',
+        'ROT', 'ROT', 'DUP', F(BASE_FN.MULE_PK), 'INVOKE', 0,
+      'ELSE',
+        '2DROP', 1,
+      'ENDIF',
+    'UNTIL',
+  ];
 
   // 1. col_w_gamma = prod_{b=0..4} (1 - z[b] + gp * z[b])
+  sb.pick('z'); sb.op(1, null, L1P_LOG_COLS_W * 24, 'SPLIT', 'DROP');
   sb.push(null, 1);
-  sb.pick('gcol'); sb.op(1, null, ...pk24To17);
-  for (let b = 0; b < L1P_LOG_COLS_W; b++) {
-    getZ(b);
-    sb.op(3, b < L1P_LOG_COLS_W - 1 ? 2 : 1,
-      'DUP', 2, 'PICK', F(BASE_FN.MULE_PK), 'INVOKE', 'SWAP', 'SUB', F(BASE_FN.P_PK), 'INVOKE', 'ADD', '1ADD',
-      'ROT', F(BASE_FN.MULE_PK), 'INVOKE', 'SWAP',
-      ...(b < L1P_LOG_COLS_W - 1 ? ['DUP', F(BASE_FN.MULE_PK), 'INVOKE'] : ['DROP']),
-    );
-  }
-  sb.renameTop(1, ['cwG']);
+  sb.pick('gcol'); sb.op(1, null, F(BASE_HFN.UNP_PK_CANON), 'INVOKE');
+  sb.op(3, 'cwG', ...colWLoop);
 
   // 2. col_w_beta = (1 - z[4]) * prod_{b=0..3} (1 - z[b] + bp * z[b])
-  getZ(L1P_LOG_COLS_W - 1);
-  sb.op(1, null, F(BASE_HFN.ONE_M_PK), 'INVOKE');
-  sb.pick('bsh'); sb.op(1, null, ...pk24To17);
-  for (let b = 0; b < L1P_LOG_NEXT_W; b++) {
-    getZ(b);
-    sb.op(3, b < L1P_LOG_NEXT_W - 1 ? 2 : 1,
-      'DUP', 2, 'PICK', F(BASE_FN.MULE_PK), 'INVOKE', 'SWAP', 'SUB', F(BASE_FN.P_PK), 'INVOKE', 'ADD', '1ADD',
-      'ROT', F(BASE_FN.MULE_PK), 'INVOKE', 'SWAP',
-      ...(b < L1P_LOG_NEXT_W - 1 ? ['DUP', F(BASE_FN.MULE_PK), 'INVOKE'] : ['DROP']),
-    );
-  }
-  sb.renameTop(1, ['cwB']);
+  sb.pick('z'); sb.op(1, null, L1P_LOG_NEXT_W * 24, 'SPLIT', 'DROP');
+  sb.pick('z'); sb.op(1, null, (L1P_LOG_COLS_W - 1) * 24, F(BASE_HFN.GET_PK17), 'INVOKE', F(BASE_HFN.ONE_M_PK), 'INVOKE');
+  sb.pick('bsh'); sb.op(1, null, F(BASE_HFN.UNP_PK_CANON), 'INVOKE');
+  sb.op(3, 'cwB', ...colWLoop);
 
   // 3. w0 = eq(r_zc, z[5..20]) * cwG + eta * eq(r_sh, z[5..20]) * cwB
   sb.pick('z'); sb.op(1, 'zRow', L1P_LOG_COLS_W * 24, 'SPLIT', 'NIP');
@@ -1038,7 +1032,7 @@ export function buildEvalW0PlonkOps(F = (x) => x) {
   sb.pick('rsh'); sb.roll('zRow');
   sb.op(2, null, F(BASE_FN.EVAL_EQ), 'INVOKE');
   sb.roll('cwB'); sb.op(2, null, F(BASE_FN.MULE_PK), 'INVOKE');
-  sb.pick('eta'); sb.op(1, null, ...pk24To17);
+  sb.pick('eta'); sb.op(1, null, F(BASE_HFN.UNP_PK_CANON), 'INVOKE');
   sb.op(2, null, F(BASE_HFN.MULE_RAW), 'INVOKE');
   sb.roll('t1'); sb.op(2, ['w0', 'w1', 'w2'], 'ADD', F(BASE_FN.CANON17), 'INVOKE', F(BASE_FN.UNPK_SK), 'INVOKE');
 
@@ -1127,18 +1121,6 @@ export function buildFinalEval128Ops(F = (x) => x, variant = 'looped8') {
 // Superoptimized Compacted CashVM Evaluator for `L1_PLONK` AIR + 4-Frac Leaf
 // =========================================================================
 
-const u64le8 = (v) => {
-  const b = Buffer.alloc(8);
-  b.writeBigUInt64LE(BigInt(v), 0);
-  return b;
-};
-
-const pack1 = [
-  8, 'SPLIT', 8, 'SPLIT',
-  B0, 'CAT', Z9, 'SWAP', 'CAT', 'CAT',
-  Z9, 'SWAP', 'CAT', 'CAT', 'BIN2NUM',
-];
-
 const encMinPush = [
   'SIZE', 'NOT', 'IF',
     'DROP', Uint8Array.of(0),
@@ -1151,31 +1133,10 @@ const encMinPush = [
   'ENDIF',
 ];
 
-// `RC_FULL_BLOB`: 16 lanes x 8 constants x 8 B = 1,024 B
-// For each lane j = 0..15: [RC_INIT[0..3][j], RC_FINAL[0..3][j]]
-const RC_FULL_BLOB = Uint8Array.from(Buffer.concat(
-  Array.from({length: 16}, (_, j) => Buffer.concat([
-    ...Array.from({length: 4}, (_, k) => u64le8(RC_INIT[k][j])),
-    ...Array.from({length: 4}, (_, k) => u64le8(RC_FINAL[k][j])),
-  ])),
-));
-
-// `RC_INT_PAIRS_BLOB`: 13 rounds x 2 constants x 8 B = 208 B
-// For each k = 0..12: [RC_INT[k], RC_INT[13 + k]]
-const RC_INT_PAIRS_BLOB = Uint8Array.from(Buffer.concat(
-  Array.from({length: 13}, (_, k) => Buffer.concat([u64le8(RC_INT[k]), u64le8(RC_INT[13 + k])])),
-));
-
-const MULE_PK_BYTES = compileFn(IR_MULE_PK, {}).bytecode;
-const CANON17_BYTES = compileFn(IR_CANON17, {}).bytecode;
-const FOLD5_C_BYTES = Uint8Array.from([
-  ...asm(5 * SL, 'NUM2BIN', 3 * SL, 'SPLIT', 'BIN2NUM', 7, 'MUL', 'SWAP', 'BIN2NUM', 'ADD'),
-  ...CANON17_BYTES,
-]);
+const RC_PREFIX = Buffer.from('rec3-dm-gl16-rc-v1', 'ascii');
 
 // Local IDs inside `blob_l1_plonk_air` (pre-compaction; `compact_v2` promotes hottest into `10..16`!)
 const AFN = {
-  PACK1: 70,
   FOLD5_C: 71,
   FOLD5_BIG: 72,
   UNP192: 73,
@@ -1194,14 +1155,15 @@ const AFN = {
   CANON_HI9: 86,
   SUB_P: 87,
   HORNER_RANGE: 88,
+  RC_AT: 89,
   HPUSH_RT: 13, // runtime-defined 1-byte closure `acc = acc * alpha + c`!
 };
 
 /**
  * Build the complete self-contained CashVM `blob_l1_plonk_air` (`OP_DEFINE` library) for `L1_PLONK`.
  *
- * Depends ONLY on `CODE_CORE` kernels (`MULE_PK`, `CANON17`, `P_PK`, `MULE_RAW`, `PK17_TO_24`,
- * `UNPF_FAST`, `COLSK`, `EVAL_EQ`).
+ * Depends ONLY on `CODE_CORE` kernels (`MULE_PK`, `CANON17`, `P_PK`, `MULE_RAW`, `UNP_PK_CANON`,
+ * `PK17_TO_24`, `UNP_EF`, `COLSK`, `EVAL_EQ`, `ONE_M_PK`).
  *
  * Calling convention (`entryId = 98`):
  *   Stack in:  [r_zc(360 B), r_leaf(360 B), outEvals(1,344 B = w32||p8||wn16), chals(96 B = alpha||gamma||beta||lam)]
@@ -1220,20 +1182,33 @@ export function buildL1PlonkAirBlob({
   const CANON17 = F(BASE_FN.CANON17);
   const P_PK = F(BASE_FN.P_PK);
   const MULE_RAW = F(BASE_HFN.MULE_RAW);
+  const UNP_PK_CANON = F(BASE_HFN.UNP_PK_CANON);
   const PK17_TO_24 = F(BASE_HFN.PK17_TO_24);
-  const UNPF_FAST = F(BASE_HFN.UNPF_FAST);
+  const UNP_EF = F(BASE_FN.UNP_EF);
   const COLSK = F(BASE_FN.COLSK);
   const EVAL_EQ = F(BASE_FN.EVAL_EQ);
+  const ONE_M_PK = F(BASE_HFN.ONE_M_PK);
+
+  // Derived from 1-byte global `P_PK` (`id=2`): zero redundant 43 B constants!
+  const P2_PK_OPS    = [P_PK, 'INVOKE', 'DUP', 'ADD'];
+  const P2_PK_P1_OPS = [P_PK, 'INVOKE', 'DUP', 'ADD', '1ADD'];
+  const P_PK_P1_OPS  = [P_PK, 'INVOKE', '1ADD'];
+  const P_PK_M1_OPS  = [P_PK, 'INVOKE', '1SUB'];
 
   const defs = [];
   const def = (id, ...body) => defs.push(asm(asm(...body), id, 'DEFINE'));
-  const defRaw = (id, bodyBytes) => defs.push(asm(bodyBytes, id, 'DEFINE'));
 
-  // 70. PACK1: [24B] -> [pk17]
-  def(AFN.PACK1, ...pack1);
+  // 89. RC_AT: [idx] -> [rc_val] (0 <= idx <= 153; 0 rejections mod P, bit-exact with Rust dm_gl16.rs!)
+  def(AFN.RC_AT,
+    RC_PREFIX, 'SWAP', 4, 'NUM2BIN', 'CAT',
+    'SHA256', 8, 'SPLIT', 'DROP', B0, 'CAT', 'BIN2NUM',
+  );
 
-  // 71. FOLD5_C: [raw5slot] -> [canon_pk17]
-  defRaw(AFN.FOLD5_C, FOLD5_C_BYTES);
+  // 71. FOLD5_C: [raw5slot] -> [canon_pk17] (dedups CANON17 via global 1-byte ID!)
+  def(AFN.FOLD5_C,
+    5 * SL, 'NUM2BIN', 3 * SL, 'SPLIT', 'BIN2NUM', 7, 'MUL', 'SWAP', 'BIN2NUM', 'ADD',
+    CANON17, 'INVOKE',
+  );
 
   // 72. FOLD5_BIG: [raw5slot] -> [canon_pk17] (mod-P per slot before *7 -> handles up to 128*P^2!)
   def(AFN.FOLD5_BIG,
@@ -1246,11 +1221,11 @@ export function buildL1PlonkAirBlob({
     SHL, 'LSHIFTNUM', 'ADD',
   );
 
-  // 73. UNP192: [192B = 8 EFs] -> [e0..e7]
+  // 73. UNP192: [192B = 8 EFs] -> [e0..e7] (reuses CODE_CORE 1-byte global UNP_PK_CANON!)
   {
     const u8 = [];
-    for (let i = 0; i < 7; i++) u8.push(24, 'SPLIT', 'SWAP', AFN.PACK1, 'INVOKE', 'SWAP');
-    u8.push(AFN.PACK1, 'INVOKE');
+    for (let i = 0; i < 7; i++) u8.push(24, 'SPLIT', 'SWAP', UNP_PK_CANON, 'INVOKE', 'SWAP');
+    u8.push(UNP_PK_CANON, 'INVOKE');
     def(AFN.UNP192, ...u8);
   }
 
@@ -1304,14 +1279,14 @@ export function buildL1PlonkAirBlob({
     ...Array(16).fill('FROMALTSTACK'),
   );
 
-  // 78. PART_STEP_L1P (compact looped M_I + deferred-CANON17 -> saves ~110 B & ~1.3M ops!):
-  //     Stack in:  [s15, s14, ..., s1, s0, pLo, pHi, rcPair16, yk]
+  // 78. PART_STEP_L1P (compact looped M_I + on-chain RC_AT(64+k / 77+k) + deferred-CANON17):
+  //     Stack in:  [s15, s14, ..., s1, s0, pLo, pHi, k, yk]
   //     Stack out: [s'15, s'14, ..., s'1, s'0]
   //     Pushes `diff_k = yk - sbox7(s0 + rc_k) + P_PK` onto ALTSTACK!
   def(AFN.PART_STEP_L1P,
-    'SWAP', 8, 'SPLIT',
-    B0, 'CAT', 'BIN2NUM', 3, 'ROLL', 'MUL',
-    'SWAP', B0, 'CAT', 'BIN2NUM', 3, 'ROLL', 'MUL',
+    'SWAP', 64, 'ADD',
+    'DUP', AFN.RC_AT, 'INVOKE', 4, 'ROLL', 'MUL',
+    'SWAP', 13, 'ADD', AFN.RC_AT, 'INVOKE', 3, 'ROLL', 'MUL',
     'ADD', 'ROT', 'ADD', CANON17, 'INVOKE',
     AFN.SBOX7_PK, 'INVOKE',
     'OVER', 'SWAP', 'SUB', P_PK, 'INVOKE', 'ADD',
@@ -1323,7 +1298,7 @@ export function buildL1PlonkAirBlob({
       'DUP', 17, 'NUMEQUAL',
     'UNTIL', 'DROP', CANON17, 'INVOKE',               // [s15..s1, s0(1), sum(0)]
     // s'[0] = CANON17(sum - 2*s0 + 2*P_PK) -> altstack
-    'DUP', 'ROT', 'DUP', 'ADD', 'SUB', P2_PK, 'ADD', CANON17, 'INVOKE', 'TOALTSTACK',
+    'DUP', 'ROT', 'DUP', 'ADD', 'SUB', ...P2_PK_OPS, 'ADD', CANON17, 'INVOKE', 'TOALTSTACK',
     // s'[1..15] = (s_i << (i-1)) + sum via tight loop (`sh = 0..14`)!
     0,
     'BEGIN',
@@ -1421,23 +1396,24 @@ export function buildL1PlonkAirBlob({
     12, 'PICK', MULE_PK, 'INVOKE',            // ..., a29 = a28*a1
   );
 
-  // 84. ME_LANE_STEP: [fw0..fw7(8), p7, mIoLoMe, mIoHiMe, rc64B, w_j, s_lo_j, s_hi_j]
+  // 84. ME_LANE_STEP: [fw0..fw7(8), p7, mIoLoMe, mIoHiMe, j, w_j, s_lo_j, s_hi_j]
   //                -> [fw0..fw7(8), p7, mIoLoMe, mIoHiMe]  (pushes `t_me[j]` onto ALTSTACK!)
-  //     Fuses RC dot-product + SBOX7 + 3-way selector mix into ONE compact helper (-550 B!)
+  //     Fuses on-chain RC_AT dot-product + SBOX7 + 3-way selector mix into ONE compact helper!
   def(AFN.ME_LANE_STEP,
-    // Stack: [fw0(14)..fw7(7), p7(6), mLo(5), mHi(4), rc64(3), wj(2), sLo(1), sHi(0)]
+    // Stack: [fw0(14)..fw7(7), p7(6), mLo(5), mHi(4), j(3), wj(2), sLo(1), sHi(0)]
     // First compute `mix = mLo * sLo + mHi * sHi` -> save on altstack!
-    4, 'PICK', 'MUL',                                 // [..., mLo(5), mHi(4), rc64(3), wj(2), sLo(1), mHi*sHi(0)]
-    'SWAP', 5, 'PICK', 'MUL', 'ADD', 'TOALTSTACK',    // alt: [mix] | stack: [fw0(12)..fw7(5), p7(4), mLo(3), mHi(2), rc64(1), wj(0)]
-    // Compute `acc = wj + sum_{k=0..7} fw_k * rc_k`
-    'SWAP', 13,                                       // [fw0(13)..fw7(6), p7(5), mLo(4), mHi(3), acc(2), rc64(1), d=13(0)]
+    4, 'PICK', 'MUL',
+    'SWAP', 5, 'PICK', 'MUL', 'ADD', 'TOALTSTACK',    // alt: [mix] | stack: [fw0(12)..fw7(5), p7(4), mLo(3), mHi(2), j(1), wj(0)]
+    // Compute `acc = wj + sum_{k=0..7} fw_k * RC_AT(idx_k)` where idx = j, j+16, j+32, j+48, j+90, j+106, j+122, j+138
+    'SWAP', 14,                                       // [fw0(13)..fw7(6), p7(5), mLo(4), mHi(3), acc(2), idx(1), d=14(0)]
     'BEGIN',
-      'SWAP', 8, 'SPLIT', 'TOALTSTACK',
-      B0, 'CAT', 'BIN2NUM',
-      'OVER', 'PICK', 'MUL',
-      'ROT', 'ADD', 'SWAP', '1SUB',
-      'FROMALTSTACK', 'SWAP',
-      'OVER', 'SIZE', 'NIP', 'NOT',
+      'OVER', AFN.RC_AT, 'INVOKE',                    // [..., acc(3), idx(2), d(1), rc(0)]
+      'OVER', 'PICK', 'MUL',                          // [..., acc(3), idx(2), d(1), rc*fw_k(0)]
+      3, 'ROLL', 'ADD',                               // [..., idx(2), d(1), acc'(0)]
+      'ROT', 16, 'ADD',                               // [..., d(2), acc'(1), idx'(0)]
+      'ROT', '1SUB',                                  // [..., acc'(2), idx'(1), d'(0)]
+      'DUP', 10, 'NUMEQUAL', 'IF', 'SWAP', 26, 'ADD', 'SWAP', 'ENDIF',
+      'DUP', 6, 'NUMEQUAL',
     'UNTIL',
     '2DROP', CANON17, 'INVOKE',
     AFN.SBOX7_PK, 'INVOKE',                           // [fw0..fw7, p7(3), mLo(2), mHi(1), sb(0)]
@@ -1466,7 +1442,7 @@ export function buildL1PlonkAirBlob({
   const addC = (a, b, out = null) => { sb.pick(a); sb.pick(b); sb.op(2, out, 'ADD', CANON17, 'INVOKE'); };
   const subC = (a, b, out = null) => { sb.pick(a); sb.pick(b); sb.op(2, out, AFN.SUB_P, 'INVOKE', CANON17, 'INVOKE'); };
   const subRaw = (a, b) => { sb.pick(a); sb.pick(b); sb.op(2, null, AFN.SUB_P, 'INVOKE'); };
-  const omC = (a, out = null) => { sb.pick(a); sb.op(1, out, P_PK_P1, 'SWAP', 'SUB', CANON17, 'INVOKE'); };
+  const omC = (a, out = null) => { sb.pick(a); sb.op(1, out, ONE_M_PK, 'INVOKE'); };
   const hpush = () => { sb.op(1, [], AFN.HPUSH_RT, 'INVOKE'); };
 
   const hornerNamed = (names, outName = null) => {
@@ -1512,7 +1488,7 @@ export function buildL1PlonkAirBlob({
     0, 0, 'ROT',
     'BEGIN',
       24, 'SPLIT', 'TOALTSTACK',
-      AFN.PACK1, 'INVOKE',
+      UNP_PK_CANON, 'INVOKE',
       'OVER', 'LSHIFTNUM', 'ROT', 'ADD', 'SWAP', '1ADD',
       'FROMALTSTACK', 'SIZE', 'NOT',
     'UNTIL', '2DROP', CANON17, 'INVOKE',
@@ -1522,13 +1498,13 @@ export function buildL1PlonkAirBlob({
   sb.roll('chals');
   sb.op(1, ['al24', 'gam', 'bet', 'lam'],
     24, 'SPLIT', 'SWAP', 'TOALTSTACK',
-    24, 'SPLIT', 'SWAP', AFN.PACK1, 'INVOKE', 'SWAP',
-    24, 'SPLIT', 'SWAP', AFN.PACK1, 'INVOKE', 'SWAP',
-    AFN.PACK1, 'INVOKE',
+    24, 'SPLIT', 'SWAP', UNP_PK_CANON, 'INVOKE', 'SWAP',
+    24, 'SPLIT', 'SWAP', UNP_PK_CANON, 'INVOKE', 'SWAP',
+    UNP_PK_CANON, 'INVOKE',
     'FROMALTSTACK', 3, 'ROLL', 3, 'ROLL', 3, 'ROLL',
   );
   sb.roll('al24');
-  sb.op(1, ['a1', 'A1', 'A2'], UNPF_FAST, 'INVOKE', COLSK, 'INVOKE');
+  sb.op(1, ['a1', 'A1', 'A2'], UNP_EF, 'INVOKE', COLSK, 'INVOKE');
   {
     const hHead = asm('FROMALTSTACK', 3 * SL, 'NUM2BIN', SL, 'SPLIT', SL, 'SPLIT', 'BIN2NUM', P, 'MOD');
     const hMid1 = asm('MUL', 'SWAP', 'BIN2NUM', P, 'MOD');
@@ -1561,7 +1537,7 @@ export function buildL1PlonkAirBlob({
 
   // ---------------- 4. Common Mode Selectors ----------------
   sb.pick('p7'); sb.pick('p6');
-  sb.op(2, 'qOther', 'ADD', P2_PK + 1n, 'SWAP', 'SUB', CANON17, 'INVOKE');
+  sb.op(2, 'qOther', 'ADD', ...P2_PK_P1_OPS, 'SWAP', 'SUB', CANON17, 'INVOKE');
   omC('w28', 'omB0');
   omC('w29', 'omB1');
   omC('w30', 'omB2');
@@ -1585,10 +1561,10 @@ export function buildL1PlonkAirBlob({
     mul('w30', 'omB1', '_u');
     sb.roll('_u'); sb.pick('omB0'); sb.op(2, null, MULE_PK, 'INVOKE');
     sb.roll('_t');
-    sb.op(2, 'f0', 3, 'MUL', 'SWAP', 'DUP', 'ADD', 'ADD', P_PK_P1 - 2n, 'ADD', CANON17, 'INVOKE');
-    sb.pick('b1OmB0'); sb.op(1, 'f1', 'DUP', 'ADD', P_PK_P1 - 2n, 'ADD', CANON17, 'INVOKE');
+    sb.op(2, 'f0', 3, 'MUL', 'SWAP', 'DUP', 'ADD', 'ADD', ...P_PK_M1_OPS, 'ADD', CANON17, 'INVOKE');
+    sb.pick('b1OmB0'); sb.op(1, 'f1', 'DUP', 'ADD', ...P_PK_M1_OPS, 'ADD', CANON17, 'INVOKE');
     sb.roll('b1OmB0'); sb.pick('w28');
-    sb.op(2, 'f3Lo', 'DUP', 'ADD', 'SUB', P2_PK + 1n, 'ADD', CANON17, 'INVOKE');
+    sb.op(2, 'f3Lo', 'DUP', 'ADD', 'SUB', ...P2_PK_P1_OPS, 'ADD', CANON17, 'INVOKE');
 
     const mkNum = (wName, fName, outName) => {
       sb.pick('w31'); sb.pick(wName); sb.op(2, null, MULE_RAW, 'INVOKE');
@@ -1681,7 +1657,7 @@ export function buildL1PlonkAirBlob({
       sb.pick(`w${base + 2}`); hpush();
       sb.pick(`w${base + 1}`); hpush();
       sb.pick(`w${base}`); sb.pick('r4');
-      sb.op(2, null, ...(sIdx > 0 ? [sIdx, 'ADD'] : []), 'SUB', P2_PK, 'ADD', CANON17, 'INVOKE');
+      sb.op(2, null, ...(sIdx > 0 ? [sIdx, 'ADD'] : []), 'SUB', ...P2_PK_OPS, 'ADD', CANON17, 'INVOKE');
       hpush();
     }
     sb.drop('r4');
@@ -1693,8 +1669,8 @@ export function buildL1PlonkAirBlob({
   // ---- Group I (`6` constraints, indices 142..147, selector `qU11OrPub`) ----
   {
     sb.emit(0, 'TOALTSTACK');
-    sb.pick('w2'); sb.op(1, null, P_PK_P1 - 2n, 'ADD'); hpush();
-    sb.pick('w1'); sb.op(1, null, P_PK_P1 - 2n, 'ADD'); hpush();
+    sb.pick('w2'); sb.op(1, null, ...P_PK_M1_OPS, 'ADD'); hpush();
+    sb.pick('w1'); sb.op(1, null, ...P_PK_M1_OPS, 'ADD'); hpush();
     sb.pick('w0'); sb.pick('omB0'); sb.op(2, null, 'DUP', 'ADD', 'ADD'); hpush();
     for (let t = 2; t >= 0; t--) { subRaw(`w${25 + t}`, `w${16 + t}`); hpush(); }
     sb.push(null, 'FROMALTSTACK', CANON17, 'INVOKE');
@@ -1704,11 +1680,11 @@ export function buildL1PlonkAirBlob({
 
   // ---- Group H2 (`3` constraints, indices 139..141, selector `qConstOrPad`) ----
   {
-    sb.pick('w28'); sb.op(1, 'm2b0', 'DUP', 'ADD', P2_PK + 1n, 'SWAP', 'SUB', CANON17, 'INVOKE');
+    sb.pick('w28'); sb.op(1, 'm2b0', 'DUP', 'ADD', ...P2_PK_P1_OPS, 'SWAP', 'SUB', CANON17, 'INVOKE');
     sb.emit(0, 'TOALTSTACK');
     sb.pick('w2'); sb.pick('m2b0'); sb.op(2, null, 'ADD'); hpush();
     sb.pick('w1'); sb.roll('m2b0'); sb.op(2, null, 'ADD'); hpush();
-    sb.pick('w0'); sb.op(1, null, P_PK_P1 - 2n, 'ADD'); hpush();
+    sb.pick('w0'); sb.op(1, null, ...P_PK_M1_OPS, 'ADD'); hpush();
     sb.push(null, 'FROMALTSTACK', CANON17, 'INVOKE');
     mergeGroup('a3', 'qConstOrPad');
     sb.drop('qConstOrPad');
@@ -1741,7 +1717,7 @@ export function buildL1PlonkAirBlob({
     for (let t = 2; t >= 0; t--) {
       sb.pick(`w${16 + t}`); sb.pick(`w${19 + t}`); sb.op(2, null, MULE_PK, 'INVOKE');
       sb.pick(`w${22 + t}`); sb.op(2, null, 'ADD');
-      sb.pick(`w${25 + t}`); sb.op(2, null, 'SWAP', 'SUB', P2_PK, 'ADD');
+      sb.pick(`w${25 + t}`); sb.op(2, null, 'SWAP', 'SUB', ...P2_PK_OPS, 'ADD');
       hpush();
     }
     sb.push(null, 'FROMALTSTACK', CANON17, 'INVOKE');
@@ -1753,11 +1729,11 @@ export function buildL1PlonkAirBlob({
   {
     sb.emit(0, 'TOALTSTACK');
     sb.pick('w27'); hpush();
-    sb.pick('w26'); sb.pick('w4'); sb.pick('w23'); sb.op(3, null, 'ADD', 'SUB', P2_PK, 'ADD'); hpush();
-    sb.pick('w25'); sb.pick('w3'); sb.pick('w22'); sb.op(3, null, 'ADD', 'SUB', P2_PK, 'ADD'); hpush();
+    sb.pick('w26'); sb.pick('w4'); sb.pick('w23'); sb.op(3, null, 'ADD', 'SUB', ...P2_PK_OPS, 'ADD'); hpush();
+    sb.pick('w25'); sb.pick('w3'); sb.pick('w22'); sb.op(3, null, 'ADD', 'SUB', ...P2_PK_OPS, 'ADD'); hpush();
     for (let t = 2; t >= 0; t--) {
       sb.pick(`w${16 + t}`); sb.pick(`w${t}`); sb.pick(`w${19 + t}`);
-      sb.op(3, null, 'ADD', 'SUB', P2_PK, 'ADD'); hpush();
+      sb.op(3, null, 'ADD', 'SUB', ...P2_PK_OPS, 'ADD'); hpush();
     }
     sb.push(null, 'FROMALTSTACK', CANON17, 'INVOKE');
     mergeGroup('a6', 'mDmAdd');
@@ -1774,7 +1750,7 @@ export function buildL1PlonkAirBlob({
     sb.emit(0, 'TOALTSTACK');
     for (let t = 2; t >= 0; t--) {
       sb.pick(`w${25 + t}`); sb.pick(`w${16 + t}`); sb.pick(`w${19 + t}`);
-      sb.op(3, null, 'ADD', 'SUB', P2_PK, 'ADD'); hpush();
+      sb.op(3, null, 'ADD', 'SUB', ...P2_PK_OPS, 'ADD'); hpush();
     }
     sb.push(null, 'FROMALTSTACK');
     sb.roll('bfProd');
@@ -1830,7 +1806,7 @@ export function buildL1PlonkAirBlob({
   // ---- Group C2 (`8` constraints, indices 76..83, selector `mIoHiMe`) ----
   {
     sb.pick('w20'); sb.pick('w21');
-    sb.op(2, 't0_m', 'ADD', P2_PK + 1n, 'SWAP', 'SUB', CANON17, 'INVOKE');
+    sb.op(2, 't0_m', 'ADD', ...P2_PK_P1_OPS, 'SWAP', 'SUB', CANON17, 'INVOKE');
     hornerNamed(['w0', 'w1', 'w2', 'w3', 'w4'], '_ch0');
     hornerNamed(['w5', 'w6', 'w7', 'w8', 'w9'], '_ch1');
     hornerNamed(['w10', 'w16', 'w17', 'w18', 'w19'], '_ch2');
@@ -1864,41 +1840,24 @@ export function buildL1PlonkAirBlob({
 
   // ---- Group B (`29` constraints, indices 31..59, selector `p6` = `q_pr13`) ----
   {
-    // Real 13-iteration loop over contiguous `w[16..28]` & `RC_INT_PAIRS_BLOB` (-280 B!)
+    // Real 13-iteration loop over contiguous `w[16..28]` & on-chain `RC_AT(64+k / 77+k)`!
     omC('p0', 'pLo');
-    sb.push('rcP', RC_INT_PAIRS_BLOB);
     // Push s[15] down to s[0] on top of stack via loop (`w15` is shallowest, `w0` is deepest!)
     const dW15 = sb.depth('w15');
     sb.push(null, dW15);
     sb.op(1, Array.from({length: 16}, (_, k) => `ps${15 - k}`),
       16, 'BEGIN', 'OVER', 2, 'ADD', 'PICK', 'ROT', 2, 'ADD', 'ROT', '1SUB', 'DUP', 'NOT', 'UNTIL', '2DROP',
     );
-    // Stack top has `[ps15..ps0]`; `rcP` is at depth 16, `pLo` at 17, `p0` at sb.depth('p0'), `w16` at sb.depth('w16')!
-    // Loop `k = 0..12` (13 rounds): keep `[rcP_rem, k]` on top? Keep `ps15..ps0` on top by rolling `[rcP, k]` cleanly!
     const dP0 = sb.depth('p0');
     const dPLo = sb.depth('pLo');
     const dW16 = sb.depth('w16');
-    // Save `[rcP_rem, k=0]` right BELOW `ps15..ps0`? Even cleaner: pass `k` via `rcP` size (`208 - 16*k`)!
-    // `rcP` starts at 208 B. In each iteration:
-    //   pick `pLo`, pick `p0`, roll `rcP` (depth 18), `16 SPLIT` -> put rem back? No, pick `rcP` and slice `(k*16)`!
-    //   Better: put `k = 0` on main stack BELOW `ps15..ps0`? No, just keep `k` at top? No, `PART_STEP_L1P` wants `[ps15..ps0, pLo, p0, rc16, yk]`!
-    //   With `k` at depth 0 (`[ps15..ps0, k]`):
-    //   - `d(pLo) = dPLo + 1`, `d(p0) = dP0 + 1`, `d(rcP) = 17`
-    //   - Roll `k` out to `TOALTSTACK`? Wait: altstack holds `diff_0..diff_{k-1}`!
-    //   - If we push `k` to altstack BEFORE `PART_STEP_L1P`, `PART_STEP_L1P` pushes `diff_k` ON TOP of `k`, so pop `diff_k`? No, keep `k` on main stack at depth 16 (right below `ps15..ps0`!):
-    //   WAIT: if `k` is at depth 16, `16 PICK` reads `k`, `PART_STEP_L1P` runs cleanly on top 20 items (`ps15..ps0` + 4 args) WITHOUT touching depth 16, and we don't even move `ps15..ps0`!
-    //   Wait: how to increment `k` at depth 16? `16 ROLL 1ADD` puts it at top, which shifts `ps15..ps0`!
-    //   EVEN SIMPLER: put `k` at top, save `k` on altstack? No: `PART_STEP_L1P` leaves `diff_k` on top of altstack!
-    //   So if we push `k` to altstack (`alt: [..., k]`), call `PART_STEP_L1P` (`alt: [..., k, diff_k]`), then `FROMALTSTACK FROMALTSTACK` pops `diff_k` and `k`, `SWAP TOALTSTACK` puts `diff_k` back on altstack (`alt: [..., diff_k]`), and leaves `k` on top of main stack!!
-    //   **GENIUS!!** ZERO stack depth shifts on `ps15..ps0`!
     sb.push(null, 0);
     sb.op(17, Array.from({length: 16}, (_, i) => `ps${15 - i}`),
       'BEGIN',
         'DUP', 'TOALTSTACK',                          // alt: [..., k] | [ps15..ps0, k]
         dPLo + 1, 'PICK',                             // pLo
         dP0 + 2, 'PICK',                              // p0
-        19, 'PICK',                                   // rcP (depth 16 + 3 = 19)
-        3, 'PICK', 4, 'LSHIFTNUM', 'SPLIT', 'NIP', 16, 'SPLIT', 'DROP', // rc16
+        2, 'PICK',                                    // k
         dW16 + 3, 4, 'ROLL', 'SUB', 'PICK',           // w_{16+k} (consumes k from main stack!)
         AFN.PART_STEP_L1P, 'INVOKE',                  // alt: [..., k, diff_k] | [ps15..ps0]
         'FROMALTSTACK', 'FROMALTSTACK', 'SWAP', 'TOALTSTACK', // alt: [..., diff_k] | [ps15..ps0, k]
@@ -1907,7 +1866,6 @@ export function buildL1PlonkAirBlob({
         '1ADD', 'DUP', 13, 'NUMEQUAL',
       'UNTIL', 'DROP',
     );
-    sb.drop('rcP');
     sb.drop('pLo');
     // Pop 13 diffs (`bd12..bd0`) onto main stack, then fold `[wn15-ps15 .. wn0-ps0]` + `[bd12..bd0]` in tight loops!
     const dWn15 = sb.depth('wn15'); // note: `wn15` is shallowest (`dWn15`), `wn0` is deepest (`dWn15 + 15`)
@@ -1957,7 +1915,6 @@ export function buildL1PlonkAirBlob({
   {
     addC('p7', 'mIoMe', 'qMeAll');
     sb.drop('mIoMe');
-    sb.push('rcFull', RC_FULL_BLOB);
     // Push fw0..fw7 (= w16..w23) via loop (`w16` deepest -> push w16..w23 in order!)
     const dW16 = sb.depth('w16');
     sb.push(null, dW16);
@@ -1969,16 +1926,10 @@ export function buildL1PlonkAirBlob({
     sb.renameTop(11, keep11);
 
     // Lane j = 15 (unique: s_hi = DOMAIN_NODE_3)
-    sb.pick('rcFull'); sb.op(1, null, 15 * 64, 'SPLIT', 'NIP');
+    sb.push(null, 15);
     sb.pick('w15'); sb.pick('w15'); sb.push(null, DOMAIN_NODE_3);
     sb.op(15, keep11, AFN.ME_LANE_STEP, 'INVOKE');
 
-    // Lanes j = 14..11 (`4` lanes): s_lo = w[j], s_hi = w[16 + j - 11] = w[j + 5]
-    // Note: `w15` is shallowest (`dW15`), so `w[j]` is at `dW15 + 15 - j`!
-    // Wait: with `j` on top of `keep11`, `ME_LANE_STEP` expects `keep11` right below `[rc64, wj, sLo, sHi]`,
-    // so save `j` on ALTSTACK? No! Altstack holds `t_me[15..j+1]`!
-    // Use the SAME altstack swap trick (`TOALTSTACK j` -> `ME_LANE_STEP` pushes `t_me[j]` above `j` -> `FROMALTSTACK FROMALTSTACK SWAP TOALTSTACK` leaves `t_me[j]` on altstack and `j` back on main stack!)!
-    const dRc = sb.depth('rcFull');
     const dW15 = sb.depth('w15'); // w[j] is at depth dW15 + 15 - j
     const dW16Now = sb.depth('w16'); // w[16 + k] is at depth dW16Now - k
     // Lanes j = 14..11:
@@ -1986,10 +1937,10 @@ export function buildL1PlonkAirBlob({
     sb.op(12, keep11,
       'BEGIN',
         'DUP', 'TOALTSTACK',                          // alt: [..., j] | stack: [..., keep11, j]
-        dRc + 1, 'PICK', 'OVER', 6, 'LSHIFTNUM', 'SPLIT', 'NIP', 64, 'SPLIT', 'DROP', // rc64
-        dW15 + 17, 2, 'PICK', 'SUB', 'PICK',          // w[j] (depth dW15 + 2 + 15 - j = dW15 + 17 - j)
+        'DUP',                                        // j
+        dW15 + 17, 2, 'PICK', 'SUB', 'PICK',          // w[j]
         'DUP',                                        // s_lo = w[j]
-        dW16Now + 14, 4, 'ROLL', 'SUB', 'PICK',       // w[16 + (j-11)] = dW16Now + 3 - (j - 11) = dW16Now + 14 - j! (consumes j!)
+        dW16Now + 14, 4, 'ROLL', 'SUB', 'PICK',       // w[16 + (j-11)] (consumes j!)
         AFN.ME_LANE_STEP, 'INVOKE',
         'FROMALTSTACK', 'FROMALTSTACK', 'SWAP', 'TOALTSTACK', // alt: [..., t_me[j]] | stack: [..., keep11, j]
         '1SUB', 'DUP', 10, 'NUMEQUAL',
@@ -2000,10 +1951,10 @@ export function buildL1PlonkAirBlob({
     sb.op(12, keep11,
       'BEGIN',
         'DUP', 'TOALTSTACK',
-        dRc + 1, 'PICK', 'OVER', 6, 'LSHIFTNUM', 'SPLIT', 'NIP', 64, 'SPLIT', 'DROP', // rc64
+        'DUP',                                        // j
         dW15 + 17, 2, 'PICK', 'SUB', 'PICK',          // w[j]
         'DUP',
-        dW16Now + 3, 4, 'ROLL', 'SUB', 'PICK',        // w[16 + j] (depth dW16Now + 3 - j, consumes j!)
+        dW16Now + 3, 4, 'ROLL', 'SUB', 'PICK',        // w[16 + j] (consumes j!)
         'ADD',                                        // s_lo = w[j] + w[16 + j]
         'OVER',                                       // s_hi = w[j]
         AFN.ME_LANE_STEP, 'INVOKE',
@@ -2012,7 +1963,6 @@ export function buildL1PlonkAirBlob({
       'UNTIL', 'DROP',
     );
     sb.dropTop(11);
-    sb.drop('rcFull');
     sb.op(0, Array.from({length: 16}, (_, j) => `tm${j}`),
       16, 'BEGIN', 'FROMALTSTACK', 'SWAP', '1SUB', 'DUP', 'NOT', 'UNTIL', 'DROP',
     );
@@ -2033,7 +1983,7 @@ export function buildL1PlonkAirBlob({
     sb.pick('p0'); sb.op(2, 'fIdxC', AFN.SUB_P, 'INVOKE', CANON17, 'INVOKE');
     sb.pick('w16');
     for (let k = 1; k < 8; k++) { sb.pick(`w${16 + k}`); sb.op(2, null, 'ADD'); }
-    sb.op(1, 'fSumC', P_PK_P1 - 2n, 'ADD', CANON17, 'INVOKE');
+    sb.op(1, 'fSumC', ...P_PK_M1_OPS, 'ADD', CANON17, 'INVOKE');
 
     sb.emit(0, 'TOALTSTACK');
     sb.roll('fIdxC'); hpush();
@@ -2044,7 +1994,7 @@ export function buildL1PlonkAirBlob({
     sb.op(2, [],
       'BEGIN',
         'OVER', 2, 'ADD', 'PICK',
-        'DUP', P_PK_P1, 'SWAP', 'SUB', MULE_RAW, 'INVOKE',
+        'DUP', ...P_PK_P1_OPS, 'SWAP', 'SUB', MULE_RAW, 'INVOKE',
         AFN.HPUSH_RT, 'INVOKE',
         'SWAP', '1ADD', 'SWAP', '1SUB', 'DUP', 'NOT',
       'UNTIL', '2DROP',
@@ -2086,10 +2036,10 @@ export function buildL1PlonkAirBlob({
 
   const allPinned = new Set([
     ...pinnedIds,
-    ...(coreIdMap ? coreIdMap.values() : [MULE_PK, CANON17, P_PK, MULE_RAW, PK17_TO_24, UNPF_FAST, COLSK, EVAL_EQ]),
+    ...(coreIdMap ? coreIdMap.values() : [MULE_PK, CANON17, P_PK, MULE_RAW, UNP_PK_CANON, PK17_TO_24, UNP_EF, COLSK, EVAL_EQ, ONE_M_PK]),
     AFN.HPUSH_RT, entryId, -1, -2, -3,
   ]);
-  const frozenOrigIds = new Set([AFN.SBOX7_PK, AFN.PACK1]);
+  const frozenOrigIds = new Set([AFN.SBOX7_PK, AFN.RC_AT]);
   const cmp = compactProgramV2(rawBlob, {
     pinnedIds: allPinned,
     globalIds: new Set(GLOBAL_ONE_BYTE_IDS),
