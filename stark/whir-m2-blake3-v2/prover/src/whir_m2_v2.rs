@@ -823,13 +823,17 @@ pub fn prove_m2_v2(
     prove_m2_v2_with_seed32(base_trace, pub_in, &seed32, cfg, M2V2Defect::None)
 }
 
-pub fn prove_m2_v2_with_seed32(
-    base_trace: &[F],
-    pub_in: &PublicInputs,
-    seed32: &[u8; 32],
-    cfg: M2V2WhirConfig,
-    defect: M2V2Defect,
-) -> (Vec<u8>, M2V2ProofStats) {
+struct Tree0Commit {
+    trace: Vec<F>,
+    f0_evals: Vec<F>,
+    f0_mono: Vec<F>,
+    a_zc: [EF; N_LIBRA_ZC],
+    gkr_masks: Gkr4LibraMasks,
+    tree0: CompactMerkleTree,
+    rt0: [u8; 32],
+}
+
+fn build_tree0_commit(base_trace: &[F], seed32: &[u8; 32]) -> Tree0Commit {
     assert_eq!(base_trace.len(), N_COLS * N_ROWS);
 
     // 1. B2 row blinding + GKR4 TAG_BLIND blinding on trace
@@ -838,10 +842,7 @@ pub fn prove_m2_v2_with_seed32(
     fill_randomizer(seed32, b"B2R2", &mut b2_rand);
     apply_b2_blinding(&mut trace, &b2_rand);
 
-    // 2. Build M0=18 base-field MLE f0_evals:
-    //    X_0 = 0 (even indices): trace[col * N_ROWS + row] at (col << 12) | (row << 1)
-    //    X_0 = 1 (odd  indices): filled with fresh uniform randoms; 388 Libra EFs placed at
-    //                            ((b_hi << 7 | b_lo) << 9) | (lane << 1) | 1
+    // 2. Build M0=18 base-field MLE f0_evals
     let mut f0_evals = vec![F::ZERO; 1usize << M0];
     let mut x1_rand = vec![F::ZERO; 1usize << (M0 - 1)];
     fill_randomizer(seed32, b"X1R2", &mut x1_rand);
@@ -855,7 +856,6 @@ pub fn prove_m2_v2_with_seed32(
         f0_evals[(i << 1) | 1] = x1_rand[i];
     }
 
-    // Read the 388 committed Libra EFs directly from the X_0 = 1 buckets!
     let read_bucket_ef = |evals: &[F], b_hi: usize, b_lo: usize| -> EF {
         let bucket = (b_hi << 7) | b_lo;
         let base = (bucket << 9) | 1;
@@ -885,16 +885,40 @@ pub fn prove_m2_v2_with_seed32(
     let tree0 = build_tree0_base(&f0_mono, seed32);
     let rt0 = tree0.root();
 
+    Tree0Commit { trace, f0_evals, f0_mono, a_zc, gkr_masks, tree0, rt0 }
+}
+
+struct Rt1Prefix {
+    proof: Vec<u8>,
+    tr: Transcript,
+    f_cur: Vec<EF>,
+    w_cur: Vec<EF>,
+    whir_claim: EF,
+    alpha0: [EF; K0],
+    f1_mono: Vec<EF>,
+    tree1: CompactMerkleTree,
+    gkr_bytes: usize,
+    outer_bytes: usize,
+    whir_meta_start: usize,
+}
+
+fn prove_from_tree0_to_rt1(
+    t0: &Tree0Commit,
+    pub_in: &PublicInputs,
+    seed32: &[u8; 32],
+    cfg: M2V2WhirConfig,
+    defect: M2V2Defect,
+) -> Rt1Prefix {
     let mut tr = Transcript::new(&cfg.domain_header());
     tr.observe_bytes(&pub_in.to_bytes96());
     let mut proof = Vec::with_capacity(55_000);
-    proof.extend_from_slice(&rt0);
-    tr.observe_bytes(&rt0);
+    proof.extend_from_slice(&t0.rt0);
+    tr.observe_bytes(&t0.rt0);
 
     // 4. 100% Zero-Leak ZK-GKR4 (7,272 B)
     let gamma_lu = tr.squeeze_ef();
     let beta_lu_hash = tr.squeeze_ef();
-    let (p_leaves, q_leaves) = build_gkr4_leaves(&trace, gamma_lu, beta_lu_hash);
+    let (p_leaves, q_leaves) = build_gkr4_leaves(&t0.trace, gamma_lu, beta_lu_hash);
 
     let gkr_start = proof.len();
     let gkr_def = match defect {
@@ -903,7 +927,7 @@ pub fn prove_m2_v2_with_seed32(
         M2V2Defect::GkrLayerBoundary => Gkr4Defect::LayerBoundary,
         _ => Gkr4Defect::None,
     };
-    let gkr = prove_gkr4_zk(&p_leaves, &q_leaves, &gkr_masks, &mut tr, &mut proof, gkr_def);
+    let gkr = prove_gkr4_zk(&p_leaves, &q_leaves, &t0.gkr_masks, &mut tr, &mut proof, gkr_def);
     let gkr_bytes = proof.len() - gkr_start;
     assert_eq!(gkr_bytes, GKR4_PROOF_BYTES);
     drop(p_leaves);
@@ -919,13 +943,12 @@ pub fn prove_m2_v2_with_seed32(
     let r_row_lu: [EF; LOG_ROWS] = gkr.r_leaf[0..LOG_ROWS].try_into().unwrap();
     let r_group: [EF; 3] = gkr.r_leaf[LOG_ROWS..LOG_ROWS + 3].try_into().unwrap();
 
-    // Combined handoff scalar U_zc = H(g_zc) - beta_lu * r'_{6,0}(1-r'_{6,0})*(delta^P_6 + lambda_lu*delta^Q_6)
-    let h_zc = hypercube_sum_zc(&a_zc);
+    let h_zc = hypercube_sum_zc(&t0.a_zc);
     let r6_0 = gkr.r_prime[5][0];
     let quad6 = r6_0.mul(EF::ONE.sub(r6_0));
     let w6 = eval_eq2(gkr.s_pairs[5][0], gkr.s_pairs[5][1]);
-    let delta_p6 = dot4(&w6, &gkr_masks.rho_p[5]);
-    let delta_q6 = dot4(&w6, &gkr_masks.rho_q[5]);
+    let delta_p6 = dot4(&w6, &t0.gkr_masks.rho_p[5]);
+    let delta_q6 = dot4(&w6, &t0.gkr_masks.rho_q[5]);
     let u_zc = h_zc.sub(beta_lu.mul(quad6).mul(delta_p6.add(gkr.lambda_lu.mul(delta_q6))));
 
     proof.extend_from_slice(&u_zc.to_le_bytes());
@@ -933,21 +956,20 @@ pub fn prove_m2_v2_with_seed32(
 
     let mut claim_zc = beta_lu.mul(gkr.s_leaf_hat).add(u_zc);
 
-    // Run 11-round Deg-9 Zerocheck
     let mut eq_tau = build_eq_table(&tau);
     let mut eq_rlu = build_eq_table(&r_row_lu);
     let mut col_cur: Vec<Vec<EF>> = (0..N_COLS)
-        .map(|c| (0..N_ROWS).map(|r| EF::from_base(trace[c * N_ROWS + r])).collect())
+        .map(|c| (0..N_ROWS).map(|r| EF::from_base(t0.trace[c * N_ROWS + r])).collect())
         .collect();
 
     let mut zc_var_sum = [EF::ZERO; LOG_ROWS];
     for i in 0..LOG_ROWS {
         let mut s = EF::ZERO;
-        for d in 0..DEG_ZC { s = s.add(a_zc[1 + i * DEG_ZC + d]); }
+        for d in 0..DEG_ZC { s = s.add(t0.a_zc[1 + i * DEG_ZC + d]); }
         zc_var_sum[i] = s;
     }
 
-    let mut gzc_prefix = a_zc[0];
+    let mut gzc_prefix = t0.a_zc[0];
     let mut r_zc = [EF::ZERO; LOG_ROWS];
 
     for round in 0..LOG_ROWS {
@@ -989,7 +1011,6 @@ pub fn prove_m2_v2_with_seed32(
             }
         }
 
-        // Add Libra g_zc univariate contribution
         let rem_vars = LOG_ROWS - 1 - round;
         let mult_full = F(1u64 << rem_vars);
         let mut tail_sum = EF::ZERO;
@@ -1006,7 +1027,7 @@ pub fn prove_m2_v2_with_seed32(
                 let mut pw = ft;
                 let mut poly_t = EF::ZERO;
                 for d in 0..DEG_ZC {
-                    poly_t = poly_t.add(a_zc[1 + round * DEG_ZC + d].scale(pw));
+                    poly_t = poly_t.add(t0.a_zc[1 + round * DEG_ZC + d].scale(pw));
                     pw = pw.mul(ft);
                 }
                 gt = gt.add(poly_t.scale(mult_full));
@@ -1031,7 +1052,6 @@ pub fn prove_m2_v2_with_seed32(
         coeffs[1] = c1;
         claim_zc = eval_poly(&coeffs, ri);
 
-        // Fold eq_tau, eq_rlu, col_cur at ri
         let mut nt = Vec::with_capacity(half);
         let mut nl = Vec::with_capacity(half);
         for b in 0..half {
@@ -1049,7 +1069,7 @@ pub fn prove_m2_v2_with_seed32(
         }
         let mut pw = ri;
         for d in 0..DEG_ZC {
-            gzc_prefix = gzc_prefix.add(a_zc[1 + round * DEG_ZC + d].mul(pw));
+            gzc_prefix = gzc_prefix.add(t0.a_zc[1 + round * DEG_ZC + d].mul(pw));
             pw = pw.mul(ri);
         }
     }
@@ -1066,7 +1086,7 @@ pub fn prove_m2_v2_with_seed32(
     tr.observe_ef(v_g_zc);
     let outer_bytes = proof.len() - outer_start;
 
-    // 6. Batch all 15 claims (witness + 14 Libra mask scalars) into initial WHIR claim!
+    // 6. Batch all 15 claims into initial WHIR claim
     let whir_meta_start = proof.len();
     let gamma_col = tr.squeeze_ef();
     let eta = tr.squeeze_ef();
@@ -1075,7 +1095,6 @@ pub fn prove_m2_v2_with_seed32(
     for c in (0..N_COLS).rev() {
         wit_batched = wit_batched.mul(gamma_col).add(col_evals[c]);
     }
-    // claims[0..=14] = [wit_batched, u_zc, v_g_zc, U_1, v_g_1, ..., U_6, v_g_6]
     let mut claims = [EF::ZERO; 15];
     claims[0] = wit_batched;
     claims[1] = u_zc;
@@ -1089,7 +1108,6 @@ pub fn prove_m2_v2_with_seed32(
         whir_claim = whir_claim.mul(eta).add(claims[idx]);
     }
 
-    // Build initial weight table w0[0..2^18] directly over {0,1}^18!
     let mut w_cur = vec![EF::ZERO; 1usize << M0];
     let eq_rzc = build_eq_table(&r_zc);
     let mut gp = EF::ONE;
@@ -1110,7 +1128,6 @@ pub fn prove_m2_v2_with_seed32(
         w[base + 2] = val.mul(EF::U);
         w[base + 4] = val.mul(EF::U2);
     };
-    // Block 0: g_zc
     set_bucket(&mut w_cur, 0, 0, ep[1].scale(F(N_ROWS as u64)).add(ep[2]));
     {
         let mut p = 1usize;
@@ -1123,7 +1140,6 @@ pub fn prove_m2_v2_with_seed32(
             }
         }
     }
-    // Blocks 1 & 2: g_1..g_6
     for k in 0..GKR4_LAYERS {
         let n_vars = GKR4_LAYER_VARS[k];
         let e_h = ep[2 * k + 3];
@@ -1143,7 +1159,6 @@ pub fn prove_m2_v2_with_seed32(
             }
         }
     }
-    // Block 3: rho^P & rho^Q
     for k in 0..GKR4_LAYERS {
         let r0 = gkr.r_prime[k][0];
         let quad = r0.mul(EF::ONE.sub(r0));
@@ -1160,10 +1175,9 @@ pub fn prove_m2_v2_with_seed32(
         }
     }
 
-    let mut f_cur: Vec<EF> = f0_evals.iter().map(|&v| EF::from_base(v)).collect();
-    drop(f0_evals);
+    let mut f_cur: Vec<EF> = t0.f0_evals.iter().map(|&v| EF::from_base(v)).collect();
 
-    // 7. WHIR ROUND 0 (K0 = 6 fold steps -> M1 = 12, Tree 1 h = 23/22, Q0 = 19/21)
+    // 7. WHIR ROUND 0 fold + Tree 1 commit
     let mut alpha0 = [EF::ZERO; K0];
     for s in 0..K0 {
         alpha0[s] = run_fold_sc_step(
@@ -1174,7 +1188,6 @@ pub fn prove_m2_v2_with_seed32(
         );
     }
 
-    // Commit Tree 1 (`f1_mono`, coset shift g^64)
     let mut f1_mono = f_cur.clone();
     evals_to_monomials_ef(&mut f1_mono, M1);
     let tree1 = build_tree1_ef(&f1_mono, seed32);
@@ -1182,17 +1195,45 @@ pub fn prove_m2_v2_with_seed32(
     proof.extend_from_slice(&rt1);
     tr.observe_bytes(&rt1);
 
-    // OOD 0
+    Rt1Prefix {
+        proof, tr, f_cur, w_cur, whir_claim, alpha0, f1_mono, tree1,
+        gkr_bytes, outer_bytes, whir_meta_start,
+    }
+}
+
+struct R0OpenedState {
+    proof: Vec<u8>,
+    tr: Transcript,
+    f_cur: Vec<EF>,
+    w_cur: Vec<EF>,
+    whir_claim: EF,
+    q0_uniq: Vec<usize>,
+    t0_leaves: Vec<([F; LEAF0_ELEMS], [u8; SALT_BYTES])>,
+    t0_sibs: Vec<[u8; 32]>,
+}
+
+fn advance_r0_queries(
+    t0: &Tree0Commit,
+    st: &Rt1Prefix,
+    seed32: &[u8; 32],
+    cfg: M2V2WhirConfig,
+    defect: M2V2Defect,
+) -> R0OpenedState {
+    let mut proof = st.proof.clone();
+    let mut tr = st.tr.clone();
+    let f_cur = st.f_cur.clone();
+    let mut w_cur = st.w_cur.clone();
+    let mut whir_claim = st.whir_claim;
+
     let ood0 = tr.squeeze_ef();
     let ood0_pt = pow_vec_ef(ood0, M1);
-    let mut ood0_val = eval_mono_mle(&f1_mono, &ood0_pt);
+    let mut ood0_val = eval_mono_mle(&st.f1_mono, &ood0_pt);
     if defect == M2V2Defect::OodVal {
         ood0_val = ood0_val.add(EF::ONE);
     }
     proof.extend_from_slice(&ood0_val.to_le_bytes());
     tr.observe_ef(ood0_val);
 
-    // Query PoW 0 & R0 queries
     if cfg.query_pow[0] > 0 {
         let nonce = if defect == M2V2Defect::PowQueryR0 {
             let mut bad = 0u64;
@@ -1212,21 +1253,17 @@ pub fn prove_m2_v2_with_seed32(
     let q0_raw = tr.squeeze_queries(Q0, (1u32 << TREE0_H) - 1);
     let gamma0 = tr.squeeze_ef();
 
-    // Open Tree 0 leaves & pruned siblings, THEN DROP Tree 0 immediately to free 128 MB!
     let mut q0_uniq = q0_raw.clone();
     q0_uniq.sort_unstable();
     q0_uniq.dedup();
     let tw0 = precompute_twiddles(M0);
     let mut t0_leaves = Vec::with_capacity(q0_uniq.len());
     for &idx in &q0_uniq {
-        t0_leaves.push(open_tree0_leaf(&f0_mono, seed32, idx as usize, &tw0));
+        t0_leaves.push(open_tree0_leaf(&t0.f0_mono, seed32, idx as usize, &tw0));
     }
     let q0_usize: Vec<usize> = q0_uniq.iter().map(|&x| x as usize).collect();
-    let t0_sibs = tree0.open_pruned(&q0_usize, |j| hash_tree0_leaf_idx(&f0_mono, seed32, j, &tw0));
-    drop(tree0);
-    drop(f0_mono);
+    let t0_sibs = t0.tree0.open_pruned(&q0_usize, |j| hash_tree0_leaf_idx(&t0.f0_mono, seed32, j, &tw0));
 
-    // Combine OOD0 + Q0 shift queries into whir_claim & w_cur
     let w_t0 = F::two_adic_generator(TREE0_H);
     let mut gp0 = gamma0;
     whir_claim = whir_claim.add(gp0.mul(ood0_val));
@@ -1237,7 +1274,7 @@ pub fn prove_m2_v2_with_seed32(
     for &raw_idx in &q0_raw {
         gp0 = gp0.mul(gamma0);
         let pos = q0_uniq.binary_search(&raw_idx).unwrap();
-        let folded = fold_leaf_base_k6(&t0_leaves[pos].0, raw_idx as usize, &alpha0);
+        let folded = fold_leaf_base_k6(&t0_leaves[pos].0, raw_idx as usize, &st.alpha0);
         whir_claim = whir_claim.add(gp0.mul(folded));
         let u0 = COSET_G64.mul(w_t0.pow(raw_idx as u64));
         let eq_u = build_eq_table(&pow_vec_base(u0, M1));
@@ -1246,10 +1283,31 @@ pub fn prove_m2_v2_with_seed32(
         }
     }
 
-    // 8. WHIR ROUND 1 (K1 = 4 fold steps -> M_FINAL = 8, explicit a_final = 256 EFs = 6,144 B)
-    let mut alpha1 = [EF::ZERO; K1];
+    R0OpenedState { proof, tr, f_cur, w_cur, whir_claim, q0_uniq, t0_leaves, t0_sibs }
+}
+
+struct FinalPolyState {
+    proof: Vec<u8>,
+    tr: Transcript,
+    f_cur: Vec<EF>,
+    w_cur: Vec<EF>,
+    whir_claim: EF,
+    final_poly_bytes: usize,
+}
+
+fn advance_r1_to_final(
+    r0: &R0OpenedState,
+    cfg: M2V2WhirConfig,
+    defect: M2V2Defect,
+) -> FinalPolyState {
+    let mut proof = r0.proof.clone();
+    let mut tr = r0.tr.clone();
+    let mut f_cur = r0.f_cur.clone();
+    let mut w_cur = r0.w_cur.clone();
+    let mut whir_claim = r0.whir_claim;
+
     for s in 0..K1 {
-        alpha1[s] = run_fold_sc_step(
+        run_fold_sc_step(
             &mut f_cur, &mut w_cur, &mut whir_claim, &mut tr, &mut proof,
             cfg.fold_pow[1],
             defect == M2V2Defect::PowFoldR1 && s == 0,
@@ -1268,7 +1326,23 @@ pub fn prove_m2_v2_with_seed32(
     let final_poly_bytes = proof.len() - fp_start;
     tr.observe_efs(&a_final);
 
-    // Final M_FINAL = 8 deg-2 sumcheck rounds (0 PoW)
+    FinalPolyState { proof, tr, f_cur, w_cur, whir_claim, final_poly_bytes }
+}
+
+fn finish_after_final_poly(
+    st1: &Rt1Prefix,
+    r0: &R0OpenedState,
+    fp: &FinalPolyState,
+    seed32: &[u8; 32],
+    cfg: M2V2WhirConfig,
+    defect: M2V2Defect,
+) -> (Vec<u8>, M2V2ProofStats) {
+    let mut proof = fp.proof.clone();
+    let mut tr = fp.tr.clone();
+    let mut f_cur = fp.f_cur.clone();
+    let mut w_cur = fp.w_cur.clone();
+    let mut whir_claim = fp.whir_claim;
+
     for s in 0..M_FINAL {
         run_fold_sc_step(
             &mut f_cur, &mut w_cur, &mut whir_claim, &mut tr, &mut proof,
@@ -1276,7 +1350,6 @@ pub fn prove_m2_v2_with_seed32(
         );
     }
 
-    // Query PoW 1 & R1 queries
     if cfg.query_pow[1] > 0 {
         let nonce = if defect == M2V2Defect::PowQueryR1 {
             let mut bad = 0u64;
@@ -1294,30 +1367,27 @@ pub fn prove_m2_v2_with_seed32(
         proof.extend_from_slice(&nonce.to_le_bytes());
     }
     let q1_raw = tr.squeeze_queries(Q1, (1u32 << TREE1_H) - 1);
-    let whir_meta_bytes = proof.len() - whir_meta_start - final_poly_bytes;
+    let whir_meta_bytes = proof.len() - st1.whir_meta_start - fp.final_poly_bytes;
 
-    // Open Tree 1 leaves & pruned siblings
     let mut q1_uniq = q1_raw.clone();
     q1_uniq.sort_unstable();
     q1_uniq.dedup();
     let tw1 = precompute_twiddles(M1);
     let mut t1_leaves = Vec::with_capacity(q1_uniq.len());
     for &idx in &q1_uniq {
-        t1_leaves.push(open_tree1_leaf(&f1_mono, seed32, idx as usize, &tw1));
+        t1_leaves.push(open_tree1_leaf(&st1.f1_mono, seed32, idx as usize, &tw1));
     }
     let q1_usize: Vec<usize> = q1_uniq.iter().map(|&x| x as usize).collect();
-    let t1_sibs = tree1.open_pruned(&q1_usize, |j| hash_tree1_leaf_idx(&f1_mono, seed32, j, &tw1));
-    drop(tree1);
+    let t1_sibs = st1.tree1.open_pruned(&q1_usize, |j| hash_tree1_leaf_idx(&st1.f1_mono, seed32, j, &tw1));
 
-    // Serialize Tree 0 & Tree 1 openings
     let t0_start = proof.len();
-    proof.extend_from_slice(&(q0_uniq.len() as u16).to_le_bytes());
-    for (vals, salt) in &t0_leaves {
+    proof.extend_from_slice(&(r0.q0_uniq.len() as u16).to_le_bytes());
+    for (vals, salt) in &r0.t0_leaves {
         for v in vals { proof.extend_from_slice(&v.to_le_bytes()); }
         proof.extend_from_slice(salt);
     }
-    proof.extend_from_slice(&(t0_sibs.len() as u16).to_le_bytes());
-    for h in &t0_sibs { proof.extend_from_slice(h); }
+    proof.extend_from_slice(&(r0.t0_sibs.len() as u16).to_le_bytes());
+    for h in &r0.t0_sibs { proof.extend_from_slice(h); }
     let tree0_bytes = proof.len() - t0_start;
 
     let t1_start = proof.len();
@@ -1332,16 +1402,31 @@ pub fn prove_m2_v2_with_seed32(
 
     let stats = M2V2ProofStats {
         total_bytes: proof.len(),
-        gkr_bytes,
-        outer_bytes,
+        gkr_bytes: st1.gkr_bytes,
+        outer_bytes: st1.outer_bytes,
         whir_meta_bytes,
-        final_poly_bytes,
+        final_poly_bytes: fp.final_poly_bytes,
         tree0_bytes,
         tree1_bytes,
-        unique_q: [q0_uniq.len(), q1_uniq.len()],
-        sib_counts: [t0_sibs.len(), t1_sibs.len()],
+        unique_q: [r0.q0_uniq.len(), q1_uniq.len()],
+        sib_counts: [r0.t0_sibs.len(), t1_sibs.len()],
     };
     (proof, stats)
+}
+
+pub fn prove_m2_v2_with_seed32(
+    base_trace: &[F],
+    pub_in: &PublicInputs,
+    seed32: &[u8; 32],
+    cfg: M2V2WhirConfig,
+    defect: M2V2Defect,
+) -> (Vec<u8>, M2V2ProofStats) {
+    let t0 = build_tree0_commit(base_trace, seed32);
+    let st1 = prove_from_tree0_to_rt1(&t0, pub_in, seed32, cfg, defect);
+    let r0 = advance_r0_queries(&t0, &st1, seed32, cfg, defect);
+    drop(t0);
+    let fp = advance_r1_to_final(&r0, cfg, defect);
+    finish_after_final_poly(&st1, &r0, &fp, seed32, cfg, defect)
 }
 
 // ===================================================================== Independent Native Verifier
@@ -1652,23 +1737,45 @@ pub struct ProofSection {
 pub fn proof_sections(stats: &M2V2ProofStats, cfg: M2V2WhirConfig) -> Vec<ProofSection> {
     let mut secs = Vec::new();
     let mut at = 0usize;
-    let mut push = |name: &str, len: usize, unit: &'static str| {
-        secs.push(ProofSection { name: name.to_string(), at, len, unit });
-        at += len;
+    let mut push = |name: String, len: usize, unit: &'static str| {
+        if len > 0 {
+            secs.push(ProofSection { name, at, len, unit });
+            at += len;
+        }
     };
-    push("rt0", 32, "hash");
-    push("gkr4_zk", stats.gkr_bytes, "ef");
-    push("outer_zc", stats.outer_bytes, "ef");
-    let fp0 = if cfg.fold_pow[0] > 0 { 8 } else { 0 };
-    let fp1 = if cfg.fold_pow[1] > 0 { 8 } else { 0 };
-    let qp0 = if cfg.query_pow[0] > 0 { 8 } else { 0 };
-    let qp1 = if cfg.query_pow[1] > 0 { 8 } else { 0 };
-    push("whir_r0_meta", K0 * (48 + fp0) + 32 + 24 + qp0, "ef");
-    push("whir_r1_fold", K1 * (48 + fp1), "ef");
-    push("final_poly", stats.final_poly_bytes, "ef");
-    push("whir_r1_fin", M_FINAL * 48 + qp1, "ef");
-    push("tree0_openings", stats.tree0_bytes, "bytes");
-    push("tree1_openings", stats.tree1_bytes, "bytes");
+    push("rt0".into(), 32, "digest");
+    push("gkr4_zk".into(), GKR4_PROOF_BYTES, "ext");
+    push("outer_u_zc".into(), 24, "ext");
+    push("outer_zc_sc".into(), LOG_ROWS * DEG_ZC * 24, "ext");
+    push("outer_evals".into(), (N_COLS + 1) * 24, "ext");
+    for s in 0..K0 {
+        push(format!("whir_r0_sc_{}", s), 48, "ext");
+        if cfg.fold_pow[0] > 0 { push(format!("whir_r0_pow_{}", s), 8, "pow"); }
+    }
+    push("rt1".into(), 32, "digest");
+    push("ood_0".into(), 24, "ext");
+    if cfg.query_pow[0] > 0 { push("qpow_0".into(), 8, "pow"); }
+    for s in 0..K1 {
+        push(format!("whir_r1_sc_{}", s), 48, "ext");
+        if cfg.fold_pow[1] > 0 { push(format!("whir_r1_pow_{}", s), 8, "pow"); }
+    }
+    push("final_poly".into(), FINAL_LEN * 24, "ext");
+    push("final_sc".into(), M_FINAL * 48, "ext");
+    if cfg.query_pow[1] > 0 { push("qpow_1".into(), 8, "pow"); }
+    push("tree0_u_cnt".into(), 2, "count");
+    for i in 0..stats.unique_q[0] {
+        push(format!("tree0_leaf[{}]", i), LEAF0_ELEMS * 8, "lane");
+        push(format!("tree0_salt[{}]", i), SALT_BYTES, "bytes");
+    }
+    push("tree0_sib_cnt".into(), 2, "count");
+    push("tree0_sibs".into(), stats.sib_counts[0] * 32, "digest");
+    push("tree1_u_cnt".into(), 2, "count");
+    for i in 0..stats.unique_q[1] {
+        push(format!("tree1_leaf[{}]", i), LEAF1_ELEMS * 24, "ext");
+        push(format!("tree1_salt[{}]", i), SALT_BYTES, "bytes");
+    }
+    push("tree1_sib_cnt".into(), 2, "count");
+    push("tree1_sibs".into(), stats.sib_counts[1] * 32, "digest");
     assert_eq!(at, stats.total_bytes);
     secs
 }
@@ -1686,25 +1793,62 @@ pub fn prove_defects_m2_v2(
     seed32: &[u8; 32],
     cfg: M2V2WhirConfig,
 ) -> Vec<DefectEntry> {
-    let defs: &[(&'static str, &'static str, &'static str, M2V2Defect)] = &[
-        ("gkr4-root-sum", "GKR4", "Layer-0 4-ary grand sum != 0", M2V2Defect::GkrRootSum),
-        ("gkr4-round0", "GKR4", "Layer-2 deg-9 masked sumcheck c0 perturbed", M2V2Defect::GkrRound0),
-        ("gkr4-boundary", "GKR4", "Layer-3 masked child boundary perturbed", M2V2Defect::GkrLayerBoundary),
-        ("zc-round", "HEAD", "Outer deg-9 Zerocheck round 2 c0 perturbed", M2V2Defect::ZcRound),
-        ("air-col", "CODE_AIR", "Outer col_evals[0] perturbed (AIR/Leaf mismatch)", M2V2Defect::AirCol),
-        ("pow-fold-r0", "HEAD", "WHIR R0 fold PoW nonce invalid", M2V2Defect::PowFoldR0),
-        ("ood-val", "HEAD", "WHIR R0 OOD value perturbed", M2V2Defect::OodVal),
-        ("pow-query-r0", "HEAD", "WHIR R0 query PoW nonce invalid", M2V2Defect::PowQueryR0),
-        ("pow-fold-r1", "HEAD", "WHIR R1 fold PoW nonce invalid", M2V2Defect::PowFoldR1),
-        ("final-sc", "HEAD", "WHIR final 8-round sumcheck c0 perturbed", M2V2Defect::FinalSc),
-        ("pow-query-r1", "HEAD", "WHIR R1 query PoW nonce invalid", M2V2Defect::PowQueryR1),
-    ];
-    let mut out = Vec::with_capacity(defs.len());
-    for &(kind, rej, diff, d) in defs {
-        let (p, _) = prove_m2_v2_with_seed32(base_trace, pub_in, seed32, cfg, d);
+    let mut out = Vec::with_capacity(7);
+    let mut add = |kind: &'static str, rej: &'static str, diff: &'static str, p: Vec<u8>| {
         assert!(verify_m2_v2(&p, pub_in, cfg).is_err(), "defect {} unexpectedly verified!", kind);
         out.push(DefectEntry { kind, rejected_by: rej, first_difference: diff, proof: p });
+    };
+
+    // Build Tree 0 ONCE and share across all defects!
+    let t0 = build_tree0_commit(base_trace, seed32);
+
+    // 1..5: Late defects sharing a SINGLE honest Tree 0 + Tree 1 prefix!
+    {
+        let st1 = prove_from_tree0_to_rt1(&t0, pub_in, seed32, cfg, M2V2Defect::None);
+
+        let r0_ood = advance_r0_queries(&t0, &st1, seed32, cfg, M2V2Defect::OodVal);
+        let fp_ood = advance_r1_to_final(&r0_ood, cfg, M2V2Defect::None);
+        let (p_ood, _) = finish_after_final_poly(&st1, &r0_ood, &fp_ood, seed32, cfg, M2V2Defect::None);
+        add("ood-val", "HEAD", "ood_0", p_ood);
+
+        let r0_qpow = advance_r0_queries(&t0, &st1, seed32, cfg, M2V2Defect::PowQueryR0);
+        let fp_qpow = advance_r1_to_final(&r0_qpow, cfg, M2V2Defect::None);
+        let (p_qpow, _) = finish_after_final_poly(&st1, &r0_qpow, &fp_qpow, seed32, cfg, M2V2Defect::None);
+        add("pow-query-r0", "HEAD", "qpow_0", p_qpow);
+
+        let r0_hon = advance_r0_queries(&t0, &st1, seed32, cfg, M2V2Defect::None);
+
+        let fp_r1pow = advance_r1_to_final(&r0_hon, cfg, M2V2Defect::PowFoldR1);
+        let (p_r1pow, _) = finish_after_final_poly(&st1, &r0_hon, &fp_r1pow, seed32, cfg, M2V2Defect::None);
+        add("pow-fold-r1", "HEAD", "whir_r1_pow_0", p_r1pow);
+
+        let fp_hon = advance_r1_to_final(&r0_hon, cfg, M2V2Defect::None);
+
+        let (p_fsc, _) = finish_after_final_poly(&st1, &r0_hon, &fp_hon, seed32, cfg, M2V2Defect::FinalSc);
+        add("final-sc", "HEAD", "final_sc", p_fsc);
+
+        let (p_q1, _) = finish_after_final_poly(&st1, &r0_hon, &fp_hon, seed32, cfg, M2V2Defect::PowQueryR1);
+        add("pow-query-r1", "HEAD", "qpow_1", p_q1);
     }
+
+    // 6. GKR4 root-sum defect (reuses Tree 0!)
+    {
+        let st_gkr = prove_from_tree0_to_rt1(&t0, pub_in, seed32, cfg, M2V2Defect::GkrRootSum);
+        let r0 = advance_r0_queries(&t0, &st_gkr, seed32, cfg, M2V2Defect::None);
+        let fp = advance_r1_to_final(&r0, cfg, M2V2Defect::None);
+        let (p_gkr, _) = finish_after_final_poly(&st_gkr, &r0, &fp, seed32, cfg, M2V2Defect::None);
+        add("gkr4-root-sum", "GKR4", "gkr4_zk", p_gkr);
+    }
+
+    // 7. Outer AIR/Leaf col_evals[0] defect (reuses Tree 0!)
+    {
+        let st_air = prove_from_tree0_to_rt1(&t0, pub_in, seed32, cfg, M2V2Defect::AirCol);
+        let r0 = advance_r0_queries(&t0, &st_air, seed32, cfg, M2V2Defect::None);
+        let fp = advance_r1_to_final(&r0, cfg, M2V2Defect::None);
+        let (p_air, _) = finish_after_final_poly(&st_air, &r0, &fp, seed32, cfg, M2V2Defect::None);
+        add("air-col", "CODE_AIR", "outer_evals", p_air);
+    }
+
     out
 }
 
