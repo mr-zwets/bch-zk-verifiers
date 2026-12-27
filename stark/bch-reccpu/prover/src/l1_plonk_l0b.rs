@@ -26,8 +26,8 @@
 //!   `fin_sc`-batched Tree 1), `eval_w0_rv32im`, terminal WHIR equation, and wrap-free `MODE_U11` PoW (incl. 6-limb top bound) & query checks!
 
 use crate::dm_gl16::{
-    empty_hashes_3ary, Digest5, DOMAIN_FS_IN, DOMAIN_LEAF, RATE, RATE_EF, RC_FINAL, RC_INIT,
-    RC_INT, T, TAG_POW,
+    empty_hashes_3ary, Digest5, DOMAIN_FS_IN, DOMAIN_GUEST_P2, DOMAIN_LEAF, RATE, RATE_EF,
+    RC_FINAL, RC_INIT, RC_INT, T, TAG_POW,
 };
 use crate::fft::bitrev;
 use crate::field::{EF, F, INV_2, P};
@@ -43,8 +43,8 @@ use crate::rv32im_air::{
     C_M_SHAMT, C_M_U8, C_M_XOR4, C_NEW_RD, C_OLD_RD, C_PC, C_R0, C_RAM_ACTIVE, C_RAM_ADDR,
     C_RAM_STEP_HI, C_RD, C_RD_NZ, C_RS1, C_RS1_VAL, C_RS2, C_S0, C_S1, C_S2, C_TS1, C_TS2, C_TSD,
     C_U0, C_USE_IMM, C_V0, C_W0, C_X0, DEG_ZC_BOOT, DOMAIN_ELF_META, INV_16, INV_4, LOG_GROUPS,
-    N_COLS, N_GROUPS, N_NEXT_BOOT, POW2_31, POW2_32, TAG_BLIND, TAG_PUB_IN, TAG_PUB_OUT, TAG_RAM,
-    TAG_REG, TAG_ROM, TAG_SHAMT, TAG_U8, TAG_XOR4,
+    N_COLS, N_GROUPS, N_NEXT_BOOT, POW2_31, POW2_32, TAG_BLIND, TAG_P2_CALL, TAG_P2_IN,
+    TAG_PUB_IN, TAG_PUB_OUT, TAG_RAM, TAG_REG, TAG_ROM, TAG_SHAMT, TAG_U8, TAG_XOR4,
 };
 
 // ========================================================================= Pre-allocated Constants
@@ -100,8 +100,12 @@ struct Consts {
     tag_xor4: Wire3,
     tag_shamt: Wire3,
     tag_blind: Wire3,
+    tag_p2_call: Wire3,
+    tag_p2_in: Wire3,
     dom_io_pub: Wire3,
     dom_elf_meta: Wire3,
+    dom_guest_p2: Option<Wire3>,
+    f254: Option<Wire3>,
     dom_fs_012: Wire3,
     dom_fs_3: Wire3,
     dom_leaf_66: Wire3, // [DOMAIN_LEAF, 66, 0] (Tree 0: 64 F + 2 salt = 6 RATE=11 perms)
@@ -137,9 +141,14 @@ struct Consts {
 impl Consts {
     fn new(b: &mut L1PlonkBuilder, cfg: &InnerWhirConfig) -> Self {
         let profile = cfg.profile;
-        assert_eq!(profile, InnerProfile::L0B_1TREE_LB9_2R);
+        assert!(
+            profile == InnerProfile::L0B_1TREE_LB9_2R || profile == InnerProfile::L0B_1TREE_P2,
+            "unsupported L0b 1-tree profile {}",
+            profile.name
+        );
         assert_eq!(cfg.cap_d3, 2);
         assert!(!cfg.use_rt_elf);
+        let use_p2 = profile.use_p2;
         let geoms = profile.round_geoms();
 
         let mk_bf_rots = |stage_k: usize| -> Vec<F> {
@@ -328,8 +337,12 @@ impl Consts {
             tag_xor4: small_f[TAG_XOR4 as usize],
             tag_shamt: small_f[TAG_SHAMT as usize],
             tag_blind: small_f[TAG_BLIND as usize],
+            tag_p2_call: small_f[TAG_P2_CALL as usize],
+            tag_p2_in: small_f[TAG_P2_IN as usize],
             dom_io_pub: b.const_f(DOMAIN_IO_PUB),
             dom_elf_meta: b.const_f(DOMAIN_ELF_META),
+            dom_guest_p2: if use_p2 { Some(b.const_f(DOMAIN_GUEST_P2)) } else { None },
+            f254: if use_p2 { Some(b.const_f(F(254))) } else { None },
             dom_fs_012: b.const3([DOMAIN_FS_IN[0], DOMAIN_FS_IN[1], DOMAIN_FS_IN[2]]),
             dom_fs_3: b.const_f(DOMAIN_FS_IN[3]),
             dom_leaf_66: b.const3([DOMAIN_LEAF, F(66), F::ZERO]),
@@ -919,6 +932,8 @@ fn c_apply_mi(b: &mut L1PlonkBuilder, st: &mut [Wire3; T], k: &Consts) {
 struct CircuitRowCoords {
     x0: Wire3,
     x1: Wire3,
+    x2: Wire3,
+    x12: Wire3,
     row_val: Wire3,
     eq_zero: Wire3,
     eq_last_exec: Wire3,
@@ -929,6 +944,17 @@ struct CircuitRowCoords {
     is_lo256: Wire3,
     is_blind_gkr: Wire3,
     is_boot: Wire3,
+    is_p2_io: Wire3,
+    p2_s0: Wire3,
+    p2_s3: Wire3,
+    p2_io_0: Wire3,
+    is_p2_io_trans: Wire3,
+    dm_act: Wire3,
+    dm_s0: Wire3,
+    dm_s1: Wire3,
+    dm_s2: Wire3,
+    block_base: Wire3,
+    io_pair_base: Wire3,
     eq_row32: Wire3,
     eq_first_boot: Wire3,
     eq_last_boot: Wire3,
@@ -941,7 +967,7 @@ struct CircuitRowCoords {
     pow2_sh_val: Wire3,
 }
 
-fn c_eval_row_coords_boot(b: &mut L1PlonkBuilder, x: &[Wire3], k: &Consts) -> CircuitRowCoords {
+fn c_eval_row_coords_boot(b: &mut L1PlonkBuilder, x: &[Wire3], k: &Consts, use_p2: bool) -> CircuitRowCoords {
     let l = x.len();
     debug_assert_eq!(l, 13);
     let one = b.one;
@@ -968,38 +994,151 @@ fn c_eval_row_coords_boot(b: &mut L1PlonkBuilder, x: &[Wire3], k: &Consts) -> Ci
     let eq_zero = b.ef_mul(eq_lo5_hi6, om_x[5]);
     let eq_row32 = b.ef_mul(eq_lo5_hi6, x[5]);
 
-    // Non-ZK (`zk = false`): rows 0..6,143 = RV32IM exec cycles, rows 6,144..8,191 = boot-hash rows!
+    // Non-ZK (`zk = false`): rows 6,144..8,191 = boot-hash rows
     let is_boot = b.ef_mul(x[12], x[11]);
     let is_blind_gkr = b.zero;
-    let is_exec = b.ef_sub(one, is_boot);
 
-    // eq_last_exec = eq(x, 6,143) = x[12] * (1 - x[11]) * prod_{0..11} x[b]
-    let t_b1 = b.ef_mul(x[12], om_x[11]);
-    let t_b2 = b.ef_mul(x[10], x[9]);
-    let mut x_lo7 = x[0];
-    for bit in 1..7 {
-        x_lo7 = b.ef_mul(x_lo7, x[bit]);
-    }
-    let x_78 = b.ef_mul(x[7], x[8]);
-    let x_78910 = b.ef_mul(x_78, t_b2);
-    let x_lo11 = b.ef_mul(x_lo7, x_78910);
-    let eq_last_exec = b.ef_mul(t_b1, x_lo11);
-    let is_exec_trans = b.ef_sub(is_exec, eq_last_exec);
+    let (
+        is_exec,
+        eq_last_exec,
+        is_exec_trans,
+        eq_first_boot,
+        eq_last_boot,
+        b_s0,
+        b_s1,
+        b_s2,
+        is_p2_io,
+        p2_s0,
+        p2_s3,
+        p2_io_0,
+        is_p2_io_trans,
+        dm_act,
+        dm_s0,
+        dm_s1,
+        dm_s2,
+        block_base,
+        io_pair_base,
+    ) = if use_p2 {
+        let t_b1 = b.ef_mul(x[12], om_x[11]);
+        let t_b2 = b.ef_mul(x[10], x[9]);
+        let mut x_lo7 = x[0];
+        for bit in 1..7 {
+            x_lo7 = b.ef_mul(x_lo7, x[bit]);
+        }
+        let x_78 = b.ef_mul(x[7], x[8]);
+        let x_78910 = b.ef_mul(x_78, t_b2);
+        let x_lo11 = b.ef_mul(x_lo7, x_78910);
 
-    // eq_first_boot = is_boot * eq_lo5 * om_x[5] * eq_hi6
-    let eq_lo6 = b.ef_mul(eq_lo5, om_x[5]);
-    let eq_lo11 = b.ef_mul(eq_lo6, eq_hi6);
-    let eq_first_boot = b.ef_mul(is_boot, eq_lo11);
+        // eq_first_boot = is_boot * eq_lo5 * om_x[5] * eq_hi6
+        let eq_lo6 = b.ef_mul(eq_lo5, om_x[5]);
+        let eq_lo11 = b.ef_mul(eq_lo6, eq_hi6);
+        let eq_first_boot = b.ef_mul(is_boot, eq_lo11);
 
-    // eq_last_boot = is_boot * x_lo11
-    let eq_last_boot = b.ef_mul(is_boot, x_lo11);
+        // eq_last_boot = is_boot * x_lo11
+        let eq_last_boot = b.ef_mul(is_boot, x_lo11);
 
-    // Sub-row boot selectors
-    let is_boot_nx1 = b.ef_mul(is_boot, om_x[1]);
-    let is_boot_x1 = b.ef_mul(is_boot, x[1]);
-    let b_s0 = b.ef_mul(is_boot_nx1, om_x[0]);
-    let b_s1 = b.ef_mul(is_boot_nx1, x[0]);
-    let b_s2 = b.ef_mul(is_boot_x1, om_x[0]);
+        // Sub-row boot selectors
+        let is_boot_nx1 = b.ef_mul(is_boot, om_x[1]);
+        let is_boot_x1 = b.ef_mul(is_boot, x[1]);
+        let b_s0 = b.ef_mul(is_boot_nx1, om_x[0]);
+        let b_s1 = b.ef_mul(is_boot_nx1, x[0]);
+        let b_s2 = b.ef_mul(is_boot_x1, om_x[0]);
+
+        let is_exec = om_x[12];
+        let om12_x11 = b.ef_mul(om_x[12], x[11]);
+        let eq_last_exec = b.ef_mul(om12_x11, x_lo11); // eq(x, 4095)
+        let is_p2 = t_b1; // x[12] * (1 - x[11])
+        let is_p2_perm = b.ef_mul(is_p2, om_x[2]);
+        let is_p2_io = b.ef_mul(is_p2, x[2]);
+        let p2p_nx1 = b.ef_mul(is_p2_perm, om_x[1]);
+        let p2p_x1 = b.ef_mul(is_p2_perm, x[1]);
+        let p2_s0 = b.ef_mul(p2p_nx1, om_x[0]);
+        let p2_s3 = b.ef_mul(p2p_x1, x[0]);
+        let p2io_nx1 = b.ef_mul(is_p2_io, om_x[1]);
+        let p2io_x1 = b.ef_mul(is_p2_io, x[1]);
+        let p2_io_0 = b.ef_mul(p2io_nx1, om_x[0]);
+        let p2_s7 = b.ef_mul(p2io_x1, x[0]);
+        let is_p2_io_trans = b.ef_sub(is_p2_io, p2_s7);
+        let dm_act = b.ef_add(is_boot, is_p2_perm);
+        let dm_nx1 = b.ef_mul(dm_act, om_x[1]);
+        let dm_x1 = b.ef_mul(dm_act, x[1]);
+        let dm_s0 = b.ef_mul(dm_nx1, om_x[0]);
+        let dm_s1 = b.ef_mul(dm_nx1, x[0]);
+        let dm_s2 = b.ef_mul(dm_x1, om_x[0]);
+        let low_g = b.ef_fma(x[1], k.f2, x[0]);
+        let x2_4 = b.ef_mul(x[2], k.f4);
+        let rv_m_x2 = b.ef_sub(row_val, x2_4);
+        let block_base = b.ef_sub(rv_m_x2, low_g);
+        let io_pair_base = b.ef_add(rv_m_x2, low_g);
+        let is_exec_trans = b.ef_sub(is_exec, eq_last_exec);
+        (
+            is_exec,
+            eq_last_exec,
+            is_exec_trans,
+            eq_first_boot,
+            eq_last_boot,
+            b_s0,
+            b_s1,
+            b_s2,
+            is_p2_io,
+            p2_s0,
+            p2_s3,
+            p2_io_0,
+            is_p2_io_trans,
+            dm_act,
+            dm_s0,
+            dm_s1,
+            dm_s2,
+            block_base,
+            io_pair_base,
+        )
+    } else {
+        // Exact HEAD gate emission order for bit-identical published `RT_PRE_3B_{PROD,DEV8}_HEX`!
+        let is_exec = b.ef_sub(one, is_boot);
+        let t_b1 = b.ef_mul(x[12], om_x[11]);
+        let t_b2 = b.ef_mul(x[10], x[9]);
+        let mut x_lo7 = x[0];
+        for bit in 1..7 {
+            x_lo7 = b.ef_mul(x_lo7, x[bit]);
+        }
+        let x_78 = b.ef_mul(x[7], x[8]);
+        let x_78910 = b.ef_mul(x_78, t_b2);
+        let x_lo11 = b.ef_mul(x_lo7, x_78910);
+        let eq_last_exec = b.ef_mul(t_b1, x_lo11); // eq(x, 6143)
+        let is_exec_trans = b.ef_sub(is_exec, eq_last_exec);
+
+        let eq_lo6 = b.ef_mul(eq_lo5, om_x[5]);
+        let eq_lo11 = b.ef_mul(eq_lo6, eq_hi6);
+        let eq_first_boot = b.ef_mul(is_boot, eq_lo11);
+        let eq_last_boot = b.ef_mul(is_boot, x_lo11);
+
+        let is_boot_nx1 = b.ef_mul(is_boot, om_x[1]);
+        let is_boot_x1 = b.ef_mul(is_boot, x[1]);
+        let b_s0 = b.ef_mul(is_boot_nx1, om_x[0]);
+        let b_s1 = b.ef_mul(is_boot_nx1, x[0]);
+        let b_s2 = b.ef_mul(is_boot_x1, om_x[0]);
+        (
+            is_exec,
+            eq_last_exec,
+            is_exec_trans,
+            eq_first_boot,
+            eq_last_boot,
+            b_s0,
+            b_s1,
+            b_s2,
+            b.zero,
+            b.zero,
+            b.zero,
+            b.zero,
+            b.zero,
+            is_boot,
+            b_s0,
+            b_s1,
+            b_s2,
+            b.zero,
+            b.zero,
+        )
+    };
 
     // is_lo32 = om_x[5] * eq_hi6_13
     let is_lo32 = b.ef_mul(om_x[5], eq_hi6_13);
@@ -1038,6 +1177,8 @@ fn c_eval_row_coords_boot(b: &mut L1PlonkBuilder, x: &[Wire3], k: &Consts) -> Ci
     CircuitRowCoords {
         x0: x[0],
         x1: x[1],
+        x2: x[2],
+        x12: x[12],
         row_val,
         eq_zero,
         eq_last_exec,
@@ -1048,6 +1189,17 @@ fn c_eval_row_coords_boot(b: &mut L1PlonkBuilder, x: &[Wire3], k: &Consts) -> Ci
         is_lo256,
         is_blind_gkr,
         is_boot,
+        is_p2_io,
+        p2_s0,
+        p2_s3,
+        p2_io_0,
+        is_p2_io_trans,
+        dm_act,
+        dm_s0,
+        dm_s1,
+        dm_s2,
+        block_base,
+        io_pair_base,
         eq_row32,
         eq_first_boot,
         eq_last_boot,
@@ -1098,6 +1250,7 @@ fn c_eval_rv32im_air_l0b_boot(
     prog_hash: &[Wire3; 5],
     alpha_air: Wire3,
     k: &Consts,
+    use_p2: bool,
 ) -> Wire3 {
     let one = b.one;
     let pc = col[C_PC];
@@ -1197,7 +1350,13 @@ fn c_eval_rv32im_air_l0b_boot(
     let om_u0 = b.ef_sub(one, u0);
     let om_u1 = b.ef_sub(one, u1);
     let om_u01 = b.ef_mul(om_u0, om_u1);
-    let is_halt_ecall = b.ef_mul(is_ecall, om_u01);
+    let om_v0_p2 = if use_p2 { Some(b.ef_sub(one, v0)) } else { None };
+    let is_halt_ecall = if let Some(om_v0) = om_v0_p2 {
+        let t = b.ef_mul(is_ecall, om_u01);
+        b.ef_mul(t, om_v0)
+    } else {
+        b.ef_mul(is_ecall, om_u01)
+    };
     let t_seq = b.ef_sub(om_halted, f_ctrl);
     let is_normal_seq = b.ef_sub(t_seq, is_halt_ecall);
     let iet_nh = b.ef_mul(iet, om_halted);
@@ -1623,14 +1782,53 @@ fn c_eval_rv32im_air_l0b_boot(
     c.push(b.ef_mul(ffence, u0));
     c.push(b.ef_mul(ffence, u1));
     c.push(b.ef_mul(ffence, new_rd));
-    let a7_exp = b.ef_fma(u1, k.f2, u0);
-    let rs1_m_a7 = b.ef_sub(rs1_val, a7_exp);
-    c.push(b.ef_mul(fec, rs1_m_a7));
-    let ec_halt = b.ef_mul(fec, om_u01);
-    let ord_m_ec = b.ef_sub(old_rd, exit_code);
-    c.push(b.ef_mul(ec_halt, ord_m_ec));
-    let nrd_m_ord = b.ef_sub(new_rd, old_rd);
-    c.push(b.ef_mul(ec_halt, nrd_m_ord));
+    let nrd_m_ord = if use_p2 {
+        let nrd_m_ord = b.ef_sub(new_rd, old_rd);
+        c.push(b.ef_mul(fsys, bc_v0));
+        c.push(b.ef_mul(ffence, v0));
+        let fec_v0 = b.ef_mul(fec, v0);
+        c.push(b.ef_mul(fec_v0, u0));
+        c.push(b.ef_mul(fec_v0, u1));
+        let a7_01 = b.ef_fma(u1, k.f2, u0);
+        let a7_exp = b.ef_fma(v0, k.f4, a7_01);
+        let rs1_m_a7 = b.ef_sub(rs1_val, a7_exp);
+        c.push(b.ef_mul(fec, rs1_m_a7));
+        let ec_halt_01 = b.ef_mul(fec, om_u01);
+        let ec_halt = b.ef_mul(ec_halt_01, om_v0_p2.unwrap());
+        let ord_m_ec = b.ef_sub(old_rd, exit_code);
+        c.push(b.ef_mul(ec_halt, ord_m_ec));
+        c.push(b.ef_mul(ec_halt, nrd_m_ord));
+
+        let ec_p2 = b.ef_mul(fsys, v0);
+        let rw_m_ord = b.ef_sub(r_word, old_rd);
+        let x0_4 = b.ef_mul(col[C_X0], k.f4);
+        let eq_al_in = b.ef_sub(x0_4, col[C_R0]);
+        let x1_4 = b.ef_mul(col[C_X0 + 1], k.f4);
+        let eq_al_out = b.ef_sub(x1_4, col[C_B0]);
+        let f254 = k.f254.unwrap();
+        let x2_p_r3 = b.ef_add(col[C_X0 + 2], col[C_R0 + 3]);
+        let eq_bnd_in = b.ef_sub(x2_p_r3, f254);
+        let x3_p_b3 = b.ef_add(col[C_X0 + 3], col[C_B0 + 3]);
+        let eq_bnd_out = b.ef_sub(x3_p_b3, f254);
+        c.push(b.ef_mul(ec_p2, nrd_m_ord));
+        c.push(b.ef_mul(ec_p2, rw_m_ord));
+        c.push(b.ef_mul(ec_p2, eq_al_in));
+        c.push(b.ef_mul(ec_p2, eq_al_out));
+        c.push(b.ef_mul(ec_p2, eq_bnd_in));
+        c.push(b.ef_mul(ec_p2, eq_bnd_out));
+        nrd_m_ord
+    } else {
+        // Exact HEAD gate emission order for bit-identical published `RT_PRE_3B_{PROD,DEV8}_HEX`!
+        let a7_exp = b.ef_fma(u1, k.f2, u0);
+        let rs1_m_a7 = b.ef_sub(rs1_val, a7_exp);
+        c.push(b.ef_mul(fec, rs1_m_a7));
+        let ec_halt = b.ef_mul(fec, om_u01);
+        let ord_m_ec = b.ef_sub(old_rd, exit_code);
+        c.push(b.ef_mul(ec_halt, ord_m_ec));
+        let nrd_m_ord = b.ef_sub(new_rd, old_rd);
+        c.push(b.ef_mul(ec_halt, nrd_m_ord));
+        nrd_m_ord
+    };
     let fec_u3 = b.ef_mul(fec, u3);
     c.push(b.ef_mul(fec_u3, nrd_m_ord));
     let om_u0_u1 = b.ef_mul(om_u0, u1);
@@ -1667,12 +1865,13 @@ fn c_eval_rv32im_air_l0b_boot(
     let rc_int_diff: [Wire3; 13] = std::array::from_fn(|idx| rc_u[125 + idx]);
     let rc_f2_m_i2: [Wire3; T] = std::array::from_fn(|j| rc_u[138 + j]);
 
-    let is_boot = rc.is_boot;
     let b_s0 = rc.b_s0;
-    let b_s1 = rc.b_s1;
-    let b_s2 = rc.b_s2;
-    let b_s13 = b.ef_mul(is_boot, rc.x0);
-    let b_pr = b.ef_add(b_s1, b_s2);
+    let dm_act = rc.dm_act;
+    let dm_s0 = rc.dm_s0;
+    let dm_s1 = rc.dm_s1;
+    let dm_s2 = rc.dm_s2;
+    let dm_s13 = b.ef_mul(dm_act, rc.x0);
+    let dm_pr = b.ef_add(dm_s1, dm_s2);
     let nx0 = b.ef_sub(one, rc.x0);
     let nx1 = b.ef_sub(one, rc.x1);
 
@@ -1691,7 +1890,7 @@ fn c_eval_rv32im_air_l0b_boot(
     c.push(b.ef_mul(rc.eq_first_boot, d14));
     c.push(b.ef_mul(rc.eq_first_boot, col[15]));
 
-    // 11b. Sub-row 0 boolean flags + inactive m_rom == 0 guards
+    // 11b. Sub-row 0 boolean flags + inactive m_rom == 0 guards (STRICTLY on b_s0!)
     for &idx in &[32usize, 36, 40, 43] {
         let bc = c_bool_chk(b, col[idx]);
         c.push(b.ef_mul(b_s0, bc));
@@ -1703,10 +1902,21 @@ fn c_eval_rv32im_air_l0b_boot(
     let bs0_nr1 = b.ef_mul(b_s0, om_r1a);
     c.push(b.ef_mul(bs0_nr1, col[47]));
 
+    if use_p2 {
+        let dom_p2 = k.dom_guest_p2.unwrap();
+        let c32_m_dom = b.ef_sub(col[32], dom_p2);
+        c.push(b.ef_mul(rc.p2_s0, c32_m_dom));
+        for j in 33..46 {
+            c.push(b.ef_mul(rc.p2_s0, col[j]));
+        }
+        let bc46 = c_bool_chk(b, col[46]);
+        c.push(b.ef_mul(rc.p2_s0, bc46));
+    }
+
     // 11c. Shared PR13 chain (sub 1: PR0..12, sub 2: PR13..25)
     for j in 0..T {
         let dj = b.ef_sub(col[32 + j], col[j]);
-        c.push(b.ef_mul(b_s2, dj));
+        c.push(b.ef_mul(dm_s2, dj));
     }
     let mut pr_st: [Wire3; T] = std::array::from_fn(|j| col[32 + j]);
     for r in 0..13 {
@@ -1715,13 +1925,13 @@ fn c_eval_rv32im_air_l0b_boot(
         let sb = c_sbox7(b, arg);
         let y_r = col[48 + r];
         let diff = b.ef_sub(y_r, sb);
-        c.push(b.ef_mul(b_pr, diff));
+        c.push(b.ef_mul(dm_pr, diff));
         pr_st[0] = y_r;
         c_apply_mi(b, &mut pr_st, k);
     }
     for j in 0..T {
         let dj = b.ef_sub(next_full[j], pr_st[j]);
-        c.push(b.ef_mul(b_s1, dj));
+        c.push(b.ef_mul(dm_s1, dj));
     }
 
     // 11d. Shared FR_A -> T0 (cols 16..32)
@@ -1751,13 +1961,13 @@ fn c_eval_rv32im_air_l0b_boot(
         let u13_j = c_sbox7(b, a13);
         let a2 = b.ef_add(pr_st[j], rc_final_0[j]);
         let u2_j = c_sbox7(b, a2);
-        let p0 = b.ef_mul(b_s0, u0_j);
-        let p1 = b.ef_fma(b_s13, u13_j, p0);
-        t_a[j] = b.ef_fma(b_s2, u2_j, p1);
+        let p0 = b.ef_mul(dm_s0, u0_j);
+        let p1 = b.ef_fma(dm_s13, u13_j, p0);
+        t_a[j] = b.ef_fma(dm_s2, u2_j, p1);
     }
     c_apply_me(b, &mut t_a, k);
     for j in 0..T {
-        let lhs = b.ef_mul(is_boot, col[16 + j]);
+        let lhs = b.ef_mul(dm_act, col[16 + j]);
         c.push(b.ef_sub(lhs, t_a[j]));
     }
 
@@ -1777,25 +1987,106 @@ fn c_eval_rv32im_air_l0b_boot(
     }
     c_apply_me(b, &mut t_b, k);
 
-    let is_boot_no_last = b.ef_sub(is_boot, rc.eq_last_boot);
-    let b_to_nxt = b.ef_sub(is_boot_no_last, b_s1);
-    for j in 0..T {
-        let p0 = b.ef_mul(b_s1, col[32 + j]);
-        let p1 = b.ef_fma(b_to_nxt, next_full[j], p0);
-        if j < 5 {
-            let p2 = b.ef_fma(rc.eq_last_boot, prog_hash[j], p1);
-            let rhs = b.ef_mul(is_boot, t_b[j]);
-            c.push(b.ef_sub(p2, rhs));
-        } else {
-            let rhs = b.ef_mul(is_boot_no_last, t_b[j]);
-            c.push(b.ef_sub(p1, rhs));
+    let dm_no_last = b.ef_sub(dm_act, rc.eq_last_boot);
+    let dm_to_nxt = b.ef_sub(dm_no_last, dm_s1);
+    if use_p2 {
+        let dm_to_nxt_hi = b.ef_sub(dm_to_nxt, rc.p2_s3);
+        let dm_act_no_p2s3 = b.ef_sub(dm_act, rc.p2_s3);
+        let dm_no_last_no_p2s3 = b.ef_sub(dm_no_last, rc.p2_s3);
+        for j in 0..T {
+            let p0 = b.ef_mul(dm_s1, col[32 + j]);
+            if j < 4 {
+                let p1 = b.ef_fma(dm_to_nxt, next_full[j], p0);
+                let p2 = b.ef_fma(rc.eq_last_boot, prog_hash[j], p1);
+                let rhs = b.ef_mul(dm_act, t_b[j]);
+                c.push(b.ef_sub(p2, rhs));
+            } else if j == 4 {
+                let p1 = b.ef_fma(dm_to_nxt_hi, next_full[4], p0);
+                let p2 = b.ef_fma(rc.eq_last_boot, prog_hash[4], p1);
+                let rhs = b.ef_mul(dm_act_no_p2s3, t_b[4]);
+                c.push(b.ef_sub(p2, rhs));
+            } else {
+                let p1 = b.ef_fma(dm_to_nxt_hi, next_full[j], p0);
+                let rhs = b.ef_mul(dm_no_last_no_p2s3, t_b[j]);
+                c.push(b.ef_sub(p1, rhs));
+            }
+        }
+
+        // ==================== 12. P2 I/O Sub-Rows (sub = 4..7) ====================
+        let is_p2_io = rc.is_p2_io;
+        let is_p2_io_trans = rc.is_p2_io_trans;
+        let is_active = col[11];
+        let p2_io_act = b.ef_mul(is_p2_io, is_active);
+        let p2_io_trans_act = b.ef_mul(is_p2_io_trans, is_active);
+        let p2_io_0_act = b.ef_mul(rc.p2_io_0, is_active);
+
+        let bc_act = c_bool_chk(b, is_active);
+        c.push(b.ef_mul(is_p2_io, bc_act));
+        let d_act = b.ef_sub(next_full[11], is_active);
+        c.push(b.ef_mul(is_p2_io_trans, d_act));
+
+        for j in 0..8 {
+            let dj = b.ef_sub(next_full[j], col[j]);
+            c.push(b.ef_mul(is_p2_io_trans, dj));
+        }
+        let d_in0 = b.ef_sub(next_full[8], col[8]);
+        let d_in = b.ef_sub(d_in0, k.f16);
+        let d_out0 = b.ef_sub(next_full[9], col[9]);
+        let d_out = b.ef_sub(d_out0, k.f8);
+        let d_ts = b.ef_sub(next_full[10], col[10]);
+        c.push(b.ef_mul(p2_io_trans_act, d_in));
+        c.push(b.ef_mul(p2_io_trans_act, d_out));
+        c.push(b.ef_mul(p2_io_trans_act, d_ts));
+
+        let dom_p2 = k.dom_guest_p2.unwrap();
+        let dm0_a = b.ef_add(col[0], col[12]);
+        let dm0_b = b.ef_add(dm0_a, dom_p2);
+        let dm0_d = b.ef_sub(col[4], dm0_b);
+        c.push(b.ef_mul(p2_io_0_act, dm0_d));
+        for k_dm in 1..4 {
+            let sum_k = b.ef_add(col[k_dm], col[12 + k_dm]);
+            let diff_k = b.ef_sub(col[4 + k_dm], sum_k);
+            c.push(b.ef_mul(p2_io_0_act, diff_k));
+        }
+
+        let s0 = b.ef_mul(w00, col[4]);
+        let s1 = b.ef_fma(w01, col[5], s0);
+        let s2 = b.ef_fma(w10, col[6], s1);
+        let s_out_sel = b.ef_fma(w11, col[7], s2);
+        let is_hi_max = col[24];
+        let inv_hi = col[25];
+        let hi_m_max = b.ef_sub(b_word, k.u32_max);
+        let bc_hm = c_bool_chk(b, is_hi_max);
+        c.push(b.ef_mul(p2_io_act, bc_hm));
+        let p2_hm = b.ef_mul(p2_io_act, is_hi_max);
+        c.push(b.ef_mul(p2_hm, hi_m_max));
+        let om_hm = b.ef_sub(one, is_hi_max);
+        let neg_om_hm = b.ef_neg(om_hm);
+        let eq_inv_hi = b.ef_fma(hi_m_max, inv_hi, neg_om_hm);
+        c.push(b.ef_mul(p2_io_act, eq_inv_hi));
+        c.push(b.ef_mul(p2_hm, a_word));
+        let recon_sout = b.ef_fma(b_word, k.pow2_32, a_word);
+        let eq_sout = b.ef_sub(s_out_sel, recon_sout);
+        c.push(b.ef_mul(p2_io_act, eq_sout));
+    } else {
+        for j in 0..T {
+            let p0 = b.ef_mul(dm_s1, col[32 + j]);
+            let p1 = b.ef_fma(dm_to_nxt, next_full[j], p0);
+            if j < 5 {
+                let p2 = b.ef_fma(rc.eq_last_boot, prog_hash[j], p1);
+                let rhs = b.ef_mul(dm_act, t_b[j]);
+                c.push(b.ef_sub(p2, rhs));
+            } else {
+                let rhs = b.ef_mul(dm_no_last, t_b[j]);
+                c.push(b.ef_sub(p1, rhs));
+            }
         }
     }
 
     c_eval_poly_horner(b, &c, alpha_air)
 }
 
-/// Complete 64-fraction GKR-LogUp leaf (`use_boot_hash = true` `fp4` ROM + boot supply/finalization!).
+/// Complete 64-fraction GKR-LogUp leaf (`use_boot_hash = true`, optional `use_p2`!).
 fn c_eval_rv32im_leaf_l0b_boot(
     b: &mut L1PlonkBuilder,
     rc: &CircuitRowCoords,
@@ -1807,6 +2098,7 @@ fn c_eval_rv32im_leaf_l0b_boot(
     r_group: &[Wire3; LOG_GROUPS],
     lambda_lu: Wire3,
     k: &Consts,
+    use_p2: bool,
 ) -> Wire3 {
     let one = b.one;
     let ie = rc.is_exec;
@@ -1924,6 +2216,77 @@ fn c_eval_rv32im_leaf_l0b_boot(
     let mut ps = [b.zero; N_GROUPS];
     let mut qs = [b.zero; N_GROUPS];
 
+    // P2 helper wires (ZERO extra gates when !use_p2!)
+    let (
+        x12,
+        nx12,
+        x12_nx2,
+        x12_x2,
+        p2_io_act,
+        p2_io_0_act,
+        p2_s0_act,
+        ec_p2,
+        ts_r_io,
+        ts_w_io,
+        r_dt_lo,
+        w_dt_lo,
+    ) = if use_p2 {
+        let x12 = rc.x12;
+        let nx12 = b.ef_sub(one, x12);
+        let nx2 = b.ef_sub(one, rc.x2);
+        let x12_nx2 = b.ef_mul(x12, nx2);
+        let x12_x2 = b.ef_mul(x12, rc.x2);
+        let p2_io_act = b.ef_mul(rc.is_p2_io, col[11]);
+        let p2_io_0_act = b.ef_mul(rc.p2_io_0, col[11]);
+        let p2_s0_act = b.ef_mul(rc.p2_s0, col[46]);
+        let ie_fsys_p2 = b.ef_mul(ie, f_sys);
+        let ec_p2 = b.ef_mul(ie_fsys_p2, col[C_V0]);
+        let ts_call_io = col[10];
+        let ts_r_io = b.ef_add(ts_call_io, one);
+        let ts_w_io = b.ef_add(ts_call_io, k.f2);
+        let r_dt_lo: [Wire3; 4] = std::array::from_fn(|j| {
+            let d = b.ef_sub(ts_call_io, col[16 + j]);
+            b.ef_fma(col[C_X0 + j], neg_f256, d)
+        });
+        let w_dt_lo: [Wire3; 2] = std::array::from_fn(|j| {
+            let d = b.ef_sub(ts_r_io, col[20 + j]);
+            b.ef_fma(col[C_U0 + j], neg_f256, d)
+        });
+        (
+            x12,
+            nx12,
+            x12_nx2,
+            x12_x2,
+            p2_io_act,
+            p2_io_0_act,
+            p2_s0_act,
+            ec_p2,
+            ts_r_io,
+            ts_w_io,
+            r_dt_lo,
+            w_dt_lo,
+        )
+    } else {
+        (
+            b.zero,
+            b.zero,
+            b.zero,
+            b.zero,
+            b.zero,
+            b.zero,
+            b.zero,
+            b.zero,
+            b.zero,
+            b.zero,
+            [b.zero; 4],
+            [b.zero; 2],
+        )
+    };
+    let mux12 = |b: &mut L1PlonkBuilder, v_exec: Wire3, v_p2: Wire3| -> Wire3 {
+        let diff = b.ef_sub(v_p2, v_exec);
+        b.ef_fma(x12, diff, v_exec)
+    };
+
     // G0: ROM fetch + boot ROM0 supply + Reg P1 read/write
     let d_g0_0 = d_fp4(b, k.tag_rom, col[C_PC], ctl_reg, col[C_IMM]);
     let d_g0_1 = d_fp4(b, k.tag_rom, col[33], col[34], col[35]);
@@ -1947,16 +2310,26 @@ fn c_eval_rv32im_leaf_l0b_boot(
     let neg_lo32 = b.ef_neg(rc.is_lo32);
     (ps[2], qs[2]) = c_combine4(b, [act, act_mem, rc.is_lo32, neg_lo32], [d_g2_0, d_g2_1, d_g2_2, d_g2_3]);
 
-    // G3: Extra RAM Init (init_val == 0) + Extra RAM Final (gated by is_extra_ram, skipping row 32 anchor!)
+    // G3: Extra RAM Init (init_val == 0) + Extra RAM Final + (P2: TAG_P2_CALL) + T_SHAMT
     let ram_slot_num = b.ef_mul(pr.is_extra_ram, col[C_RAM_ACTIVE]);
     let neg_ram_slot = b.ef_neg(ram_slot_num);
     let d_g3_0 = d_fp2(b, k.tag_ram, col[C_RAM_ADDR]);
     let d_g3_1 = d_fp4(b, k.tag_ram, col[C_RAM_ADDR], col[C_FIN_VAL], col[C_FIN_TS]);
-    let d_g3_2 = d_fp4(b, k.tag_blind, col[C_A0], col[C_A0 + 1], col[C_A0 + 2]);
+    let (n_g3_2, d_g3_2) = if use_p2 {
+        let n2 = b.ef_sub(ec_p2, p2_io_0_act);
+        let d_ex = d_fp4(b, k.tag_p2_call, col[C_OLD_RD], b_word, ts0);
+        let d_p2 = d_fp4(b, k.tag_p2_call, col[8], col[9], col[10]);
+        (n2, mux12(b, d_ex, d_p2))
+    } else {
+        (
+            rc.is_blind_gkr,
+            d_fp4(b, k.tag_blind, col[C_A0], col[C_A0 + 1], col[C_A0 + 2]),
+        )
+    };
     let d_g3_3 = d_fp3(b, k.tag_shamt, col[C_B0], col[C_V0]);
     (ps[3], qs[3]) = c_combine4(
         b,
-        [ram_slot_num, neg_ram_slot, rc.is_blind_gkr, neg_act_shift],
+        [ram_slot_num, neg_ram_slot, n_g3_2, neg_act_shift],
         [d_g3_0, d_g3_1, d_g3_2, d_g3_3],
     );
 
@@ -1988,8 +2361,17 @@ fn c_eval_rv32im_leaf_l0b_boot(
     let d_g6_exec = d_u8(b, col[C_DT1_HI]);
     let d_g6_boot = d_fp4(b, k.tag_rom, col[37], col[38], col[39]);
     let g6_d0 = mux_boot_d(b, d_g6_exec, d_g6_boot);
-    let d6 = [g6_d0, d_u8(b, dt2_lo), d_u8(b, col[C_DT2_HI]), d_u8(b, dtd_lo)];
-    (ps[6], qs[6]) = c_combine4(b, [g6_n0, neg_act, neg_act, neg_act], d6);
+    let neg_act_p2 = if use_p2 { b.ef_sub(neg_act, p2_io_act) } else { neg_act };
+    if use_p2 {
+        let v1 = mux12(b, dt2_lo, r_dt_lo[0]);
+        let v2 = mux12(b, col[C_DT2_HI], r_dt_lo[1]);
+        let v3 = mux12(b, dtd_lo, r_dt_lo[2]);
+        let d6 = [g6_d0, d_u8(b, v1), d_u8(b, v2), d_u8(b, v3)];
+        (ps[6], qs[6]) = c_combine4(b, [g6_n0, neg_act_p2, neg_act_p2, neg_act_p2], d6);
+    } else {
+        let d6 = [g6_d0, d_u8(b, dt2_lo), d_u8(b, col[C_DT2_HI]), d_u8(b, dtd_lo)];
+        (ps[6], qs[6]) = c_combine4(b, [g6_n0, neg_act, neg_act, neg_act], d6);
+    }
 
     // G7: slot 0 muxed with boot Init0 RAM init (+b_s0 * col[40])
     let bs0_i0 = b.ef_mul(rc.b_s0, col[40]);
@@ -1997,25 +2379,37 @@ fn c_eval_rv32im_leaf_l0b_boot(
     let d_g7_exec = d_u8(b, col[C_DTD_HI]);
     let d_g7_boot = d_fp3(b, k.tag_ram, col[41], col[42]);
     let g7_d0 = mux_boot_d(b, d_g7_exec, d_g7_boot);
-    let d7 = [g7_d0, d_u8(b, dtm_lo), d_u8(b, col[C_V0 + 2]), d_u8(b, ram_step_lo)];
-    (ps[7], qs[7]) = c_combine4(b, [g7_n0, neg_act_mem, neg_act_mem, ram_step_num], d7);
+    let rsn_p2 = if use_p2 { b.ef_sub(ram_step_num, p2_io_act) } else { ram_step_num };
+    if use_p2 {
+        let neg_mem_p2 = b.ef_sub(neg_act_mem, p2_io_act);
+        let v1 = mux12(b, dtm_lo, r_dt_lo[3]);
+        let v2 = mux12(b, col[C_V0 + 2], w_dt_lo[0]);
+        let v3 = mux12(b, ram_step_lo, w_dt_lo[1]);
+        let d7 = [g7_d0, d_u8(b, v1), d_u8(b, v2), d_u8(b, v3)];
+        (ps[7], qs[7]) = c_combine4(b, [g7_n0, neg_mem_p2, neg_mem_p2, rsn_p2], d7);
+    } else {
+        let d7 = [g7_d0, d_u8(b, dtm_lo), d_u8(b, col[C_V0 + 2]), d_u8(b, ram_step_lo)];
+        (ps[7], qs[7]) = c_combine4(b, [g7_n0, neg_act_mem, neg_act_mem, ram_step_num], d7);
+    }
 
     // G8: slot 0 muxed with boot Init0 RAM final (-b_s0 * col[40])
-    let g8_n0 = b.ef_sub(neg_act, bs0_i0);
+    let g8_n0_base = b.ef_sub(neg_act, bs0_i0);
+    let g8_n0 = if use_p2 { b.ef_sub(g8_n0_base, p2_io_act) } else { g8_n0_base };
     let d_g8_exec = d_u8(b, col[C_A0]);
     let d_g8_boot = d_fp4(b, k.tag_ram, col[41], col[48], col[49]);
     let g8_d0 = mux_boot_d(b, d_g8_exec, d_g8_boot);
     let d8 = [g8_d0, d_u8(b, col[C_A0 + 1]), d_u8(b, col[C_A0 + 2]), d_u8(b, col[C_A0 + 3])];
-    (ps[8], qs[8]) = c_combine4(b, [g8_n0, neg_act, neg_act, neg_act], d8);
+    (ps[8], qs[8]) = c_combine4(b, [g8_n0, neg_act_p2, neg_act_p2, neg_act_p2], d8);
 
     // G9: slot 0 muxed with boot Init1 RAM init (+b_s0 * col[43])
     let bs0_i1 = b.ef_mul(rc.b_s0, col[43]);
-    let g9_n0 = b.ef_add(neg_act, bs0_i1);
+    let g9_n0_base = b.ef_add(neg_act, bs0_i1);
+    let g9_n0 = if use_p2 { b.ef_sub(g9_n0_base, p2_io_act) } else { g9_n0_base };
     let d_g9_exec = d_u8(b, col[C_B0]);
     let d_g9_boot = d_fp3(b, k.tag_ram, col[44], col[45]);
     let g9_d0 = mux_boot_d(b, d_g9_exec, d_g9_boot);
     let d9 = [g9_d0, d_u8(b, col[C_B0 + 1]), d_u8(b, col[C_B0 + 2]), d_u8(b, col[C_B0 + 3])];
-    (ps[9], qs[9]) = c_combine4(b, [g9_n0, neg_act, neg_act, neg_act], d9);
+    (ps[9], qs[9]) = c_combine4(b, [g9_n0, neg_act_p2, neg_act_p2, neg_act_p2], d9);
 
     // G10: slot 0 muxed with boot Init1 RAM final (-b_s0 * col[43])
     let g10_n0 = b.ef_sub(neg_act, bs0_i1);
@@ -2025,51 +2419,129 @@ fn c_eval_rv32im_leaf_l0b_boot(
     let d10 = [g10_d0, d_u8(b, col[C_R0 + 1]), d_u8(b, col[C_R0 + 2]), d_u8(b, col[C_R0 + 3])];
     (ps[10], qs[10]) = c_combine4(b, [g10_n0, neg_act, neg_act, neg_act], d10);
 
-    // G11: x0..x3 in T_U8
+    // G11: x0..x3 in T_U8 (+ P2 r_dt_hi[0..4])
     let d11 = [
         d_u8(b, col[C_X0]),
         d_u8(b, col[C_X0 + 1]),
         d_u8(b, col[C_X0 + 2]),
         d_u8(b, col[C_X0 + 3]),
     ];
-    (ps[11], qs[11]) = c_combine4(b, [neg_act; 4], d11);
+    (ps[11], qs[11]) = c_combine4(b, [neg_act_p2; 4], d11);
 
-    // G12: T_XOR4 low nibbles
-    let d12: [Wire3; 4] = std::array::from_fn(|i| {
+    // G12: T_XOR4 low nibbles (+ P2 p2_s0 TAG_P2_IN k=0..3 + is_p2_io TAG_RAM 4 read consumes)
+    let d12_exec: [Wire3; 4] = std::array::from_fn(|i| {
         d_fp4(b, k.tag_xor4, col[C_U0 + i], col[C_V0 + i], col[C_W0 + i])
     });
-    (ps[12], qs[12]) = c_combine4(b, [nb; 4], d12);
+    if use_p2 {
+        let nb_p_s0 = b.ef_add(nb, p2_s0_act);
+        let n12 = b.ef_sub(nb_p_s0, p2_io_act);
+        let in_addrs = [
+            col[8],
+            b.ef_add(col[8], k.f4),
+            b.ef_add(col[8], k.f8),
+            b.ef_add(col[8], k.small_f[12]),
+        ];
+        let d12: [Wire3; 4] = std::array::from_fn(|j| {
+            let idx_j = if j == 0 { rc.block_base } else { b.ef_add(rc.block_base, k.small_f[j]) };
+            let d_s0 = d_fp4(b, k.tag_p2_in, idx_j, col[2 * j], col[2 * j + 1]);
+            let d_io = d_fp4(b, k.tag_ram, in_addrs[j], col[12 + j], col[16 + j]);
+            let t0 = b.ef_mul(nx12, d12_exec[j]);
+            let t1 = b.ef_fma(x12_nx2, d_s0, t0);
+            b.ef_fma(x12_x2, d_io, t1)
+        });
+        (ps[12], qs[12]) = c_combine4(b, [n12; 4], d12);
 
-    // G13: T_XOR4 high nibbles
-    let d13: [Wire3; 4] = std::array::from_fn(|i| {
-        let da = b.ef_sub(col[C_A0 + i], col[C_U0 + i]);
-        let db = b.ef_sub(col[C_B0 + i], col[C_V0 + i]);
-        let dx = b.ef_sub(col[C_X0 + i], col[C_W0 + i]);
-        let ha = b.ef_mul(da, k.inv16);
-        let hb = b.ef_mul(db, k.inv16);
-        let hx = b.ef_mul(dx, k.inv16);
-        d_fp4(b, k.tag_xor4, ha, hb, hx)
-    });
-    (ps[13], qs[13]) = c_combine4(b, [nb; 4], d13);
+        // G13: T_XOR4 high nibbles (+ P2 p2_s0 TAG_P2_IN k=4..7 + is_p2_io TAG_RAM 4 read produces)
+        let n13 = b.ef_add(nb_p_s0, p2_io_act);
+        let d13: [Wire3; 4] = std::array::from_fn(|j| {
+            let da = b.ef_sub(col[C_A0 + j], col[C_U0 + j]);
+            let db = b.ef_sub(col[C_B0 + j], col[C_V0 + j]);
+            let dx = b.ef_sub(col[C_X0 + j], col[C_W0 + j]);
+            let ha = b.ef_mul(da, k.inv16);
+            let hb = b.ef_mul(db, k.inv16);
+            let hx = b.ef_mul(dx, k.inv16);
+            let d_ex = d_fp4(b, k.tag_xor4, ha, hb, hx);
+            let idx_j = b.ef_add(rc.block_base, k.small_f[4 + j]);
+            let d_s0 = d_fp4(b, k.tag_p2_in, idx_j, col[8 + 2 * j], col[9 + 2 * j]);
+            let d_io = d_fp4(b, k.tag_ram, in_addrs[j], col[12 + j], ts_r_io);
+            let t0 = b.ef_mul(nx12, d_ex);
+            let t1 = b.ef_fma(x12_nx2, d_s0, t0);
+            b.ef_fma(x12_x2, d_io, t1)
+        });
+        (ps[13], qs[13]) = c_combine4(b, [n13; 4], d13);
 
-    // G14
-    let d14: [Wire3; 4] = std::array::from_fn(|i| d_u8(b, col[C_U0 + i]));
-    (ps[14], qs[14]) = c_combine4(b, [act_u; 4], d14);
+        // G14: u0..u1 (+ P2 w_dt_hi[0..2]), u2..u3 (+ P2 TAG_P2_IN 2 consumes)
+        let n14 = b.ef_sub(act_u, p2_io_act);
+        let d14_2_p2 = d_fp4(b, k.tag_p2_in, rc.io_pair_base, col[12], col[13]);
+        let io_pb1 = b.ef_add(rc.io_pair_base, one);
+        let d14_3_p2 = d_fp4(b, k.tag_p2_in, io_pb1, col[14], col[15]);
+        let d14_2_exec = d_u8(b, col[C_U0 + 2]);
+        let d14_3_exec = d_u8(b, col[C_U0 + 3]);
+        let d14 = [
+            d_u8(b, col[C_U0]),
+            d_u8(b, col[C_U0 + 1]),
+            mux12(b, d14_2_exec, d14_2_p2),
+            mux12(b, d14_3_exec, d14_3_p2),
+        ];
+        (ps[14], qs[14]) = c_combine4(b, [n14; 4], d14);
 
-    // G15
-    let neg_128 = b.ef_neg(k.f128);
-    let a_lo7 = b.ef_fma(col[C_W0], neg_128, col[C_A0 + 3]);
-    let b_lo7 = b.ef_fma(col[C_W0 + 1], neg_128, col[C_B0 + 3]);
-    let a_lo7_x2 = b.ef_mul(a_lo7, k.f2);
-    let b_lo7_x2 = b.ef_mul(b_lo7, k.f2);
-    let d15 = [
-        d_u8(b, col[C_RAM_STEP_HI]),
-        d_u8(b, a_lo7_x2),
-        d_u8(b, b_lo7_x2),
-        d_fp4(b, k.tag_blind, col[C_B0], col[C_B0 + 1], col[C_B0 + 2]),
-    ];
-    let neg_blind = b.ef_neg(rc.is_blind_gkr);
-    (ps[15], qs[15]) = c_combine4(b, [ram_step_num, act_a_msb, act_b_msb, neg_blind], d15);
+        // G15: P2 TAG_RAM 2 write consumes (slots 0..1) + 2 write produces (slots 2..3)
+        let neg_128 = b.ef_neg(k.f128);
+        let a_lo7 = b.ef_fma(col[C_W0], neg_128, col[C_A0 + 3]);
+        let b_lo7 = b.ef_fma(col[C_W0 + 1], neg_128, col[C_B0 + 3]);
+        let a_lo7_x2 = b.ef_mul(a_lo7, k.f2);
+        let b_lo7_x2 = b.ef_mul(b_lo7, k.f2);
+        let out_p4 = b.ef_add(col[9], k.f4);
+        let d_wc0 = d_fp4(b, k.tag_ram, col[9], col[22], col[20]);
+        let d_wc1 = d_fp4(b, k.tag_ram, out_p4, col[23], col[21]);
+        let d_wp0 = d_fp4(b, k.tag_ram, col[9], a_word, ts_w_io);
+        let d_wp1 = d_fp4(b, k.tag_ram, out_p4, b_word, ts_w_io);
+        let n15_1 = b.ef_sub(act_a_msb, p2_io_act);
+        let n15_2 = b.ef_add(act_b_msb, p2_io_act);
+        let d15_0_exec = d_u8(b, col[C_RAM_STEP_HI]);
+        let d15_1_exec = d_u8(b, a_lo7_x2);
+        let d15_2_exec = d_u8(b, b_lo7_x2);
+        let d15 = [
+            mux12(b, d15_0_exec, d_wc0),
+            mux12(b, d15_1_exec, d_wc1),
+            mux12(b, d15_2_exec, d_wp0),
+            d_wp1,
+        ];
+        (ps[15], qs[15]) = c_combine4(b, [rsn_p2, n15_1, n15_2, p2_io_act], d15);
+    } else {
+        (ps[12], qs[12]) = c_combine4(b, [nb; 4], d12_exec);
+
+        // G13: T_XOR4 high nibbles
+        let d13: [Wire3; 4] = std::array::from_fn(|i| {
+            let da = b.ef_sub(col[C_A0 + i], col[C_U0 + i]);
+            let db = b.ef_sub(col[C_B0 + i], col[C_V0 + i]);
+            let dx = b.ef_sub(col[C_X0 + i], col[C_W0 + i]);
+            let ha = b.ef_mul(da, k.inv16);
+            let hb = b.ef_mul(db, k.inv16);
+            let hx = b.ef_mul(dx, k.inv16);
+            d_fp4(b, k.tag_xor4, ha, hb, hx)
+        });
+        (ps[13], qs[13]) = c_combine4(b, [nb; 4], d13);
+
+        // G14
+        let d14: [Wire3; 4] = std::array::from_fn(|i| d_u8(b, col[C_U0 + i]));
+        (ps[14], qs[14]) = c_combine4(b, [act_u; 4], d14);
+
+        // G15
+        let neg_128 = b.ef_neg(k.f128);
+        let a_lo7 = b.ef_fma(col[C_W0], neg_128, col[C_A0 + 3]);
+        let b_lo7 = b.ef_fma(col[C_W0 + 1], neg_128, col[C_B0 + 3]);
+        let a_lo7_x2 = b.ef_mul(a_lo7, k.f2);
+        let b_lo7_x2 = b.ef_mul(b_lo7, k.f2);
+        let d15 = [
+            d_u8(b, col[C_RAM_STEP_HI]),
+            d_u8(b, a_lo7_x2),
+            d_u8(b, b_lo7_x2),
+            d_fp4(b, k.tag_blind, col[C_B0], col[C_B0 + 1], col[C_B0 + 2]),
+        ];
+        let neg_blind = b.ef_neg(rc.is_blind_gkr);
+        (ps[15], qs[15]) = c_combine4(b, [ram_step_num, act_a_msb, act_b_msb, neg_blind], d15);
+    }
 
     let eq_g = c_build_eq_table(b, r_group, N_GROUPS);
     let mut acc = b.zero;
@@ -2464,12 +2936,16 @@ pub fn build_l0b_l1_plonk_trace(
     cfg: &InnerWhirConfig,
 ) -> Result<(L1PlonkTrace, L0bL1Breakdown), String> {
     let profile = cfg.profile;
-    if profile != InnerProfile::L0B_1TREE_LB9_2R {
-        return Err(format!("L1_PLONK_32K L0b compiler requires L0B_1TREE_LB9_2R, got {}", profile.name));
+    if profile != InnerProfile::L0B_1TREE_LB9_2R && profile != InnerProfile::L0B_1TREE_P2 {
+        return Err(format!(
+            "L1_PLONK_32K L0b compiler requires L0B_1TREE_LB9_2R or L0B_1TREE_P2, got {}",
+            profile.name
+        ));
     }
     if stmt.profile != profile || cfg.use_rt_elf || cfg.cap_d3 != 2 {
-        return Err("L0B_1TREE_LB9_2R config/stmt mismatch".into());
+        return Err("L0B_1TREE config/stmt mismatch".into());
     }
+    let use_p2 = profile.use_p2;
     if proof.fold_pow_bits != cfg.fold_pow || proof.query_pow_bits != cfg.query_pow {
         return Err("L0B_1TREE_LB9_2R proof PoW config mismatch".into());
     }
@@ -2962,7 +3438,7 @@ pub fn build_l0b_l1_plonk_trace(
     gp_lu[2] = b.ef_mul(gamma_lu, gamma_lu);
     gp_lu[3] = b.ef_mul(gp_lu[2], gamma_lu);
 
-    let rc = c_eval_row_coords_boot(&mut b, &r_zc, &k);
+    let rc = c_eval_row_coords_boot(&mut b, &r_zc, &k, use_p2);
     let is_elf_init = rc.eq_row32;
     let elf_init_addr = elf_max_addr_w;
     let is_extra_ram = b.ef_sub(rc.is_ge32_exec, rc.eq_row32);
@@ -3042,6 +3518,7 @@ pub fn build_l0b_l1_plonk_trace(
         &prog_hash_w,
         alpha_air,
         &k,
+        use_p2,
     );
     let leaf_eval = c_eval_rv32im_leaf_l0b_boot(
         &mut b,
@@ -3054,6 +3531,7 @@ pub fn build_l0b_l1_plonk_trace(
         &r_group,
         lambda_lu,
         &k,
+        use_p2,
     );
     let t_air = b.ef_mul(eq_tau_val, air_eval);
     let t_leaf = b.ef_mul(eq_lu_val, leaf_eval);
@@ -3491,6 +3969,13 @@ mod tests {
                 prove_outer_plonk(&trace_l1, cfg_l1).expect("prove_outer_plonk failed");
             let l1_ms = tp1.elapsed().as_secs_f64() * 1000.0;
             let rt_pre = stats.rt_pre;
+            let rt_pre_hex: String = rt_pre.iter().map(|b| format!("{:02x}", b)).collect();
+            assert_eq!(
+                rt_pre_hex,
+                "0419f01f40d2141fb3376ef5ec9a5d53c45bf7950703ed6678780457ec20e4a2",
+                "RT_PRE_3B_DEV8 drifted from published tx.mjs constant for {}!",
+                prog
+            );
             if let Some(r0) = first_rt_pre {
                 assert_eq!(rt_pre, r0, "RT_PRE mismatch for {}", prog);
             } else {
@@ -3639,5 +4124,182 @@ mod tests {
         }
 
         eprintln!("[L0b-1tree->L1_32K] 3 ELFs share one RT_PRE; 29/29 changed proofs rejected by builder and circuit");
+    }
+
+    #[test]
+    fn test_l0b_1tree_p2_direct_into_unchanged_l1_plonk_32k_and_tampers() {
+        use crate::rv32im_air::{C_A0, C_NEW_RD, C_X0};
+
+        let cfg_l0 = InnerWhirConfig::dev_pow8_l0b_1tree_p2();
+        let cfg_l1 = OuterPlonkConfig::uniform_pow(8);
+
+        let mut first_p_rows: Option<Vec<[F; L1P_N_COLS_P]>> = None;
+        let mut first_rt_pre: Option<[u8; 32]> = None;
+        let mut saved_p2 = None;
+        let mut saved_pq_stmt: Option<PublicStatement> = None;
+
+        for prog in ["rust_rollup_p2", "rust_rollup_pq_signed"] {
+            let (_elf, exec, stmt, rv_trace) =
+                load_guest_instance(prog, Some(InnerProfile::L0B_1TREE_P2));
+            let tp0 = Instant::now();
+            let proof_l0 = prove_inner_rv32(&rv_trace, &stmt, 0x3342_5032_0000_0001, &cfg_l0, ProofDefect::None);
+            let l0_ms = tp0.elapsed().as_secs_f64() * 1000.0;
+            verify_inner_rv32(&proof_l0, &stmt, &cfg_l0)
+                .unwrap_or_else(|e| panic!("native L0B_1TREE_P2 verify failed for {prog}: {e}"));
+
+            let tb = Instant::now();
+            let (trace_l1, bd) = build_l0b_l1_plonk_trace(&proof_l0, &stmt, &cfg_l0)
+                .unwrap_or_else(|e| panic!("{prog} build_l0b_l1_plonk_trace failed: {e}"));
+            let build_ms = tb.elapsed().as_secs_f64() * 1000.0;
+            assert!(
+                bd.total_used <= L1P_N_ROWS,
+                "{prog} exceeded L1_PLONK_32K rows: {} > {}",
+                bd.total_used,
+                L1P_N_ROWS
+            );
+            verify_l1_plonk_trace_direct(&trace_l1)
+                .unwrap_or_else(|e| panic!("{prog} direct L1_PLONK_32K trace failed: {e}"));
+
+            if let Some(ref p0) = first_p_rows {
+                assert_eq!(
+                    &trace_l1.p_rows, p0,
+                    "p_rows (universal RT_PRE_3B_P2) MUST be 100% bit-identical for {}!",
+                    prog
+                );
+            } else {
+                first_p_rows = Some(trace_l1.p_rows.clone());
+            }
+
+            let tp1 = Instant::now();
+            let (outer_proof, stats) =
+                prove_outer_plonk(&trace_l1, cfg_l1).expect("prove_outer_plonk failed");
+            let l1_ms = tp1.elapsed().as_secs_f64() * 1000.0;
+            let rt_pre = stats.rt_pre;
+            if let Some(r0) = first_rt_pre {
+                assert_eq!(rt_pre, r0, "RT_PRE_3B_P2 mismatch for {}", prog);
+            } else {
+                first_rt_pre = Some(rt_pre);
+            }
+            let pub_bytes = pub_stmt_16_to_bytes(&trace_l1.pub_words);
+            verify_outer_plonk(&outer_proof, &rt_pre, &pub_bytes, &cfg_l1)
+                .unwrap_or_else(|e| panic!("{prog} verify_outer_plonk failed: {e}"));
+
+            eprintln!(
+                "[L0b-P2->L1_32K {} dev8] cyc={} p2={} | used={}/32768 (spare={}) | c={} pub={} tr={} air={} wh={} p5={} | L0={:.0}ms build={:.0}ms L1={:.0}ms | RT_PRE={}",
+                prog, exec.steps.len(), exec.p2_calls.len(), bd.total_used, bd.spare_rows,
+                bd.after_consts, bd.after_pub_io - bd.after_consts,
+                bd.after_transcript - bd.after_pub_io, bd.after_air_zc - bd.after_transcript,
+                bd.after_whir - bd.after_air_zc, bd.after_phase5 - bd.after_whir,
+                l0_ms, build_ms, l1_ms,
+                rt_pre.iter().map(|b| format!("{:02x}", b)).collect::<String>(),
+            );
+
+            if prog == "rust_rollup_p2" {
+                saved_p2 = Some((proof_l0, stmt, rv_trace, (exec.p2_calls[0].clk - 1) as usize));
+            } else {
+                saved_pq_stmt = Some(stmt);
+            }
+        }
+
+        let (good_p, good_s, good_rv_trace, p2_exec_row) = saved_p2.unwrap();
+        let pq_stmt = saved_pq_stmt.unwrap();
+        let good_p_rows = first_p_rows.as_ref().unwrap();
+        let must_fail = |name: &str, p: InnerRv32Proof, s: PublicStatement| {
+            let (tr, bd) = with_record_only(|| build_l0b_l1_plonk_trace(&p, &s, &cfg_l0))
+                .unwrap_or_else(|e| panic!("{name}: builder stopped before circuit check: {e}"));
+            assert_eq!(&tr.p_rows, good_p_rows, "{name}: circuit layout changed");
+            assert!(
+                verify_l1_plonk_trace_direct(&tr).is_err(),
+                "ADVERSARIAL TAMPER '{name}' UNEXPECTEDLY ACCEPTED BY CIRCUIT!"
+            );
+            let rows = failing_rows(&tr);
+            let ends = [bd.after_consts, bd.after_pub_io, bd.after_transcript, bd.after_air_zc, bd.after_whir, bd.after_phase5];
+            let per_phase: Vec<usize> = (0..6)
+                .map(|i| rows.iter().filter(|&&r| r < ends[i] && (i == 0 || r >= ends[i - 1])).count())
+                .collect();
+            eprintln!("[L0b-P2 circuit] {name:<20} rejected, failing rows [const pub transcript air whir pow/query] = {per_phase:?}");
+        };
+
+        // 1..15: Statement, cross-program, and proof-field tampers
+        let mut s_ph = good_s.clone();
+        s_ph.prog_hash_gl16[0] = s_ph.prog_hash_gl16[0].add(F::ONE);
+        must_fail("prog_hash_gl16", good_p.clone(), s_ph);
+
+        let mut s_pc = good_s.clone();
+        s_pc.pc_init ^= 4;
+        must_fail("pc_init", good_p.clone(), s_pc);
+
+        let mut s_ec = good_s.clone();
+        s_ec.exit_code ^= 1;
+        must_fail("exit_code", good_p.clone(), s_ec);
+
+        let mut s_ctx = good_s.clone();
+        s_ctx.ctx[0] = s_ctx.ctx[0].add(F::ONE);
+        must_fail("ctx_limb", good_p.clone(), s_ctx);
+
+        let mut s_out = good_s.clone();
+        s_out.pub_outputs[0].1 ^= 1;
+        must_fail("pub_out", good_p.clone(), s_out);
+
+        // Cross-program statement tamper (`rust_rollup_p2` proof paired with `rust_rollup_pq_signed` statement)
+        must_fail("cross_program", good_p.clone(), pq_stmt);
+
+        let ef1 = |x: &mut EF| *x = x.add(EF::ONE);
+        type Change<'a> = (&'a str, Box<dyn Fn(&mut InnerRv32Proof) + 'a>);
+        let proof_tampers: Vec<Change> = vec![
+            ("elf_max_addr", Box::new(|p| p.elf_max_addr ^= 4)),
+            ("n_elf_init", Box::new(|p| p.n_elf_init += 1)),
+            ("cap0", Box::new(|p| p.cap0[0][0] = p.cap0[0][0].add(F::ONE))),
+            ("cap1", Box::new(|p| p.mid_caps[0][0][0] = p.mid_caps[0][0][0].add(F::ONE))),
+            ("tree0_leaf", Box::new(|p| p.tree0_openings[0].leaf[0] = p.tree0_openings[0].leaf[0].add(F::ONE))),
+            ("tree1_sib", Box::new(|p| p.tree_ef_openings[0][0].sibs[0][0][0] = p.tree_ef_openings[0][0].sibs[0][0][0].add(F::ONE))),
+            ("a_final", Box::new(|p| ef1(&mut p.a_final[0]))),
+            ("fold_pow", Box::new(|p| p.round_fold_pow[0] ^= 1)),
+            ("mid_ood_y_0", Box::new(|p| ef1(&mut p.mid_ood_y[0]))),
+            ("col_eval", Box::new(|p| ef1(&mut p.col_eval[0]))),
+            ("next_eval_boot", Box::new(|p| ef1(&mut p.next_eval_boot_hi.as_mut().unwrap()[0]))),
+            ("zc_sc_deg9_hi", Box::new(|p| ef1(&mut p.zc_sc_deg9_hi.as_mut().unwrap()[0]))),
+            ("gkr4_output", Box::new(|p| ef1(&mut p.gkr4.pl0))),
+        ];
+        for (name, change) in &proof_tampers {
+            let mut p = good_p.clone();
+            change(&mut p);
+            must_fail(name, p, good_s.clone());
+        }
+
+        // 20..34: P2-specific malicious RV32IM trace tampers (prove mutated trace -> feed into L1_PLONK_32K!)
+        let p2_s0_row = 4096usize;
+        let p2_io0_row = 4100usize;
+        let p2_io1_row = 4101usize;
+
+        let trace_tampers: Vec<(&str, usize, usize)> = vec![
+            ("p2_S_out_dm_ff", 4, p2_io0_row),         // tamper S_out[0] on p2_io_0
+            ("p2_S_in_perm", 0, p2_s0_row),            // tamper S_in[0] on p2_s0 (TAG_P2_IN + perm)
+            ("p2_TAG_P2_CALL_ptr", 8, p2_io0_row),     // tamper in_ptr on p2_io_0 (TAG_P2_CALL)
+            ("p2_new_rd_ne_old", C_NEW_RD, p2_exec_row), // tamper new_rd on ECALL a7=4 (Critical #1)
+            ("p2_unaligned_ptr", C_X0, p2_exec_row),   // tamper alignment witness x0 on ECALL a7=4
+            ("p2_is_hi_max_lt_P", 24, p2_io0_row),     // tamper is_hi_max canonical < P flag
+            ("p2_write_lo_word", C_A0, p2_io0_row),    // tamper lo_g byte 0 (TAG_RAM write + S_out)
+            ("p2_s0_dom_guest_p2", 32, p2_s0_row),     // tamper DOMAIN_GUEST_P2 on p2_s0
+            ("p2_s0_zero_lane", 33, p2_s0_row),        // tamper zero-padded lane on p2_s0
+            ("p2_s3_io0_handoff", 0, p2_io0_row),      // tamper p2_s3 -> p2_io_0 S_perm[0] handoff
+            ("p2_io_trans_in_ptr", 8, p2_io1_row),     // tamper is_p2_io_trans in_ptr step (+16)
+            ("p2_io_trans_active", 11, p2_io1_row),    // tamper is_p2_io_trans is_active carry
+            ("p2_ecall_ptr_bound", C_X0 + 2, p2_exec_row), // tamper ECALL < 0xFF00_0000 bound witness
+            ("p2_ram_r_prev_ts", 16, p2_io0_row),      // tamper P2 RAM read prev_ts (G6/G7/G11)
+            ("p2_ram_w_prev_ts", 20, p2_io0_row),      // tamper P2 RAM write prev_ts (G7/G14)
+        ];
+        for (name, col_idx, row_idx) in trace_tampers {
+            let mut bad_tr = good_rv_trace.clone();
+            bad_tr[row_idx][col_idx] = bad_tr[row_idx][col_idx].add(F::ONE);
+            let bad_p = prove_inner_rv32(&bad_tr, &good_s, 0x3342_5032_0000_0099, &cfg_l0, ProofDefect::None);
+            assert!(
+                verify_inner_rv32(&bad_p, &good_s, &cfg_l0).is_err(),
+                "native verifier unexpectedly accepted trace tamper {name}"
+            );
+            must_fail(name, bad_p, good_s.clone());
+        }
+
+        eprintln!("[L0b-P2->L1_32K] 2 Rust ELFs share universal RT_PRE_3B_P2; 34/34 circuit tampers rejected!");
     }
 }

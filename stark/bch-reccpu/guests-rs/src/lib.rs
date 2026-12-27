@@ -2,4 +2,5 @@
 
 pub mod abi;
 pub mod rollup;
+pub mod rollup_p2;
 pub mod sha256;

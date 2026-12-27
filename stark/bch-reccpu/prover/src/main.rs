@@ -23,7 +23,8 @@ fn parse_profile(val: &str) -> Option<InnerProfile> {
         "m16" | "l0a" | "L0a" => Some(InnerProfile::L0A_M16),
         "m20" | "l0b" | "L0b" => Some(InnerProfile::L0B_M20),
         "l0b-1tree" | "3b" => Some(InnerProfile::L0B_1TREE_LB9_2R),
-        other => panic!("invalid --profile '{}': expected 'auto', 'm16', 'm20', or '3b'", other),
+        "l0b-p2" | "3b-p2" => Some(InnerProfile::L0B_1TREE_P2),
+        other => panic!("invalid --profile '{}': expected 'auto', 'm16', 'm20', '3b', or '3b-p2'", other),
     }
 }
 
@@ -305,15 +306,31 @@ fn cmd_prove_1hop(program: &str, pow_str: &str, out_dir: &str, ctx_hex: Option<&
 }
 
 fn cmd_prove_3b(program: &str, pow_str: &str, out_dir: &str, ctx_hex: Option<&str>, seed: u64) {
+    cmd_prove_3b_profile(program, pow_str, out_dir, ctx_hex, seed, InnerProfile::L0B_1TREE_LB9_2R, "3b");
+}
+
+fn cmd_prove_3b_p2(program: &str, pow_str: &str, out_dir: &str, ctx_hex: Option<&str>, seed: u64) {
+    cmd_prove_3b_profile(program, pow_str, out_dir, ctx_hex, seed, InnerProfile::L0B_1TREE_P2, "3b-p2");
+}
+
+fn cmd_prove_3b_profile(
+    program: &str,
+    pow_str: &str,
+    out_dir: &str,
+    ctx_hex: Option<&str>,
+    seed: u64,
+    profile: InnerProfile,
+    stage_label: &str,
+) {
     let t_e2e = Instant::now();
 
-    // 1. Inner L0b (`L0B_1TREE_LB9_2R`: `8,192 × 64` RV32IM, `m0 = 19`, `130.98 b` Non-ZK Verifiable Compute, In-Trace Boot-Hash)
+    // 1. Inner L0b (`L0B_1TREE_LB9_2R` or `L0B_1TREE_P2`: `8,192 × 64` RV32IM, `m0 = 19`, `130.98 b` Non-ZK Verifiable Compute)
     let ctx_ovr = ctx_hex.map(parse_ctx_hex);
     let (_elf, exec, stmt, inner_tr) =
-        load_guest_instance_with_ctx(program, Some(InnerProfile::L0B_1TREE_LB9_2R), ctx_ovr);
+        load_guest_instance_with_ctx(program, Some(profile), ctx_ovr);
     verify_trace_direct(&inner_tr, &stmt).expect("direct RV32IM trace verify failed");
 
-    let inner_cfg = parse_inner_pow(pow_str, InnerProfile::L0B_1TREE_LB9_2R);
+    let inner_cfg = parse_inner_pow(pow_str, profile);
     let t_in = Instant::now();
     let inner_proof = prove_inner_rv32(&inner_tr, &stmt, seed, &inner_cfg, ProofDefect::None);
     let ms_in = t_in.elapsed().as_secs_f64() * 1000.0;
@@ -361,7 +378,7 @@ fn cmd_prove_3b(program: &str, pow_str: &str, out_dir: &str, ctx_hex: Option<&st
         concat!(
             "{{\n",
             "  \"schema\": \"bch-l1plonk-32w8p-rtpre-v1\",\n",
-            "  \"stage\": \"3b\",\n",
+            "  \"stage\": \"{}\",\n",
             "  \"inner_profile\": \"{}\",\n",
             "  \"program\": \"{}\",\n",
             "  \"prog_hash_gl16\": \"{}\",\n",
@@ -376,7 +393,8 @@ fn cmd_prove_3b(program: &str, pow_str: &str, out_dir: &str, ctx_hex: Option<&st
             "  \"num_wires\": {}\n",
             "}}\n"
         ),
-        InnerProfile::L0B_1TREE_LB9_2R.name,
+        stage_label,
+        profile.name,
         program,
         prog_hash_hex,
         pow_str,
@@ -408,13 +426,15 @@ fn cmd_prove_3b(program: &str, pow_str: &str, out_dir: &str, ctx_hex: Option<&st
         .map(|m| format!("{:.1} MB", m))
         .unwrap_or_else(|| "n/a".to_string());
     println!(
-        "[PROVE-3B {} pow={}] PASS! out={} | cycles={} rom={} init={} | L0b={:.2}s ({} perms) | L1_PLONK={}/{} ({:.1}%, spare={}, compile={:.1}ms) | Outer={:.2}s (pre={:.2}s w={:.2}s gkr={:.2}s zc={:.2}s sh={:.2}s whir={:.2}s) | E2E={:.2}s | verify={:.2}ms | peak_rss={}",
+        "[PROVE-{} {} pow={}] PASS! out={} | cycles={} rom={} init={} p2_calls={} | L0b={:.2}s ({} perms) | L1_PLONK={}/{} ({:.1}%, spare={}, compile={:.1}ms) | Outer={:.2}s (pre={:.2}s w={:.2}s gkr={:.2}s zc={:.2}s sh={:.2}s whir={:.2}s) | E2E={:.2}s | verify={:.2}ms | peak_rss={}",
+        stage_label.to_uppercase(),
         program,
         pow_str,
         out_dir,
         exec.steps.len(),
         stmt.rom.len(),
         stmt.elf_init.len(),
+        exec.p2_calls.len(),
         ms_in / 1000.0,
         vt_in.total_dm_gl16_perms,
         l1_bd.total_used,
@@ -546,17 +566,22 @@ fn main() {
             let out_dir = out_path.as_deref().expect("prove-1hop requires --out <dir>");
             cmd_prove_1hop(&program, p_str, out_dir, ctx_hex.as_deref(), seed);
         }
-        "verify-1hop" | "verify-3b" => {
+        "verify-1hop" | "verify-3b" | "verify-3b-p2" => {
             let in_dir = dir_path
                 .as_deref()
                 .or(out_path.as_deref())
-                .expect("verify-1hop/verify-3b requires --dir <dir>");
+                .expect("verify-1hop/verify-3b/verify-3b-p2 requires --dir <dir>");
             cmd_verify_1hop(in_dir, pow_str.as_deref());
         }
         "prove-3b" => {
             let p_str = pow_str.as_deref().unwrap_or("dev8");
             let out_dir = out_path.as_deref().expect("prove-3b requires --out <dir>");
             cmd_prove_3b(&program, p_str, out_dir, ctx_hex.as_deref(), seed);
+        }
+        "prove-3b-p2" => {
+            let p_str = pow_str.as_deref().unwrap_or("dev8");
+            let out_dir = out_path.as_deref().expect("prove-3b-p2 requires --out <dir>");
+            cmd_prove_3b_p2(&program, p_str, out_dir, ctx_hex.as_deref(), seed);
         }
         "bench" | "prove" => {
             let p_str = pow_str.as_deref().unwrap_or("dev8");
@@ -611,7 +636,7 @@ fn main() {
             }
         }
         other => {
-            eprintln!("Usage: bch-reccpu-prover [prove-1hop|verify-1hop|prove-3b|verify-3b|bench|prove|bench-pow] [--program fib|rollup|sha256|rust_sha256|rust_rollup_compact|all] [--pow dev8|prod|<bits>] [--out <dir>] [--dir <dir>] [--ctx <hex32>]");
+            eprintln!("Usage: bch-reccpu-prover [prove-1hop|verify-1hop|prove-3b|verify-3b|prove-3b-p2|verify-3b-p2|bench|prove|bench-pow] [--program fib|rollup|sha256|rust_sha256|rust_rollup_compact|rust_rollup_p2|rust_rollup_pq_signed|all] [--pow dev8|prod|<bits>] [--out <dir>] [--dir <dir>] [--ctx <hex32>]");
             panic!("unknown subcommand '{}'", other);
         }
     }

@@ -14,12 +14,14 @@
 
 use std::collections::BTreeMap;
 
+use crate::dm_gl16::compress16_u32;
 use crate::elf::ElfImage;
 
 pub const SYSCALL_HALT: u32 = 0;
 pub const SYSCALL_READ_PUB: u32 = 1;
 pub const SYSCALL_READ_WIT: u32 = 2;
 pub const SYSCALL_WRITE_OUT: u32 = 3;
+pub const SYSCALL_POSEIDON2_COMPRESS: u32 = 4;
 /// Base `READ_PUB` index (`a0 = 8..15`) exposing the 4 × 56-bit `ctx` limbs as 8 `u32` words.
 pub const SYSCALL_READ_CTX_BASE: u32 = 8;
 pub const CTX_U32_WORDS: usize = 8;
@@ -282,6 +284,18 @@ pub struct StepRecord {
     pub halted_here: bool,
 }
 
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub struct P2CallEvent {
+    pub clk: u32,
+    pub in_ptr: u32,
+    pub out_ptr: u32,
+    pub r_vals: [u32; 16],
+    pub r_prev_ts: [u32; 16],
+    pub w_old_vals: [u32; 8],
+    pub w_prev_ts: [u32; 8],
+    pub out_vals: [u32; 8],
+}
+
 #[derive(Clone, Debug)]
 pub struct ExecutionTrace {
     pub pc_init: u32,
@@ -292,6 +306,7 @@ pub struct ExecutionTrace {
     pub exit_code: u32,
     pub halted: bool,
     pub steps: Vec<StepRecord>,
+    pub p2_calls: Vec<P2CallEvent>,
     pub final_regs: [u32; 32],
     pub final_mem: BTreeMap<u32, u32>,
 }
@@ -318,13 +333,16 @@ pub fn emulate_elf_with_ctx(
     let ctx_words = ctx_limbs_to_u32_words(ctx);
     let mut regs = [0u32; 32];
     let mut mem = elf.init_words.clone();
+    let mut mem_ts: BTreeMap<u32, u32> = elf.init_words.keys().map(|&a| (a, 0u32)).collect();
     let mut pc = elf.pc_init;
     let mut pub_outputs: BTreeMap<u32, u32> = BTreeMap::new();
     let mut steps = Vec::new();
+    let mut p2_calls = Vec::new();
     let mut halted = false;
     let mut exit_code = 0u32;
 
     for cyc in 0..max_cycles {
+        let clk = (cyc as u32) + 1;
         let instr = *elf.code_words.get(&pc).ok_or_else(|| {
             format!("Cycle {}: PC 0x{:08x} outside executable code ROM", cyc, pc)
         })?;
@@ -395,6 +413,7 @@ pub fn emulate_elf_with_ctx(
                     return Err(format!("Unaligned load at 0x{:08x} (width {})", byte_addr, width));
                 }
                 let word = *mem.get(&word_addr).unwrap_or(&0);
+                mem_ts.insert(word_addr, 4 * clk + 3);
                 let shifted = word >> (byte_off * 8);
                 let loaded = match dec.op {
                     Op::Lb => ((shifted as u8) as i8) as i32 as u32,
@@ -439,6 +458,7 @@ pub fn emulate_elf_with_ctx(
                 };
                 let new_word = (old_word & !mask) | ((rs2_val << shift) & mask);
                 mem.insert(word_addr, new_word);
+                mem_ts.insert(word_addr, 4 * clk + 3);
                 mem_acc = MemAccess {
                     kind: MemKind::Store,
                     byte_addr,
@@ -583,6 +603,59 @@ pub fn emulate_elf_with_ctx(
                     SYSCALL_WRITE_OUT => {
                         pub_outputs.insert(ecall_a0, ecall_a1);
                     }
+                    SYSCALL_POSEIDON2_COMPRESS => {
+                        let in_ptr = ecall_a0;
+                        let out_ptr = ecall_a1;
+                        if (in_ptr & 3) != 0 || (out_ptr & 3) != 0 {
+                            return Err(format!(
+                                "Cycle {}: SYSCALL_POSEIDON2_COMPRESS unaligned ptrs in=0x{:08x} out=0x{:08x}",
+                                cyc, in_ptr, out_ptr
+                            ));
+                        }
+                        if in_ptr >= 0xFF00_0000 || out_ptr >= 0xFF00_0000 {
+                            return Err(format!(
+                                "Cycle {}: SYSCALL_POSEIDON2_COMPRESS ptr >= 0xFF00_0000 in=0x{:08x} out=0x{:08x}",
+                                cyc, in_ptr, out_ptr
+                            ));
+                        }
+                        let ts_r = 4 * clk + 1;
+                        let ts_w = 4 * clk + 2;
+                        let mut r_vals = [0u32; 16];
+                        let mut r_prev_ts = [0u32; 16];
+                        // CRITICAL OVERLAP ORDERING: Read ALL 16 words FIRST at ts_r = 4*clk + 1
+                        for i in 0..16 {
+                            let addr = in_ptr + 4 * (i as u32);
+                            let val = *mem.entry(addr).or_insert(0);
+                            let prev_ts = *mem_ts.entry(addr).or_insert(0);
+                            r_vals[i] = val;
+                            r_prev_ts[i] = prev_ts;
+                            mem_ts.insert(addr, ts_r);
+                        }
+                        let out_vals = compress16_u32(&r_vals);
+                        let mut w_old_vals = [0u32; 8];
+                        let mut w_prev_ts = [0u32; 8];
+                        // THEN write ALL 8 words at ts_w = 4*clk + 2 (overlap sees prev_ts == ts_r!)
+                        for j in 0..8 {
+                            let addr = out_ptr + 4 * (j as u32);
+                            let old_val = *mem.entry(addr).or_insert(0);
+                            let prev_ts = *mem_ts.entry(addr).or_insert(0);
+                            w_old_vals[j] = old_val;
+                            w_prev_ts[j] = prev_ts;
+                            mem.insert(addr, out_vals[j]);
+                            mem_ts.insert(addr, ts_w);
+                        }
+                        p2_calls.push(P2CallEvent {
+                            clk,
+                            in_ptr,
+                            out_ptr,
+                            r_vals,
+                            r_prev_ts,
+                            w_old_vals,
+                            w_prev_ts,
+                            out_vals,
+                        });
+                        // Leave a0 unchanged (rd_written = 0), advance pc -> pc + 4
+                    }
                     other => {
                         return Err(format!("Cycle {}: unknown ECALL syscall a7={}", cyc, other));
                     }
@@ -598,7 +671,7 @@ pub fn emulate_elf_with_ctx(
         regs[0] = 0;
 
         steps.push(StepRecord {
-            clk: (cyc as u32) + 1,
+            clk,
             pc,
             next_pc,
             instr,
@@ -635,6 +708,7 @@ pub fn emulate_elf_with_ctx(
         exit_code,
         halted,
         steps,
+        p2_calls,
         final_regs: regs,
         final_mem: mem,
     })

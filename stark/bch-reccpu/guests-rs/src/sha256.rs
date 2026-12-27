@@ -283,6 +283,9 @@ mod tests {
         fn write_out(&mut self, idx: u32, val: u32) {
             self.pub_out[idx as usize] = val;
         }
+        fn poseidon2_compress(&mut self, _inp: &[u32; 16], _out: &mut [u32; 8]) {
+            unimplemented!("sha256 test does not use poseidon2_compress");
+        }
     }
 
     #[test]

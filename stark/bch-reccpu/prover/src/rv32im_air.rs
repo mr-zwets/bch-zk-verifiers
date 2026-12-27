@@ -23,12 +23,14 @@ use std::collections::BTreeMap;
 use crate::dm_gl16::{
     apply_me, apply_me_ef, apply_mi, apply_mi_ef, compress3, compress3_traced,
     compute_prog_hash_gl16, hash_leaf, hash_leaf_8x, merkle3_depth_for_log2, permute, sbox7,
-    sbox7_ef, Digest5, Merkle3Tree, PermRecord, MAX_INIT, MAX_ROM, RC_FINAL, RC_INIT, RC_INT, T,
+    sbox7_ef, Digest5, Merkle3Tree, PermRecord, DOMAIN_GUEST_P2, MAX_INIT, MAX_ROM, RC_FINAL,
+    RC_INIT, RC_INT, T,
 };
 use crate::elf::ElfImage;
 use crate::emu::{
     ctx_limbs_to_u32_words, decode_rv32im, DecodedInstr, ExecutionTrace, MemKind, Op,
-    CTX_U32_WORDS, SYSCALL_READ_CTX_BASE, SYSCALL_READ_PUB, SYSCALL_READ_WIT, SYSCALL_WRITE_OUT,
+    CTX_U32_WORDS, SYSCALL_POSEIDON2_COMPRESS, SYSCALL_READ_CTX_BASE, SYSCALL_READ_PUB,
+    SYSCALL_READ_WIT, SYSCALL_WRITE_OUT,
 };
 use crate::fft::{bitrev, eval_coset_base, evals_to_monomials_base, precompute_twiddles};
 use crate::field::{EF, F, INV_2};
@@ -67,6 +69,10 @@ pub const BOOT_MAX_ROM: usize = BOOT_N_PERMS * 2; // 1,024 ROM entries
 pub const BOOT_MAX_INIT: usize = BOOT_N_PERMS * 2; // 1,024 ELF RAM init entries
 pub const BOOT_BLIND_ROWS: usize = 0; // Non-ZK (`zk = false`): all 6,144 rows 0..6,143 are RV32IM exec cycles!
 pub const BOOT_N_EXEC: usize = BOOT_START_ROW; // 6,144 RV32IM cycles
+pub const P2_START_ROW: usize = 4096;
+pub const P2_N_BLOCKS: usize = 256;
+pub const P2_N_ROWS: usize = P2_N_BLOCKS * 8; // 2,048 rows (4,096 .. 6,143)
+pub const P2_N_EXEC: usize = P2_START_ROW; // 4,096 RV32IM cycles
 pub const DEG_ZC_BOOT: usize = 9;
 pub const N_GROUPS: usize = 16; // 16 GKR leaf groups per row (4 atomic fracs/group = 64 fracs/row)
 pub const LOG_GROUPS: usize = 4;
@@ -87,6 +93,8 @@ pub const TAG_U8: u64 = 6;
 pub const TAG_XOR4: u64 = 7;
 pub const TAG_SHAMT: u64 = 8;
 pub const TAG_BLIND: u64 = 9;
+pub const TAG_P2_CALL: u64 = 10;
+pub const TAG_P2_IN: u64 = 11;
 
 // Column indices (0..63)
 pub const C_PC: usize = 0;
@@ -167,6 +175,7 @@ pub struct InnerProfile {
     pub prod_query_pow: [u32; MAX_WHIR_ROUNDS],
     pub use_rt_elf: bool,
     pub use_boot_hash: bool,
+    pub use_p2: bool,
     pub cap_d3: usize,
     pub n_ood: usize,
 }
@@ -191,6 +200,7 @@ impl InnerProfile {
         prod_query_pow: [28, 28, 0],
         use_rt_elf: false,
         use_boot_hash: false,
+        use_p2: false,
         cap_d3: 0,
         n_ood: 1,
     };
@@ -211,6 +221,7 @@ impl InnerProfile {
         prod_query_pow: [24, 23, 23],
         use_rt_elf: false,
         use_boot_hash: false,
+        use_p2: false,
         cap_d3: 0,
         n_ood: 1,
     };
@@ -232,6 +243,7 @@ impl InnerProfile {
         prod_query_pow: [25, 24, 24],
         use_rt_elf: true,
         use_boot_hash: false,
+        use_p2: false,
         cap_d3: 3,
         n_ood: 1,
     };
@@ -249,6 +261,7 @@ impl InnerProfile {
         prod_query_pow: [26, 25, 25],
         use_rt_elf: true,
         use_boot_hash: false,
+        use_p2: false,
         cap_d3: 0,
         n_ood: 1,
     };
@@ -266,6 +279,7 @@ impl InnerProfile {
         prod_query_pow: [27, 26, 25],
         use_rt_elf: true,
         use_boot_hash: false,
+        use_p2: false,
         cap_d3: 0,
         n_ood: 1,
     };
@@ -283,6 +297,7 @@ impl InnerProfile {
         prod_query_pow: [28, 28, 0],
         use_rt_elf: true,
         use_boot_hash: false,
+        use_p2: false,
         cap_d3: 2,
         n_ood: 2,
     };
@@ -300,6 +315,7 @@ impl InnerProfile {
         prod_query_pow: [28, 28, 0],
         use_rt_elf: true,
         use_boot_hash: false,
+        use_p2: false,
         cap_d3: 2,
         n_ood: 2,
     };
@@ -320,6 +336,7 @@ impl InnerProfile {
         prod_query_pow: [28, 28, 0],
         use_rt_elf: false,
         use_boot_hash: true,
+        use_p2: false,
         cap_d3: 2,
         n_ood: 1,
     };
@@ -338,15 +355,38 @@ impl InnerProfile {
         prod_query_pow: [28, 28, 0],
         use_rt_elf: false,
         use_boot_hash: true,
+        use_p2: false,
         cap_d3: 2,
         n_ood: 2,
+    };
+
+    /// **`L0b` Stage 3B-P2 Companion Profile (`1-Tree` Boot-Hash + Native `SYSCALL_POSEIDON2_COMPRESS` Precompile, `m0 = 19`, Non-ZK Verifiable Compute):**
+    /// Rows `0..4,095`: `EXEC` (`4,096` RV32IM cycles), rows `4,096..6,143`: `P2` (`256 × 8` `DM-GL16` precompile blocks),
+    /// rows `6,144..8,191`: `BOOT` (`512 × 4` boot-hash perms).
+    /// Exact same `130.98 b -> 128.212 b >= 128.00 b` E2E soundness directly into 100%-unchanged On-Chain `L1_PLONK_32K` (`95,985 B`)!
+    pub const L0B_1TREE_P2: Self = Self {
+        name: "L0b-1tree-p2-m19-lb10-2r",
+        log_rows: 13,
+        lb0: 10,
+        n_rounds: 2,
+        k: [6, 5, 0],
+        ds: [2, 0],
+        q: [22, 16, 0],
+        prod_fold_pow: [28, 28, 0],
+        prod_query_pow: [28, 28, 0],
+        use_rt_elf: false,
+        use_boot_hash: true,
+        use_p2: true,
+        cap_d3: 2,
+        n_ood: 1,
     };
 
     #[inline] pub const fn is_zk(&self) -> bool { !self.use_boot_hash }
     #[inline] pub const fn n_rows(&self) -> usize { 1 << self.log_rows }
     #[inline] pub const fn n_boot(&self) -> usize { if self.use_boot_hash { BOOT_N_ROWS } else { 0 } }
+    #[inline] pub const fn n_p2(&self) -> usize { if self.use_p2 { P2_N_ROWS } else { 0 } }
     #[inline] pub const fn n_blind(&self) -> usize { if self.is_zk() { self.n_rows() / 8 } else { 0 } }
-    #[inline] pub const fn n_exec(&self) -> usize { self.n_rows() - self.n_boot() - self.n_blind() }
+    #[inline] pub const fn n_exec(&self) -> usize { self.n_rows() - self.n_boot() - self.n_p2() - self.n_blind() }
     #[inline] pub const fn deg_zc(&self) -> usize { if self.use_boot_hash { DEG_ZC_BOOT } else { DEG_ZC } }
     #[inline] pub const fn n_next(&self) -> usize { if self.use_boot_hash { N_NEXT_BOOT } else { N_NEXT } }
     #[inline] pub const fn col_lsb_layout(&self) -> bool { self.use_rt_elf || self.use_boot_hash }
@@ -993,6 +1033,8 @@ pub struct RowCoords {
     pub log_rows: usize,
     pub x0: EF,
     pub x1: EF,
+    pub x2: EF,
+    pub x12: EF,
     pub row_val: EF,
     pub eq_zero: EF,
     pub eq_last_exec: EF,
@@ -1003,6 +1045,21 @@ pub struct RowCoords {
     pub is_lo256: EF,
     pub is_blind_gkr: EF,
     pub is_boot: EF,
+    pub is_p2: EF,
+    pub is_p2_perm: EF,
+    pub is_p2_io: EF,
+    pub p2_s0: EF,
+    pub p2_s3: EF,
+    pub p2_io_0: EF,
+    pub p2_s7: EF,
+    pub is_p2_io_trans: EF,
+    pub dm_act: EF,
+    pub dm_s0: EF,
+    pub dm_s1: EF,
+    pub dm_s2: EF,
+    pub dm_s3: EF,
+    pub block_base: EF,
+    pub io_pair_base: EF,
     pub eq_row32: EF,
     pub eq_first_boot: EF,
     pub eq_last_boot: EF,
@@ -1017,12 +1074,19 @@ pub struct RowCoords {
 }
 
 pub fn eval_row_coords(x: &[EF]) -> RowCoords {
-    eval_row_coords_for_profile(x, false)
+    eval_row_coords_full(x, false, false)
 }
 
 pub fn eval_row_coords_for_profile(x: &[EF], use_boot_hash: bool) -> RowCoords {
+    eval_row_coords_full(x, use_boot_hash, false)
+}
+
+pub fn eval_row_coords_full(x: &[EF], use_boot_hash: bool, use_p2: bool) -> RowCoords {
     let l = x.len();
     assert!(l >= 9);
+    if use_p2 {
+        assert!(use_boot_hash && l == 13, "use_p2 requires use_boot_hash && log_rows == 13");
+    }
     let one = EF::ONE;
 
     let mut row_val = EF::ZERO;
@@ -1036,20 +1100,33 @@ pub fn eval_row_coords_for_profile(x: &[EF], use_boot_hash: bool) -> RowCoords {
         eq_zero = eq_zero.mul(one.sub(x[b]));
     }
 
+    let nx0 = one.sub(x[0]);
+    let nx1 = one.sub(x[1]);
+    let nx2 = one.sub(x[2]);
+    let x12 = if l >= 13 { x[12] } else { EF::ZERO };
+
+    let mut is_p2 = EF::ZERO;
+    let mut is_p2_perm = EF::ZERO;
+    let mut is_p2_io = EF::ZERO;
+    let mut p2_s0 = EF::ZERO;
+    let mut p2_s3 = EF::ZERO;
+    let mut p2_io_0 = EF::ZERO;
+    let mut p2_s7 = EF::ZERO;
+    let mut is_p2_io_trans = EF::ZERO;
+    let mut dm_act = EF::ZERO;
+    let mut dm_s0 = EF::ZERO;
+    let mut dm_s1 = EF::ZERO;
+    let mut dm_s2 = EF::ZERO;
+    let mut dm_s3 = EF::ZERO;
+    let mut block_base = EF::ZERO;
+    let mut io_pair_base = EF::ZERO;
+
     let (is_boot, is_blind, is_blind_gkr, is_exec, eq_last_exec, eq_row32, eq_first_boot, eq_last_boot, b_s0, b_s1, b_s2, b_s3) =
         if use_boot_hash {
             assert_eq!(l, 13, "use_boot_hash requires log_rows == 13 (8,192 rows)");
-            // Non-ZK (`zk = false`): rows 0..6,143 = RV32IM exec cycles, rows 6,144..8,191 = boot-hash rows!
             let is_boot = x[12].mul(x[11]);
             let is_blind = EF::ZERO;
             let is_blind_gkr = EF::ZERO;
-            let is_exec = one.sub(is_boot);
-
-            // eq_last_exec = eq(x, 6143): 6143 = 0b10_11111111111 (x[12]=1, x[11]=0, x[0..11]=1)
-            let mut eq_le = x[12].mul(one.sub(x[11]));
-            for b in 0..11 {
-                eq_le = eq_le.mul(x[b]);
-            }
 
             // eq_row32 = eq(x, 32): bit 5 = 1, all other bits = 0
             let mut eq32 = x[5];
@@ -1071,12 +1148,53 @@ pub fn eval_row_coords_for_profile(x: &[EF], use_boot_hash: bool) -> RowCoords {
                 eq_lb = eq_lb.mul(x[b]);
             }
 
-            let nx0 = one.sub(x[0]);
-            let nx1 = one.sub(x[1]);
             let b_s0 = is_boot.mul(nx1).mul(nx0);
             let b_s1 = is_boot.mul(nx1).mul(x[0]);
             let b_s2 = is_boot.mul(x[1]).mul(nx0);
             let b_s3 = is_boot.mul(x[1]).mul(x[0]);
+
+            let (is_exec, eq_le) = if use_p2 {
+                // Partition: 0..4,095 = EXEC, 4,096..6,143 = P2 (256 × 8), 6,144..8,191 = BOOT (512 × 4)
+                let ie = one.sub(x[12]);
+                // eq_last_exec = eq(x, 4095) = (1 - x[12]) * prod_{b=0..12} x[b]
+                let mut eq_le = ie;
+                for b in 0..12 {
+                    eq_le = eq_le.mul(x[b]);
+                }
+                is_p2 = x[12].mul(one.sub(x[11]));
+                is_p2_perm = is_p2.mul(nx2);
+                is_p2_io = is_p2.mul(x[2]);
+                p2_s0 = is_p2_perm.mul(nx1).mul(nx0);
+                p2_s3 = is_p2_perm.mul(x[1]).mul(x[0]);
+                p2_io_0 = is_p2_io.mul(nx1).mul(nx0);
+                p2_s7 = is_p2_io.mul(x[1]).mul(x[0]);
+                is_p2_io_trans = is_p2_io.sub(p2_s7);
+                // dm_act = is_boot + is_p2_perm = x[12] * (1 - (1 - x[11]) * x[2])
+                dm_act = x[12].mul(one.sub(one.sub(x[11]).mul(x[2])));
+                dm_s0 = dm_act.mul(nx1).mul(nx0);
+                dm_s1 = dm_act.mul(nx1).mul(x[0]);
+                dm_s2 = dm_act.mul(x[1]).mul(nx0);
+                dm_s3 = dm_act.mul(x[1]).mul(x[0]);
+                let low_g = x[0].add(x[1].scale(F(2)));
+                let x2_4 = x[2].scale(F(4));
+                block_base = row_val.sub(low_g).sub(x2_4);
+                io_pair_base = row_val.add(low_g).sub(x2_4);
+                (ie, eq_le)
+            } else {
+                // Non-ZK (`zk = false`): rows 0..6,143 = RV32IM exec cycles, rows 6,144..8,191 = boot-hash rows!
+                let ie = one.sub(is_boot);
+                // eq_last_exec = eq(x, 6143): x[12]=1, x[11]=0, x[0..11]=1
+                let mut eq_le = x[12].mul(one.sub(x[11]));
+                for b in 0..11 {
+                    eq_le = eq_le.mul(x[b]);
+                }
+                dm_act = is_boot;
+                dm_s0 = b_s0;
+                dm_s1 = b_s1;
+                dm_s2 = b_s2;
+                dm_s3 = b_s3;
+                (ie, eq_le)
+            };
 
             (is_boot, is_blind, is_blind_gkr, is_exec, eq_le, eq32, eq_fb, eq_lb, b_s0, b_s1, b_s2, b_s3)
         } else {
@@ -1146,6 +1264,8 @@ pub fn eval_row_coords_for_profile(x: &[EF], use_boot_hash: bool) -> RowCoords {
         log_rows: l,
         x0: x[0],
         x1: x[1],
+        x2: x[2],
+        x12,
         row_val,
         eq_zero,
         eq_last_exec,
@@ -1156,6 +1276,21 @@ pub fn eval_row_coords_for_profile(x: &[EF], use_boot_hash: bool) -> RowCoords {
         is_lo256,
         is_blind_gkr,
         is_boot,
+        is_p2,
+        is_p2_perm,
+        is_p2_io,
+        p2_s0,
+        p2_s3,
+        p2_io_0,
+        p2_s7,
+        is_p2_io_trans,
+        dm_act,
+        dm_s0,
+        dm_s1,
+        dm_s2,
+        dm_s3,
+        block_base,
+        io_pair_base,
         eq_row32,
         eq_first_boot,
         eq_last_boot,
@@ -1386,7 +1521,7 @@ impl PublicRowTables {
 /// Evaluate all public row MLEs at an arbitrary point `r_zc` (used by verifier in `O(N_ROWS)`).
 pub fn eval_pub_row_at_point(stmt: &PublicStatement, r_zc: &[EF], gamma: EF) -> PubRowEval {
     if stmt.profile.use_boot_hash {
-        let rc = eval_row_coords_for_profile(r_zc, true);
+        let rc = eval_row_coords_full(r_zc, true, stmt.profile.use_p2);
         return pub_row_eval_boot_io(
             &rc,
             stmt.elf_max_addr,
@@ -1883,10 +2018,12 @@ pub fn eval_rv32im_air_with_mode(
         alpha_air,
         forbid_trap,
         false,
+        false,
     )
 }
 
-/// Full RV32IM AIR evaluator supporting optional in-trace `DM-GL16` Boot-Hash (`use_boot_hash == true`).
+/// Full RV32IM AIR evaluator supporting optional in-trace `DM-GL16` Boot-Hash (`use_boot_hash == true`)
+/// and native `SYSCALL_POSEIDON2_COMPRESS` precompile (`use_p2 == true`).
 /// Guaranteed max individual row-variable degree `<= 7` (`use_boot_hash == false`, `eq_tau * air <= 8`)
 /// or `<= 8` (`use_boot_hash == true`, `eq_tau * air <= DEG_ZC_BOOT = 9`).
 pub fn eval_rv32im_air_full(
@@ -1902,6 +2039,7 @@ pub fn eval_rv32im_air_full(
     alpha_air: EF,
     forbid_trap: bool,
     use_boot_hash: bool,
+    use_p2: bool,
 ) -> EF {
     let one = EF::ONE;
     let two = EF::from_base(F(2));
@@ -1999,9 +2137,13 @@ pub fn eval_rv32im_air_full(
     c.push(act.mul(one.sub(f_sys)).mul(one.sub(rd_nz)).mul(new_rd));
 
     // Sequential PC transition for non-ctrl, non-halt active rows: next.pc == pc + 4 (and next.halted == 0)
-    // Wait: f_sys with s0==0 (ECALL) and HALT (u0==0 && u1==0) freezes PC and sets next.halted == 1!
+    // Wait: f_sys with s0==0 (ECALL) and HALT (u0==0 && u1==0 && (!use_p2 || v0==0)) freezes PC and sets next.halted == 1!
     let is_ecall = f_sys.mul(ns0);
-    let is_halt_ecall = is_ecall.mul(one.sub(u0)).mul(one.sub(u1));
+    let is_halt_ecall = if use_p2 {
+        is_ecall.mul(one.sub(u0)).mul(one.sub(u1)).mul(one.sub(v0))
+    } else {
+        is_ecall.mul(one.sub(u0)).mul(one.sub(u1))
+    };
     let is_normal_seq = one.sub(halted).sub(f_ctrl).sub(is_halt_ecall);
     c.push(iet.mul(one.sub(halted)).mul(next_halted.sub(is_halt_ecall)));
     c.push(iet.mul(is_normal_seq).mul(next_pc.sub(pc.add(four))));
@@ -2299,9 +2441,10 @@ pub fn eval_rv32im_air_full(
 
     // ==================== 9. Class 7: f_sys (ECALL + FENCE) ====================
     // On ECALL (f_sys * ns0):
-    //   u0, u1 = 2 bits of a7 = rs1_val (0=HALT, 1=READ_PUB, 2=READ_WIT, 3=WRITE_OUT)
+    //   u0, u1 = 2 bits of a7 = rs1_val (0=HALT, 1=READ_PUB, 2=READ_WIT, 3=WRITE_OUT);
+    //   if use_p2: v0 = 1 iff a7 = 4 (SYSCALL_POSEIDON2_COMPRESS, u0=u1=0)
     //   u2 = is_read_pub (u0*(1-u1)), u3 = is_write_out (u0*u1)
-    // On FENCE (f_sys * s0): u0 = u1 = u2 = u3 = 0, new_rd == 0
+    // On FENCE (f_sys * s0): u0 = u1 = u2 = u3 = 0 (and v0 = 0 when use_p2), new_rd == 0
     let fsys = ie.mul(f_sys);
     let fec = fsys.mul(ns0);
     let ffence = fsys.mul(s0);
@@ -2312,12 +2455,30 @@ pub fn eval_rv32im_air_full(
     c.push(ffence.mul(u0));
     c.push(ffence.mul(u1));
     c.push(ffence.mul(new_rd));
-    // ECALL a7 decode: rs1_val == u0 + 2*u1
-    c.push(fec.mul(rs1_val.sub(u0.add(u1.scale(F(2))))));
-    // HALT (u0=0, u1=0): old_rd == exit_code, new_rd == old_rd
-    let ec_halt = fec.mul(one.sub(u0)).mul(one.sub(u1));
-    c.push(ec_halt.mul(old_rd.sub(EF::from_base(F(exit_code as u64)))));
-    c.push(ec_halt.mul(new_rd.sub(old_rd)));
+    if use_p2 {
+        c.push(fsys.mul(bool_chk(v0)));
+        c.push(ffence.mul(v0));
+        c.push(fec.mul(v0).mul(u0));
+        c.push(fec.mul(v0).mul(u1));
+        c.push(fec.mul(rs1_val.sub(u0.add(u1.scale(F(2))).add(v0.scale(F(4))))));
+        let ec_halt = fec.mul(one.sub(u0)).mul(one.sub(u1)).mul(one.sub(v0));
+        c.push(ec_halt.mul(old_rd.sub(EF::from_base(F(exit_code as u64)))));
+        c.push(ec_halt.mul(new_rd.sub(old_rd)));
+        let ec_p2 = fsys.mul(v0); // ffence * v0 == 0 guarantees s0 == 0!
+        c.push(ec_p2.mul(new_rd.sub(old_rd)));
+        c.push(ec_p2.mul(r_word.sub(old_rd)));
+        c.push(ec_p2.mul(col[C_X0].scale(F(4)).sub(col[C_R0])));
+        c.push(ec_p2.mul(col[C_X0 + 1].scale(F(4)).sub(col[C_B0])));
+        c.push(ec_p2.mul(col[C_X0 + 2].add(col[C_R0 + 3]).sub(EF::from_base(F(254)))));
+        c.push(ec_p2.mul(col[C_X0 + 3].add(col[C_B0 + 3]).sub(EF::from_base(F(254)))));
+    } else {
+        // ECALL a7 decode: rs1_val == u0 + 2*u1
+        c.push(fec.mul(rs1_val.sub(u0.add(u1.scale(F(2))))));
+        // HALT (u0=0, u1=0): old_rd == exit_code, new_rd == old_rd
+        let ec_halt = fec.mul(one.sub(u0)).mul(one.sub(u1));
+        c.push(ec_halt.mul(old_rd.sub(EF::from_base(F(exit_code as u64)))));
+        c.push(ec_halt.mul(new_rd.sub(old_rd)));
+    }
     // WRITE_OUT (u0=1, u1=1): new_rd == old_rd
     c.push(fec.mul(u3).mul(new_rd.sub(old_rd)));
     // READ_WIT (u0=0, u1=1): new_rd == r_word (range-checked 32-bit private witness via r0..r3 in G10!)
@@ -2340,14 +2501,15 @@ pub fn eval_rv32im_air_full(
     // Prefix monotonicity on ram_step rows: next_ram_active * (1 - ram_active) == 0
     c.push(pub_row.is_ram_step.mul(next_ram_active).mul(one.sub(ram_active)));
 
-    // ==================== 11. In-Trace DM-GL16 Boot-Hash Constraints (rows 6,144..8,191) ====================
+    // ==================== 11. In-Trace DM-GL16 Boot-Hash & P2 Perm Constraints ====================
     if use_boot_hash {
-        let is_boot = rc.is_boot;
         let b_s0 = rc.b_s0;
-        let b_s1 = rc.b_s1;
-        let b_s2 = rc.b_s2;
-        let b_s13 = is_boot.mul(rc.x0); // b_s1 + b_s3
-        let b_pr = b_s1.add(b_s2);
+        let dm_act = rc.dm_act;
+        let dm_s0 = rc.dm_s0;
+        let dm_s1 = rc.dm_s1;
+        let dm_s2 = rc.dm_s2;
+        let dm_s13 = dm_act.mul(rc.x0); // dm_s1 + dm_s3
+        let dm_pr = dm_s1.add(dm_s2);
         let nx0 = one.sub(rc.x0);
         let nx1 = one.sub(rc.x1);
 
@@ -2362,7 +2524,7 @@ pub fn eval_rv32im_air_full(
         c.push(rc.eq_first_boot.mul(col[14].sub(EF::from_base(F(n_elf_init as u64)))));
         c.push(rc.eq_first_boot.mul(col[15]));
 
-        // 11b. Sub-row 0 boolean flags + inactive m_rom == 0 guards
+        // 11b. Sub-row 0 boolean flags + inactive m_rom == 0 guards (STRICTLY on b_s0!)
         c.push(b_s0.mul(bool_chk(col[32])));
         c.push(b_s0.mul(bool_chk(col[36])));
         c.push(b_s0.mul(bool_chk(col[40])));
@@ -2370,29 +2532,35 @@ pub fn eval_rv32im_air_full(
         c.push(b_s0.mul(one.sub(col[32])).mul(col[46]));
         c.push(b_s0.mul(one.sub(col[36])).mul(col[47]));
 
+        if use_p2 {
+            // On p2_s0: col[32] == DOMAIN_GUEST_P2, col[33..46] == 0, bool_chk(col[46]) == 0
+            c.push(rc.p2_s0.mul(col[32].sub(EF::from_base(DOMAIN_GUEST_P2))));
+            for j in 33..46 {
+                c.push(rc.p2_s0.mul(col[j]));
+            }
+            c.push(rc.p2_s0.mul(bool_chk(col[46])));
+        }
+
         // 11c. Shared PR13 chain (sub 1: PR0..12, sub 2: PR13..25):
         // On sub 2, copy T1[0..16] (cols 32..48) == S[0..16] (cols 0..16)
         for j in 0..T {
-            c.push(b_s2.mul(col[32 + j].sub(col[j])));
+            c.push(dm_s2.mul(col[32 + j].sub(col[j])));
         }
         let mut pr_st: [EF; T] = std::array::from_fn(|j| col[32 + j]);
         for k in 0..13 {
             let rc_k = EF::from_base(RC_INT[k])
                 .add(rc.x1.scale(RC_INT[13 + k].sub(RC_INT[k])));
             let y_k = col[48 + k];
-            c.push(b_pr.mul(y_k.sub(sbox7_ef(pr_st[0].add(rc_k)))));
+            c.push(dm_pr.mul(y_k.sub(sbox7_ef(pr_st[0].add(rc_k)))));
             pr_st[0] = y_k;
             apply_mi_ef(&mut pr_st);
         }
         // On sub 1, nxt[0..16] == pr_st[0..16]
         for j in 0..T {
-            c.push(b_s1.mul(next_full[j].sub(pr_st[j])));
+            c.push(dm_s1.mul(next_full[j].sub(pr_st[j])));
         }
 
         // 11d. Shared FR_A -> T0 (cols 16..32):
-        // sub 0: s0_in = M_E(S + abs) + RC_INIT[0]
-        // sub 1 & sub 3: S + RC_INIT[2] + x1 * (RC_FINAL[2] - RC_INIT[2])
-        // sub 2: pr_st + RC_FINAL[0]
         let mut s0_in: [EF; T] = std::array::from_fn(|j| col[j]);
         let flags = col[32]
             .add(col[36].scale(F(2)))
@@ -2418,14 +2586,14 @@ pub fn eval_rv32im_air_full(
                 .add(rc.x1.scale(RC_FINAL[2][j].sub(RC_INIT[2][j])));
             let u13 = sbox7_ef(col[j].add(rc13));
             let u2 = sbox7_ef(pr_st[j].add(EF::from_base(RC_FINAL[0][j])));
-            t_a[j] = b_s0.mul(u0).add(b_s13.mul(u13)).add(b_s2.mul(u2));
+            t_a[j] = dm_s0.mul(u0).add(dm_s13.mul(u13)).add(dm_s2.mul(u2));
         }
         apply_me_ef(&mut t_a);
         for j in 0..T {
-            c.push(is_boot.mul(col[16 + j]).sub(t_a[j]));
+            c.push(dm_act.mul(col[16 + j]).sub(t_a[j]));
         }
 
-        // 11e. Shared FR_B (from T0 cols 16..32) -> T1 (sub 1) / nxt (sub 0,2,3 non-last) / PROG_HASH_GL16 (row 8,191)
+        // 11e. Shared FR_B (from T0 cols 16..32) -> T1 (sub 1) / nxt / PROG_HASH_GL16 (row 8,191)
         let w00 = nx1.mul(nx0);
         let w01 = nx1.mul(rc.x0);
         let w10 = rc.x1.mul(nx0);
@@ -2441,22 +2609,96 @@ pub fn eval_rv32im_air_full(
         }
         apply_me_ef(&mut t_b);
 
-        let b_to_nxt = is_boot.sub(b_s1).sub(rc.eq_last_boot);
-        let is_boot_no_last = is_boot.sub(rc.eq_last_boot);
-        for j in 0..T {
-            if j < 5 {
-                c.push(
-                    b_s1.mul(col[32 + j])
-                        .add(b_to_nxt.mul(next_full[j]))
-                        .add(rc.eq_last_boot.scale(prog_hash_gl16[j]))
-                        .sub(is_boot.mul(t_b[j])),
-                );
-            } else {
-                c.push(
-                    b_s1.mul(col[32 + j])
-                        .add(b_to_nxt.mul(next_full[j]))
-                        .sub(is_boot_no_last.mul(t_b[j])),
-                );
+        let dm_to_nxt = dm_act.sub(dm_s1).sub(rc.eq_last_boot);
+        let dm_no_last = dm_act.sub(rc.eq_last_boot);
+        if use_p2 {
+            // CRITICAL #4 — 3-way split so p2_s3 writes ONLY cols 0..4 (S_perm[0..4]) into sub 4!
+            let dm_to_nxt_hi = dm_to_nxt.sub(rc.p2_s3);
+            let dm_act_no_p2s3 = dm_act.sub(rc.p2_s3);
+            let dm_no_last_no_p2s3 = dm_no_last.sub(rc.p2_s3);
+            for j in 0..T {
+                if j < 4 {
+                    c.push(
+                        dm_s1.mul(col[32 + j])
+                            .add(dm_to_nxt.mul(next_full[j]))
+                            .add(rc.eq_last_boot.scale(prog_hash_gl16[j]))
+                            .sub(dm_act.mul(t_b[j])),
+                    );
+                } else if j == 4 {
+                    c.push(
+                        dm_s1.mul(col[36])
+                            .add(dm_to_nxt_hi.mul(next_full[4]))
+                            .add(rc.eq_last_boot.scale(prog_hash_gl16[4]))
+                            .sub(dm_act_no_p2s3.mul(t_b[4])),
+                    );
+                } else {
+                    c.push(
+                        dm_s1.mul(col[32 + j])
+                            .add(dm_to_nxt_hi.mul(next_full[j]))
+                            .sub(dm_no_last_no_p2s3.mul(t_b[j])),
+                    );
+                }
+            }
+
+            // ==================== 12. P2 I/O Sub-Rows (sub = 4..7) ====================
+            let is_p2_io = rc.is_p2_io;
+            let is_p2_io_trans = rc.is_p2_io_trans;
+            let is_active = col[11];
+            let p2_io_act = is_p2_io.mul(is_active);
+            let p2_io_trans_act = is_p2_io_trans.mul(is_active);
+            let p2_io_0_act = rc.p2_io_0.mul(is_active);
+
+            // Unconditional is_active booleanity & constancy across sub 4..7
+            c.push(is_p2_io.mul(bool_chk(is_active)));
+            c.push(is_p2_io_trans.mul(next_full[11].sub(is_active)));
+
+            // Carry S_perm[0..4] & S_out[0..4] across sub 4..7
+            for j in 0..8 {
+                c.push(is_p2_io_trans.mul(next_full[j].sub(col[j])));
+            }
+            // Advance in_ptr (+16), out_ptr (+8), and carry ts_call when active
+            c.push(p2_io_trans_act.mul(next_full[8].sub(col[8]).sub(EF::from_base(F(16)))));
+            c.push(p2_io_trans_act.mul(next_full[9].sub(col[9]).sub(EF::from_base(F(8)))));
+            c.push(p2_io_trans_act.mul(next_full[10].sub(col[10])));
+
+            // Davies-Meyer feed-forward on p2_io_0 * is_active (sub 4 holds r_val[0..4] = inp[0..4] in col[12..16]!)
+            c.push(p2_io_0_act.mul(
+                col[4].sub(col[0].add(col[12]).add(EF::from_base(DOMAIN_GUEST_P2))),
+            ));
+            for k_dm in 1..4 {
+                c.push(p2_io_0_act.mul(col[4 + k_dm].sub(col[k_dm].add(col[12 + k_dm]))));
+            }
+
+            // Select S_out[g] and enforce canonical < P decomposition into (a_word = lo_g, b_word = hi_g)
+            let s_out_sel = w00
+                .mul(col[4])
+                .add(w01.mul(col[5]))
+                .add(w10.mul(col[6]))
+                .add(w11.mul(col[7]));
+            let is_hi_max = col[24];
+            let inv_hi = col[25];
+            let hi_m_max = b_word.sub(EF::from_base(F(0xFFFF_FFFF)));
+            c.push(p2_io_act.mul(bool_chk(is_hi_max)));
+            c.push(p2_io_act.mul(is_hi_max).mul(hi_m_max));
+            c.push(p2_io_act.mul(hi_m_max.mul(inv_hi).sub(one.sub(is_hi_max))));
+            c.push(p2_io_act.mul(is_hi_max).mul(a_word));
+            c.push(p2_io_act.mul(s_out_sel.sub(a_word.add(b_word.mul(pow2_32)))));
+        } else {
+            for j in 0..T {
+                if j < 5 {
+                    c.push(
+                        dm_s1.mul(col[32 + j])
+                            .add(dm_to_nxt.mul(next_full[j]))
+                            .add(rc.eq_last_boot.scale(prog_hash_gl16[j]))
+                            .sub(dm_act.mul(t_b[j])),
+                    );
+                } else {
+                    c.push(
+                        dm_s1.mul(col[32 + j])
+                            .add(dm_to_nxt.mul(next_full[j]))
+                            .sub(dm_no_last.mul(t_b[j])),
+                    );
+                }
             }
         }
     }
@@ -2503,10 +2745,10 @@ pub fn eval_row_groups_ef_with_mode(
     beta: EF,
     use_rt_elf: bool,
 ) -> ([EF; N_GROUPS], [EF; N_GROUPS]) {
-    eval_row_groups_ef_full(rc, col, next, pub_row, gamma, beta, use_rt_elf, false)
+    eval_row_groups_ef_full(rc, col, next, pub_row, gamma, beta, use_rt_elf, false, false)
 }
 
-/// Evaluate all 16 GKR-LogUp leaf groups `(P[0..16], Q[0..16])` supporting `use_rt_elf` and `use_boot_hash`.
+/// Evaluate all 16 GKR-LogUp leaf groups `(P[0..16], Q[0..16])` supporting `use_rt_elf`, `use_boot_hash`, and `use_p2`.
 /// Used identically for BOTH hypercube leaf construction (`build_gkr_leaves`) AND Zerocheck verification!
 pub fn eval_row_groups_ef_full(
     rc: &RowCoords,
@@ -2517,6 +2759,7 @@ pub fn eval_row_groups_ef_full(
     beta: EF,
     use_rt_elf: bool,
     use_boot_hash: bool,
+    use_p2: bool,
 ) -> ([EF; N_GROUPS], [EF; N_GROUPS]) {
     let one = EF::ONE;
     let mut gp = [EF::ONE; 7];
@@ -2592,6 +2835,26 @@ pub fn eval_row_groups_ef_full(
 
     let d_u8 = |v: EF| -> EF { beta.sub(fp2(TAG_U8, v, gp[1])) };
 
+    // P2 helper terms (all ZERO / unused when !use_p2)
+    let x12 = rc.x12;
+    let nx12 = one.sub(x12);
+    let x12_nx2 = x12.mul(one.sub(rc.x2));
+    let x12_x2 = x12.mul(rc.x2);
+    let p2_io_act = if use_p2 { rc.is_p2_io.mul(col[11]) } else { EF::ZERO };
+    let p2_io_0_act = if use_p2 { rc.p2_io_0.mul(col[11]) } else { EF::ZERO };
+    let p2_s0_act = if use_p2 { rc.p2_s0.mul(col[46]) } else { EF::ZERO };
+    let ec_p2 = if use_p2 { ie.mul(f_sys).mul(col[C_V0]) } else { EF::ZERO };
+    let ts_call_io = col[10];
+    let ts_r_io = ts_call_io.add(one);
+    let ts_w_io = ts_call_io.add(EF::from_base(F(2)));
+    let r_dt_lo: [EF; 4] = std::array::from_fn(|j| {
+        ts_call_io.sub(col[16 + j]).sub(col[C_X0 + j].scale(F(256)))
+    });
+    let w_dt_lo: [EF; 2] = std::array::from_fn(|j| {
+        ts_r_io.sub(col[20 + j]).sub(col[C_U0 + j].scale(F(256)))
+    });
+    let mux12 = |v_exec: EF, v_p2: EF| -> EF { v_exec.add(x12.mul(v_p2.sub(v_exec))) };
+
     // G0: ROM fetch + ROM supply + Reg P1 read/write
     let rom_fetch_denom = if use_rt_elf || use_boot_hash {
         let ctl_reg = ctl
@@ -2654,12 +2917,22 @@ pub fn eval_row_groups_ef_full(
         rc.is_ge32_exec.mul(col[C_RAM_ACTIVE])
     };
     let blind_num = rc.is_blind_gkr;
+    let (g3_n2, g3_d2) = if use_p2 {
+        let d_exec = beta.sub(fp4(TAG_P2_CALL, col[C_OLD_RD], b_word, ts0, gp[1], gp[2], gp[3]));
+        let d_p2 = beta.sub(fp4(TAG_P2_CALL, col[8], col[9], col[10], gp[1], gp[2], gp[3]));
+        (ec_p2.sub(p2_io_0_act), mux12(d_exec, d_p2))
+    } else {
+        (
+            blind_num,
+            beta.sub(fp4(TAG_BLIND, col[C_A0], col[C_A0 + 1], col[C_A0 + 2], gp[1], gp[2], gp[3])),
+        )
+    };
     (p_out[3], q_out[3]) = combine4(
-        [ram_slot_num, ram_slot_num.neg(), blind_num, act_shift.neg()],
+        [ram_slot_num, ram_slot_num.neg(), g3_n2, act_shift.neg()],
         [
             beta.sub(fp4(TAG_RAM, col[C_RAM_ADDR], pub_row.ram_init_val, EF::ZERO, gp[1], gp[2], gp[3])),
             beta.sub(fp4(TAG_RAM, col[C_RAM_ADDR], col[C_FIN_VAL], col[C_FIN_TS], gp[1], gp[2], gp[3])),
-            beta.sub(fp4(TAG_BLIND, col[C_A0], col[C_A0 + 1], col[C_A0 + 2], gp[1], gp[2], gp[3])),
+            g3_d2,
             beta.sub(fp3(TAG_SHAMT, col[C_B0], col[C_V0], gp[1], gp[2])),
         ],
     );
@@ -2709,12 +2982,25 @@ pub fn eval_row_groups_ef_full(
     } else {
         (neg_act, d_u8(col[C_DT1_HI]))
     };
-    (p_out[6], q_out[6]) = combine4(
-        [g6_n0, neg_act, neg_act, neg_act],
-        [g6_d0, d_u8(dt2_lo), d_u8(col[C_DT2_HI]), d_u8(dtd_lo)],
-    );
+    if use_p2 {
+        let neg_act_p2 = neg_act.sub(p2_io_act);
+        (p_out[6], q_out[6]) = combine4(
+            [g6_n0, neg_act_p2, neg_act_p2, neg_act_p2],
+            [
+                g6_d0,
+                d_u8(mux12(dt2_lo, r_dt_lo[0])),
+                d_u8(mux12(col[C_DT2_HI], r_dt_lo[1])),
+                d_u8(mux12(dtd_lo, r_dt_lo[2])),
+            ],
+        );
+    } else {
+        (p_out[6], q_out[6]) = combine4(
+            [g6_n0, neg_act, neg_act, neg_act],
+            [g6_d0, d_u8(dt2_lo), d_u8(col[C_DT2_HI]), d_u8(dtd_lo)],
+        );
+    }
 
-    // G7: dtd_hi (+ boot Init0 RAM init), dtm_lo, dtm_hi, ram_step_lo
+    // G7: dtd_hi (+ boot Init0 RAM init), dtm_lo, dtm_hi, ram_step_lo (+ P2 r_dt_lo[3], w_dt_lo[0..2])
     let (g7_n0, g7_d0) = if use_boot_hash {
         let d_boot = beta.sub(fp4(TAG_RAM, col[41], col[42], EF::ZERO, gp[1], gp[2], gp[3]));
         (
@@ -2724,10 +3010,23 @@ pub fn eval_row_groups_ef_full(
     } else {
         (neg_act, d_u8(col[C_DTD_HI]))
     };
-    (p_out[7], q_out[7]) = combine4(
-        [g7_n0, act_mem.neg(), act_mem.neg(), ram_step_num],
-        [g7_d0, d_u8(dtm_lo), d_u8(col[C_V0 + 2]), d_u8(ram_step_lo)],
-    );
+    if use_p2 {
+        let neg_mem_p2 = act_mem.neg().sub(p2_io_act);
+        (p_out[7], q_out[7]) = combine4(
+            [g7_n0, neg_mem_p2, neg_mem_p2, ram_step_num.sub(p2_io_act)],
+            [
+                g7_d0,
+                d_u8(mux12(dtm_lo, r_dt_lo[3])),
+                d_u8(mux12(col[C_V0 + 2], w_dt_lo[0])),
+                d_u8(mux12(ram_step_lo, w_dt_lo[1])),
+            ],
+        );
+    } else {
+        (p_out[7], q_out[7]) = combine4(
+            [g7_n0, act_mem.neg(), act_mem.neg(), ram_step_num],
+            [g7_d0, d_u8(dtm_lo), d_u8(col[C_V0 + 2]), d_u8(ram_step_lo)],
+        );
+    }
 
     // G8..G11: a0..a3 (+ boot Init0 RAM final), b0..b3 (+ boot Init1 RAM init), r0..r3 (+ boot Init1 RAM final), x0..x3 in T_U8
     let (g8_n0, g8_d0) = if use_boot_hash {
@@ -2739,8 +3038,9 @@ pub fn eval_row_groups_ef_full(
     } else {
         (neg_act, d_u8(col[C_A0]))
     };
+    let neg_act_lo = if use_p2 { neg_act.sub(p2_io_act) } else { neg_act };
     (p_out[8], q_out[8]) = combine4(
-        [g8_n0, neg_act, neg_act, neg_act],
+        [if use_p2 { g8_n0.sub(p2_io_act) } else { g8_n0 }, neg_act_lo, neg_act_lo, neg_act_lo],
         [g8_d0, d_u8(col[C_A0 + 1]), d_u8(col[C_A0 + 2]), d_u8(col[C_A0 + 3])],
     );
     let (g9_n0, g9_d0) = if use_boot_hash {
@@ -2753,7 +3053,7 @@ pub fn eval_row_groups_ef_full(
         (neg_act, d_u8(col[C_B0]))
     };
     (p_out[9], q_out[9]) = combine4(
-        [g9_n0, neg_act, neg_act, neg_act],
+        [if use_p2 { g9_n0.sub(p2_io_act) } else { g9_n0 }, neg_act_lo, neg_act_lo, neg_act_lo],
         [g9_d0, d_u8(col[C_B0 + 1]), d_u8(col[C_B0 + 2]), d_u8(col[C_B0 + 3])],
     );
     let (g10_n0, g10_d0) = if use_boot_hash {
@@ -2770,76 +3070,139 @@ pub fn eval_row_groups_ef_full(
         [g10_d0, d_u8(col[C_R0 + 1]), d_u8(col[C_R0 + 2]), d_u8(col[C_R0 + 3])],
     );
     (p_out[11], q_out[11]) = combine4(
-        [neg_act, neg_act, neg_act, neg_act],
+        [neg_act_lo, neg_act_lo, neg_act_lo, neg_act_lo],
         [d_u8(col[C_X0]), d_u8(col[C_X0 + 1]), d_u8(col[C_X0 + 2]), d_u8(col[C_X0 + 3])],
     );
 
-    // G12: T_XOR4 low nibbles 0..3
+    // G12: T_XOR4 low nibbles 0..3 (+ P2 p2_s0 TAG_P2_IN k=0..3 + is_p2_io TAG_RAM 4 read consumes)
     let nb = act_bit.neg();
-    (p_out[12], q_out[12]) = combine4(
-        [nb, nb, nb, nb],
-        [
-            beta.sub(fp4(TAG_XOR4, col[C_U0 + 0], col[C_V0 + 0], col[C_W0 + 0], gp[1], gp[2], gp[3])),
-            beta.sub(fp4(TAG_XOR4, col[C_U0 + 1], col[C_V0 + 1], col[C_W0 + 1], gp[1], gp[2], gp[3])),
-            beta.sub(fp4(TAG_XOR4, col[C_U0 + 2], col[C_V0 + 2], col[C_W0 + 2], gp[1], gp[2], gp[3])),
-            beta.sub(fp4(TAG_XOR4, col[C_U0 + 3], col[C_V0 + 3], col[C_W0 + 3], gp[1], gp[2], gp[3])),
-        ],
-    );
+    let d12_exec = [
+        beta.sub(fp4(TAG_XOR4, col[C_U0 + 0], col[C_V0 + 0], col[C_W0 + 0], gp[1], gp[2], gp[3])),
+        beta.sub(fp4(TAG_XOR4, col[C_U0 + 1], col[C_V0 + 1], col[C_W0 + 1], gp[1], gp[2], gp[3])),
+        beta.sub(fp4(TAG_XOR4, col[C_U0 + 2], col[C_V0 + 2], col[C_W0 + 2], gp[1], gp[2], gp[3])),
+        beta.sub(fp4(TAG_XOR4, col[C_U0 + 3], col[C_V0 + 3], col[C_W0 + 3], gp[1], gp[2], gp[3])),
+    ];
+    if use_p2 {
+        let n12 = nb.add(p2_s0_act).sub(p2_io_act);
+        let d12: [EF; 4] = std::array::from_fn(|j| {
+            let d_s0 = beta.sub(fp4(
+                TAG_P2_IN,
+                rc.block_base.add(EF::from_base(F(j as u64))),
+                col[2 * j],
+                col[2 * j + 1],
+                gp[1], gp[2], gp[3],
+            ));
+            let d_io = beta.sub(fp4(
+                TAG_RAM,
+                col[8].add(EF::from_base(F((4 * j) as u64))),
+                col[12 + j],
+                col[16 + j],
+                gp[1], gp[2], gp[3],
+            ));
+            nx12.mul(d12_exec[j]).add(x12_nx2.mul(d_s0)).add(x12_x2.mul(d_io))
+        });
+        (p_out[12], q_out[12]) = combine4([n12; 4], d12);
+    } else {
+        (p_out[12], q_out[12]) = combine4([nb, nb, nb, nb], d12_exec);
+    }
 
-    // G13: T_XOR4 high nibbles 0..3
+    // G13: T_XOR4 high nibbles 0..3 (+ P2 p2_s0 TAG_P2_IN k=4..7 + is_p2_io TAG_RAM 4 read produces)
     let inv16 = F(INV_16);
-    (p_out[13], q_out[13]) = combine4(
-        [nb, nb, nb, nb],
-        [
-            beta.sub(fp4(
-                TAG_XOR4,
-                col[C_A0 + 0].sub(col[C_U0 + 0]).scale(inv16),
-                col[C_B0 + 0].sub(col[C_V0 + 0]).scale(inv16),
-                col[C_X0 + 0].sub(col[C_W0 + 0]).scale(inv16),
+    let d13_exec: [EF; 4] = std::array::from_fn(|j| {
+        beta.sub(fp4(
+            TAG_XOR4,
+            col[C_A0 + j].sub(col[C_U0 + j]).scale(inv16),
+            col[C_B0 + j].sub(col[C_V0 + j]).scale(inv16),
+            col[C_X0 + j].sub(col[C_W0 + j]).scale(inv16),
+            gp[1], gp[2], gp[3],
+        ))
+    });
+    if use_p2 {
+        let n13 = nb.add(p2_s0_act).add(p2_io_act);
+        let d13: [EF; 4] = std::array::from_fn(|j| {
+            let d_s0 = beta.sub(fp4(
+                TAG_P2_IN,
+                rc.block_base.add(EF::from_base(F((4 + j) as u64))),
+                col[8 + 2 * j],
+                col[9 + 2 * j],
                 gp[1], gp[2], gp[3],
-            )),
-            beta.sub(fp4(
-                TAG_XOR4,
-                col[C_A0 + 1].sub(col[C_U0 + 1]).scale(inv16),
-                col[C_B0 + 1].sub(col[C_V0 + 1]).scale(inv16),
-                col[C_X0 + 1].sub(col[C_W0 + 1]).scale(inv16),
+            ));
+            let d_io = beta.sub(fp4(
+                TAG_RAM,
+                col[8].add(EF::from_base(F((4 * j) as u64))),
+                col[12 + j],
+                ts_r_io,
                 gp[1], gp[2], gp[3],
-            )),
-            beta.sub(fp4(
-                TAG_XOR4,
-                col[C_A0 + 2].sub(col[C_U0 + 2]).scale(inv16),
-                col[C_B0 + 2].sub(col[C_V0 + 2]).scale(inv16),
-                col[C_X0 + 2].sub(col[C_W0 + 2]).scale(inv16),
-                gp[1], gp[2], gp[3],
-            )),
-            beta.sub(fp4(
-                TAG_XOR4,
-                col[C_A0 + 3].sub(col[C_U0 + 3]).scale(inv16),
-                col[C_B0 + 3].sub(col[C_V0 + 3]).scale(inv16),
-                col[C_X0 + 3].sub(col[C_W0 + 3]).scale(inv16),
-                gp[1], gp[2], gp[3],
-            )),
-        ],
-    );
+            ));
+            nx12.mul(d13_exec[j]).add(x12_nx2.mul(d_s0)).add(x12_x2.mul(d_io))
+        });
+        (p_out[13], q_out[13]) = combine4([n13; 4], d13);
+    } else {
+        (p_out[13], q_out[13]) = combine4([nb, nb, nb, nb], d13_exec);
+    }
 
-    // G14: u0..u3 in T_U8 (active on f_shift + f_mul + f_div + f_mem)
-    (p_out[14], q_out[14]) = combine4(
-        [act_u, act_u, act_u, act_u],
-        [d_u8(col[C_U0]), d_u8(col[C_U0 + 1]), d_u8(col[C_U0 + 2]), d_u8(col[C_U0 + 3])],
-    );
+    // G14: u0..u3 in T_U8 (+ P2 w_dt_hi[0..2] on slots 0..1, TAG_P2_IN 2 consumes on slots 2..3)
+    if use_p2 {
+        let n14 = act_u.sub(p2_io_act);
+        let d14_2_p2 = beta.sub(fp4(TAG_P2_IN, rc.io_pair_base, col[12], col[13], gp[1], gp[2], gp[3]));
+        let d14_3_p2 = beta.sub(fp4(
+            TAG_P2_IN,
+            rc.io_pair_base.add(one),
+            col[14],
+            col[15],
+            gp[1], gp[2], gp[3],
+        ));
+        (p_out[14], q_out[14]) = combine4(
+            [n14; 4],
+            [
+                d_u8(col[C_U0]),
+                d_u8(col[C_U0 + 1]),
+                mux12(d_u8(col[C_U0 + 2]), d14_2_p2),
+                mux12(d_u8(col[C_U0 + 3]), d14_3_p2),
+            ],
+        );
+    } else {
+        (p_out[14], q_out[14]) = combine4(
+            [act_u, act_u, act_u, act_u],
+            [d_u8(col[C_U0]), d_u8(col[C_U0 + 1]), d_u8(col[C_U0 + 2]), d_u8(col[C_U0 + 3])],
+        );
+    }
 
     // G15: ram_step_hi + a_msb_lo7 + b_msb_lo7 + Right-Half B2 GKR Blind (-1/d_B)
+    //      (on use_p2: TAG_RAM 2 write consumes on slots 0..1 + 2 write produces on slots 2..3!)
     let a_lo7_x2 = col[C_A0 + 3].sub(col[C_W0].scale(F(128))).scale(F(2));
     let b_lo7_x2 = col[C_B0 + 3].sub(col[C_W0 + 1].scale(F(128))).scale(F(2));
-    (p_out[15], q_out[15]) = combine4(
-        [ram_step_num, act_a_msb, act_b_msb, blind_num.neg()],
-        [
-            d_u8(col[C_RAM_STEP_HI]),
-            d_u8(a_lo7_x2),
-            d_u8(b_lo7_x2),
-            beta.sub(fp4(TAG_BLIND, col[C_B0], col[C_B0 + 1], col[C_B0 + 2], gp[1], gp[2], gp[3])),
-        ],
-    );
+    if use_p2 {
+        let out_p4 = col[9].add(EF::from_base(F(4)));
+        let d_wc0 = beta.sub(fp4(TAG_RAM, col[9], col[22], col[20], gp[1], gp[2], gp[3]));
+        let d_wc1 = beta.sub(fp4(TAG_RAM, out_p4, col[23], col[21], gp[1], gp[2], gp[3]));
+        let d_wp0 = beta.sub(fp4(TAG_RAM, col[9], a_word, ts_w_io, gp[1], gp[2], gp[3]));
+        let d_wp1 = beta.sub(fp4(TAG_RAM, out_p4, b_word, ts_w_io, gp[1], gp[2], gp[3]));
+        (p_out[15], q_out[15]) = combine4(
+            [
+                ram_step_num.sub(p2_io_act),
+                act_a_msb.sub(p2_io_act),
+                act_b_msb.add(p2_io_act),
+                p2_io_act,
+            ],
+            [
+                mux12(d_u8(col[C_RAM_STEP_HI]), d_wc0),
+                mux12(d_u8(a_lo7_x2), d_wc1),
+                mux12(d_u8(b_lo7_x2), d_wp0),
+                d_wp1,
+            ],
+        );
+    } else {
+        (p_out[15], q_out[15]) = combine4(
+            [ram_step_num, act_a_msb, act_b_msb, blind_num.neg()],
+            [
+                d_u8(col[C_RAM_STEP_HI]),
+                d_u8(a_lo7_x2),
+                d_u8(b_lo7_x2),
+                beta.sub(fp4(TAG_BLIND, col[C_B0], col[C_B0 + 1], col[C_B0 + 2], gp[1], gp[2], gp[3])),
+            ],
+        );
+    }
 
     (p_out, q_out)
 }
@@ -2870,10 +3233,10 @@ pub fn eval_rv32im_leaf_combined_with_mode(
     lambda_lu: EF,
     use_rt_elf: bool,
 ) -> EF {
-    eval_rv32im_leaf_combined_full(rc, col, next, pub_row, gamma, beta, r_group, lambda_lu, use_rt_elf, false)
+    eval_rv32im_leaf_combined_full(rc, col, next, pub_row, gamma, beta, r_group, lambda_lu, use_rt_elf, false, false)
 }
 
-/// Evaluate combined GKR leaf polynomial supporting `use_rt_elf` and `use_boot_hash`.
+/// Evaluate combined GKR leaf polynomial supporting `use_rt_elf`, `use_boot_hash`, and `use_p2`.
 pub fn eval_rv32im_leaf_combined_full(
     rc: &RowCoords,
     col: &[EF; N_COLS],
@@ -2885,8 +3248,9 @@ pub fn eval_rv32im_leaf_combined_full(
     lambda_lu: EF,
     use_rt_elf: bool,
     use_boot_hash: bool,
+    use_p2: bool,
 ) -> EF {
-    let (ps, qs) = eval_row_groups_ef_full(rc, col, next, pub_row, gamma, beta, use_rt_elf, use_boot_hash);
+    let (ps, qs) = eval_row_groups_ef_full(rc, col, next, pub_row, gamma, beta, use_rt_elf, use_boot_hash, use_p2);
     let eq_g = build_eq_table(r_group);
     let mut acc = EF::ZERO;
     for g in 0..N_GROUPS {
@@ -2917,7 +3281,7 @@ pub fn build_gkr_leaves(
                 xb[b] = EF::ONE;
             }
         }
-        let rc = eval_row_coords_for_profile(&xb, profile.use_boot_hash);
+        let rc = eval_row_coords_full(&xb, profile.use_boot_hash, profile.use_p2);
         let mut col_ef = [EF::ZERO; N_COLS];
         for c in 0..N_COLS {
             col_ef[c] = EF::from_base(trace[r][c]);
@@ -2939,6 +3303,7 @@ pub fn build_gkr_leaves(
             beta,
             profile.use_rt_elf,
             profile.use_boot_hash,
+            profile.use_p2,
         )
     };
 
@@ -3050,6 +3415,7 @@ pub fn build_rv32im_trace(
     }
 
     // Populate active execution rows 0..exec.steps.len()
+    let mut p2_call_idx = 0usize;
     for (r, step) in exec.steps.iter().enumerate() {
         let clk = (r as u32) + 1;
         let ts0 = 4 * clk;
@@ -3458,18 +3824,77 @@ pub fn build_rv32im_trace(
                 // Sys: 0:ECALL, 1:FENCE
                 if re.sub == 0 {
                     let sid = step.syscall_id;
-                    let u0 = sid & 1;
-                    let u1 = (sid >> 1) & 1;
-                    let is_rp = if sid == SYSCALL_READ_PUB { 1 } else { 0 };
-                    let is_wo = if sid == SYSCALL_WRITE_OUT { 1 } else { 0 };
-                    row[C_U0] = F(u0 as u64);
-                    row[C_U0 + 1] = F(u1 as u64);
-                    row[C_U0 + 2] = F(is_rp);
-                    row[C_U0 + 3] = F(is_wo);
-                    if sid == SYSCALL_READ_PUB {
-                        cnt_pub_in[step.ecall_a0 as usize] += 1;
-                    } else if sid == SYSCALL_READ_WIT {
-                        r_val = step.ecall_ret;
+                    if sid == SYSCALL_POSEIDON2_COMPRESS {
+                        assert!(
+                            profile.use_p2,
+                            "SYSCALL_POSEIDON2_COMPRESS requires profile.use_p2 == true (got {})",
+                            profile.name
+                        );
+                        let ev = exec.p2_calls[p2_call_idx];
+                        p2_call_idx += 1;
+                        assert_eq!(ev.clk, clk);
+                        assert_eq!(ev.in_ptr, old_rd_val);
+                        assert_eq!(ev.out_ptr, b_val);
+
+                        row[C_V0] = F::ONE; // v0 = 1, u0=u1=u2=u3=0
+                        r_val = old_rd_val;
+                        let r0 = r_val & 0xff;
+                        let r3 = (r_val >> 24) & 0xff;
+                        let b0 = b_val & 0xff;
+                        let b3 = (b_val >> 24) & 0xff;
+                        assert_eq!(r0 & 3, 0);
+                        assert_eq!(b0 & 3, 0);
+                        assert!(r3 <= 254 && b3 <= 254);
+                        x_val = (r0 / 4)
+                            | ((b0 / 4) << 8)
+                            | ((254 - r3) << 16)
+                            | ((254 - b3) << 24);
+
+                        // Apply RAM timestamps/values in EXACT overlap order: 16 reads at ts_r, then 8 writes at ts_w!
+                        let ts_r = ts0 + 1;
+                        let ts_w = ts0 + 2;
+                        for i in 0..16 {
+                            let addr = ev.in_ptr + 4 * (i as u32);
+                            let val = *ram_vals.entry(addr).or_insert(0);
+                            let prev = *ram_ts.entry(addr).or_insert(0);
+                            assert_eq!(val, ev.r_vals[i], "P2 read val mismatch at 0x{:08x}", addr);
+                            assert_eq!(prev, ev.r_prev_ts[i], "P2 read prev_ts mismatch at 0x{:08x}", addr);
+                            assert!(prev < ts_r);
+                            let dt = ts_r - prev - 1;
+                            assert!(dt < 65536);
+                            ram_ts.insert(addr, ts_r);
+                            add_u8_fn(&mut cnt_u8, dt & 0xff);
+                            add_u8_fn(&mut cnt_u8, dt >> 8);
+                        }
+                        for j in 0..8 {
+                            let addr = ev.out_ptr + 4 * (j as u32);
+                            let old_v = *ram_vals.entry(addr).or_insert(0);
+                            let prev = *ram_ts.entry(addr).or_insert(0);
+                            assert_eq!(old_v, ev.w_old_vals[j], "P2 write old_val mismatch at 0x{:08x}", addr);
+                            assert_eq!(prev, ev.w_prev_ts[j], "P2 write prev_ts mismatch at 0x{:08x}", addr);
+                            assert!(prev < ts_w);
+                            let dt = ts_w - prev - 1;
+                            assert!(dt < 65536);
+                            ram_vals.insert(addr, ev.out_vals[j]);
+                            ram_ts.insert(addr, ts_w);
+                            add_u8_fn(&mut cnt_u8, dt & 0xff);
+                            add_u8_fn(&mut cnt_u8, dt >> 8);
+                            add_u32_bytes(&mut cnt_u8, ev.out_vals[j]);
+                        }
+                    } else {
+                        let u0 = sid & 1;
+                        let u1 = (sid >> 1) & 1;
+                        let is_rp = if sid == SYSCALL_READ_PUB { 1 } else { 0 };
+                        let is_wo = if sid == SYSCALL_WRITE_OUT { 1 } else { 0 };
+                        row[C_U0] = F(u0 as u64);
+                        row[C_U0 + 1] = F(u1 as u64);
+                        row[C_U0 + 2] = F(is_rp);
+                        row[C_U0 + 3] = F(is_wo);
+                        if sid == SYSCALL_READ_PUB {
+                            cnt_pub_in[step.ecall_a0 as usize] += 1;
+                        } else if sid == SYSCALL_READ_WIT {
+                            r_val = step.ecall_ret;
+                        }
                     }
                 }
             }
@@ -3708,6 +4133,157 @@ pub fn build_rv32im_trace(
             stmt.prog_hash_gl16,
             "In-trace boot-hash output mismatch with stmt.prog_hash_gl16!"
         );
+
+        if profile.use_p2 {
+            assert_eq!(p2_call_idx, exec.p2_calls.len());
+            assert!(
+                exec.p2_calls.len() <= P2_N_BLOCKS,
+                "P2 calls {} > P2_N_BLOCKS {}",
+                exec.p2_calls.len(),
+                P2_N_BLOCKS
+            );
+            for blk in 0..P2_N_BLOCKS {
+                let r_base = P2_START_ROW + 8 * blk;
+                let r0 = r_base;
+                let r1 = r_base + 1;
+                let r2 = r_base + 2;
+                let r3 = r_base + 3;
+                let active = blk < exec.p2_calls.len();
+
+                let mut st_in = [F::ZERO; T];
+                if active {
+                    let ev = exec.p2_calls[blk];
+                    for i in 0..T {
+                        st_in[i] = F(ev.r_vals[i] as u64);
+                    }
+                }
+                trace[r0][0..T].copy_from_slice(&st_in);
+                trace[r0][32] = DOMAIN_GUEST_P2;
+                trace[r0][46] = F(active as u64);
+
+                // sub 0: M_E(st_in + [DOMAIN_GUEST_P2, 0..0]), FR0 -> T0, FR1 -> st_r1
+                let mut s0 = st_in;
+                s0[0] = s0[0].add(DOMAIN_GUEST_P2);
+                apply_me(&mut s0);
+                for j in 0..T {
+                    s0[j] = sbox7(s0[j].add(RC_INIT[0][j]));
+                }
+                apply_me(&mut s0);
+                trace[r0][16..32].copy_from_slice(&s0);
+                for j in 0..T {
+                    s0[j] = sbox7(s0[j].add(RC_INIT[1][j]));
+                }
+                apply_me(&mut s0);
+                let st_r1 = s0;
+
+                // sub 1: FR2 -> T0, FR3 -> T1, PR0..12 -> st_r2
+                trace[r1][0..T].copy_from_slice(&st_r1);
+                let mut s1 = st_r1;
+                for j in 0..T {
+                    s1[j] = sbox7(s1[j].add(RC_INIT[2][j]));
+                }
+                apply_me(&mut s1);
+                trace[r1][16..32].copy_from_slice(&s1);
+                for j in 0..T {
+                    s1[j] = sbox7(s1[j].add(RC_INIT[3][j]));
+                }
+                apply_me(&mut s1);
+                trace[r1][32..48].copy_from_slice(&s1);
+                for k in 0..13 {
+                    let y = sbox7(s1[0].add(RC_INT[k]));
+                    trace[r1][48 + k] = y;
+                    s1[0] = y;
+                    apply_mi(&mut s1);
+                }
+                let st_r2 = s1;
+
+                // sub 2: PR13..25, FR4 -> T0, FR5 -> st_r3
+                trace[r2][0..T].copy_from_slice(&st_r2);
+                trace[r2][32..48].copy_from_slice(&st_r2);
+                let mut s2 = st_r2;
+                for k in 0..13 {
+                    let y = sbox7(s2[0].add(RC_INT[13 + k]));
+                    trace[r2][48 + k] = y;
+                    s2[0] = y;
+                    apply_mi(&mut s2);
+                }
+                for j in 0..T {
+                    s2[j] = sbox7(s2[j].add(RC_FINAL[0][j]));
+                }
+                apply_me(&mut s2);
+                trace[r2][16..32].copy_from_slice(&s2);
+                for j in 0..T {
+                    s2[j] = sbox7(s2[j].add(RC_FINAL[1][j]));
+                }
+                apply_me(&mut s2);
+                let st_r3 = s2;
+
+                // sub 3: FR6 -> T0, FR7 -> s_perm
+                trace[r3][0..T].copy_from_slice(&st_r3);
+                let mut s3 = st_r3;
+                for j in 0..T {
+                    s3[j] = sbox7(s3[j].add(RC_FINAL[2][j]));
+                }
+                apply_me(&mut s3);
+                trace[r3][16..32].copy_from_slice(&s3);
+                for j in 0..T {
+                    s3[j] = sbox7(s3[j].add(RC_FINAL[3][j]));
+                }
+                apply_me(&mut s3);
+                let s_perm = [s3[0], s3[1], s3[2], s3[3]];
+
+                if active {
+                    let ev = exec.p2_calls[blk];
+                    let s_out = [
+                        s_perm[0].add(st_in[0]).add(DOMAIN_GUEST_P2),
+                        s_perm[1].add(st_in[1]),
+                        s_perm[2].add(st_in[2]),
+                        s_perm[3].add(st_in[3]),
+                    ];
+                    let ts_call = 4 * ev.clk;
+                    let ts_r = ts_call + 1;
+                    let ts_w = ts_call + 2;
+                    for g in 0..4 {
+                        let rg = r_base + 4 + g;
+                        trace[rg][0..4].copy_from_slice(&s_perm);
+                        trace[rg][4..8].copy_from_slice(&s_out);
+                        trace[rg][8] = F((ev.in_ptr + 16 * (g as u32)) as u64);
+                        trace[rg][9] = F((ev.out_ptr + 8 * (g as u32)) as u64);
+                        trace[rg][10] = F(ts_call as u64);
+                        trace[rg][11] = F::ONE;
+                        for j in 0..4 {
+                            trace[rg][12 + j] = F(ev.r_vals[4 * g + j] as u64);
+                            trace[rg][16 + j] = F(ev.r_prev_ts[4 * g + j] as u64);
+                            let r_dt = ts_r - ev.r_prev_ts[4 * g + j] - 1;
+                            trace[rg][C_X0 + j] = F((r_dt >> 8) as u64);
+                        }
+                        for j in 0..2 {
+                            trace[rg][20 + j] = F(ev.w_prev_ts[2 * g + j] as u64);
+                            trace[rg][22 + j] = F(ev.w_old_vals[2 * g + j] as u64);
+                            let w_dt = ts_w - ev.w_prev_ts[2 * g + j] - 1;
+                            trace[rg][C_U0 + j] = F((w_dt >> 8) as u64);
+                        }
+                        let lo = ev.out_vals[2 * g];
+                        let hi = ev.out_vals[2 * g + 1];
+                        debug_assert_eq!(s_out[g].0, (lo as u64) | ((hi as u64) << 32));
+                        set_bytes(&mut trace[rg], C_A0, lo);
+                        set_bytes(&mut trace[rg], C_B0, hi);
+                        let is_hi_max = hi == 0xFFFF_FFFF;
+                        trace[rg][24] = F(is_hi_max as u64);
+                        trace[rg][25] = if is_hi_max {
+                            F::ZERO
+                        } else {
+                            F(hi as u64).sub(F(0xFFFF_FFFF)).inv()
+                        };
+                    }
+                } else {
+                    for g in 0..4 {
+                        let rg = r_base + 4 + g;
+                        trace[rg][0..4].copy_from_slice(&s_perm);
+                    }
+                }
+            }
+        }
     } else {
         // Legacy / rt_elf mode: all ELF init words on rows 32..32+n_elf_init-1, then extra RAM
         let mut ram_slots: Vec<(u32, u32, u32)> = Vec::new();
@@ -3830,7 +4406,7 @@ pub fn verify_trace_direct(trace: &[[F; N_COLS]], stmt: &PublicStatement) -> Res
                 xb[b] = EF::ONE;
             }
         }
-        let rc = eval_row_coords_for_profile(&xb, profile.use_boot_hash);
+        let rc = eval_row_coords_full(&xb, profile.use_boot_hash, profile.use_p2);
         let mut col_ef = [EF::ZERO; N_COLS];
         for c in 0..N_COLS {
             col_ef[c] = EF::from_base(trace[r][c]);
@@ -3854,6 +4430,7 @@ pub fn verify_trace_direct(trace: &[[F; N_COLS]], stmt: &PublicStatement) -> Res
             alpha,
             profile.forbid_trap(),
             profile.use_boot_hash,
+            profile.use_p2,
         );
         if v != EF::ZERO {
             return Err(format!("AIR constraint failed at row {} (pc=0x{:08x})", r, trace[r][C_PC].0));
@@ -3910,7 +4487,7 @@ pub fn verify_zerocheck_degree(trace: &[[F; N_COLS]], stmt: &PublicStatement) ->
             }
         }
         let next4 = [next_full[0], next_full[1], next_full[16], next_full[17]];
-        let rc = eval_row_coords_for_profile(pt, profile.use_boot_hash);
+        let rc = eval_row_coords_full(pt, profile.use_boot_hash, profile.use_p2);
         let pr = eval_pub_row_at_point(stmt, pt, gamma);
         let eq_t = crate::gkr4_logup::eval_eq(&tau, pt);
         let eq_l = crate::gkr4_logup::eval_eq(&r_lu, pt);
@@ -3927,6 +4504,7 @@ pub fn verify_zerocheck_degree(trace: &[[F; N_COLS]], stmt: &PublicStatement) ->
             alpha,
             profile.forbid_trap(),
             profile.use_boot_hash,
+            profile.use_p2,
         );
         let leaf_v = eval_rv32im_leaf_combined_full(
             &rc,
@@ -3939,6 +4517,7 @@ pub fn verify_zerocheck_degree(trace: &[[F; N_COLS]], stmt: &PublicStatement) ->
             lambda,
             profile.use_rt_elf,
             profile.use_boot_hash,
+            profile.use_p2,
         );
         eq_t.mul(air_v).add(kappa.mul(eq_l.mul(leaf_v)))
     };

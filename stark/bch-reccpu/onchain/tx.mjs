@@ -75,6 +75,14 @@ export const PROG_HASH_3B_HEX = Object.freeze({
   rust_rollup_compact: '402b0a58b7891d94957dde01612c0b5de976ee72b0b9d7f0b65228dab94d50642c34d374bcd5c4fe',
 });
 
+// Stage 3B-P2 (8K-row RV32IM + native `SYSCALL_POSEIDON2_COMPRESS` precompile, 256 calls): its own `RT_PRE` and program hashes
+export const RT_PRE_3B_P2_PROD_HEX = 'f5cfa0e06f06185c8ee8254da11035c137857656d9fd0c6876199f54da24a0d8';
+export const RT_PRE_3B_P2_DEV8_HEX = 'c2840816b82425fac2b9d5f0528d5bcf9e07944fe856cec0acfaacad0bd872ad';
+export const PROG_HASH_3B_P2_HEX = Object.freeze({
+  rust_rollup_p2: '29002712c4bc1aa37c46d3dc6b2d7978a18619c5c4b4105697df7134bf8625d9f9b4f3b6066fb7c6',
+  rust_rollup_pq_signed: '4477de98ec88fb5df41c67670364ebf726479088d255f60690d364e5aa6476cd1ed9aa2e2f4717fd',
+});
+
 export const N_INPUTS = 11;
 export const INPUT_LABELS = Object.freeze([
   'HEAD', 'CODE_CORE', 'GKR4(L=15)', 'L1_PLONK_AIR',

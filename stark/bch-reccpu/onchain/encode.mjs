@@ -6,7 +6,7 @@
 //   - blob_air.hex  (IN 3 L1_PLONK 160-constraint AIR + 4-frac LogUp leaf library)
 //   - manifest.json (sizes, SHA-256 digests, pinned PROG_HASH_GL16, immutable RT_PRE, PoW config)
 //
-// Usage: node bch-zk-verifiers/stark/bch-reccpu/onchain/encode.mjs [--stage 3a|3b] [--program <name>] [--prog-hash <80hex>] [--prod | --dev8] [--out-dir <dir>]
+// Usage: node bch-zk-verifiers/stark/bch-reccpu/onchain/encode.mjs [--stage 3a|3b|3b-p2] [--program <name>] [--prog-hash <80hex>] [--prod | --dev8] [--out-dir <dir>]
 import fs from 'node:fs';
 import path from 'node:path';
 import {fileURLToPath} from 'node:url';
@@ -14,6 +14,7 @@ import {
   buildProgram, N_INPUTS, INPUT_LABELS,
   PROG_HASH_ROLLUP_HEX, PROG_HASH_FIB_HEX,
   PROG_HASH_3B_HEX, RT_PRE_3B_PROD_HEX, RT_PRE_3B_DEV8_HEX,
+  PROG_HASH_3B_P2_HEX, RT_PRE_3B_P2_PROD_HEX, RT_PRE_3B_P2_DEV8_HEX,
 } from './tx.mjs';
 import {PLONK_PROD_CFG, PLONK_DEV8_CFG, domainHeaderPlonk} from './lib/l1_plonk_air_cashvm.mjs';
 
@@ -28,15 +29,23 @@ const outDir = path.resolve(arg('--out-dir', path.join(__dirname, 'out')));
 const isDev8 = args.includes('--dev8') || args.includes('--dev') || args.includes('--fast');
 const cfg = isDev8 ? PLONK_DEV8_CFG : PLONK_PROD_CFG;
 const stage = arg('--stage', '3a');
-if (stage !== '3a' && stage !== '3b') throw new Error(`--stage must be 3a or 3b (got ${stage})`);
-const known = stage === '3b' ? PROG_HASH_3B_HEX : {rollup: PROG_HASH_ROLLUP_HEX, fib: PROG_HASH_FIB_HEX};
-const programName = arg('--program', stage === '3b' ? 'sha256' : 'rollup');
+if (stage !== '3a' && stage !== '3b' && stage !== '3b-p2') {
+  throw new Error(`--stage must be 3a, 3b, or 3b-p2 (got ${stage})`);
+}
+const known = stage === '3b-p2'
+  ? PROG_HASH_3B_P2_HEX
+  : (stage === '3b' ? PROG_HASH_3B_HEX : {rollup: PROG_HASH_ROLLUP_HEX, fib: PROG_HASH_FIB_HEX});
+const defaultProg = stage === '3b-p2' ? 'rust_rollup_pq_signed' : (stage === '3b' ? 'sha256' : 'rollup');
+const programName = arg('--program', defaultProg);
 const progHashHex = arg('--prog-hash', known[programName]);
 if (!progHashHex) throw new Error(`unknown Stage ${stage} program "${programName}" (${Object.keys(known).join(', ')}); or pass --prog-hash`);
 
+const rtPreOverride = stage === '3b-p2'
+  ? {rtPre: isDev8 ? RT_PRE_3B_P2_DEV8_HEX : RT_PRE_3B_P2_PROD_HEX}
+  : (stage === '3b' ? {rtPre: isDev8 ? RT_PRE_3B_DEV8_HEX : RT_PRE_3B_PROD_HEX} : {});
 const prog = buildProgram(cfg, {
   progHash: progHashHex,
-  ...(stage === '3b' ? {rtPre: isDev8 ? RT_PRE_3B_DEV8_HEX : RT_PRE_3B_PROD_HEX} : {}),
+  ...rtPreOverride,
 });
 fs.mkdirSync(outDir, {recursive: true});
 

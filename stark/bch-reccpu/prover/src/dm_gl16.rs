@@ -31,6 +31,7 @@ pub type Digest5 = [F; 5];
 pub const DOMAIN_LEAF: F = F(0x524543334c454146);     // "REC3LEAF"
 pub const DOMAIN_NODE_3: F = F(0x524543334e4f4433);   // "REC3NOD3"
 pub const DOMAIN_ELF_PROG: F = F(0x52454333454c4650); // "REC3ELFP"
+pub const DOMAIN_GUEST_P2: F = F(0x5032_4755_0000_0000); // "P2GU\0\0\0\0"
 pub const TAG_POW: F = F(0x52454333504f5700);         // "REC3POW\0"
 
 pub const DOMAIN_FS_IN: [F; 4] = [
@@ -409,6 +410,31 @@ pub fn permute(state: &mut [F; T]) {
         }
         apply_me(state);
     }
+}
+
+/// Guest precompile `SYSCALL_POSEIDON2_COMPRESS` (`a7 = 4`) 16-word -> 8-word (`64 B -> 32 B`)
+/// Davies-Meyer `DM-GL16` compression function:
+/// - `x[0] = F(inp[0]) + DOMAIN_GUEST_P2`, `x[1..16] = F(inp[i])`
+/// - `y = permute(x)` (`R_F = 8, R_P = 26`)
+/// - `s_out[k] = y[k] + x[k]` for `k = 0..4` (Davies-Meyer feed-forward, including `DOMAIN_GUEST_P2` on `k = 0`)
+/// - Canonical little-endian `(lo32, hi32)` split of each `s_out[k].0 < P` -> `[lo0, hi0, lo1, hi1, lo2, hi2, lo3, hi3]`.
+#[inline]
+pub fn compress16_u32(inp: &[u32; 16]) -> [u32; 8] {
+    let mut x = [F::ZERO; T];
+    x[0] = F(inp[0] as u64).add(DOMAIN_GUEST_P2);
+    for i in 1..T {
+        x[i] = F(inp[i] as u64);
+    }
+    let mut y = x;
+    permute(&mut y);
+    let mut out = [0u32; 8];
+    for k in 0..4 {
+        let s = y[k].add(x[k]).0;
+        debug_assert!(s < P);
+        out[2 * k] = (s & 0xFFFF_FFFF) as u32;
+        out[2 * k + 1] = (s >> 32) as u32;
+    }
+    out
 }
 
 // ===================================================================== 8-Lane AVX-512F Goldilocks DM-GL16 Kernel

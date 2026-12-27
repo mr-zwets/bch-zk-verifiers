@@ -4,9 +4,10 @@
 
 This report records our hardened **128-bit (calculated and unreviewed: `128.21` bits conservative `[BCIKS20]` Johnson, `pow <= 28`), program-pinned universal RISC-V (`RV32IM`) ELF32 recursive STARK** settling **real compiled C and safe Rust `#![no_std]` binaries** with **0 ELF bytes on chain** natively in **ONE SINGLE standard Bitcoin Cash (BCH-2026) transaction (`95,985 B <= 100,000 B` — `4,015 B` of real byte headroom)** across **`11` inputs** on unmodified **Bitcoin Cash Node `v29.2.0-07576013c`** — with **zero `TCAT` chaining**, **zero dummy padding**, **zero malleability** (`sizeConstant: true`), **on-chain `PROG_HASH_GL16` pinning** in a single **`120 B <= 201 B` bare-P2S locking script `R`** (while keeping `blob1` 100% universal across all guest ELFs), and **on-chain `exit_code == 0` enforcement**.
 
-Two inner guest modes use the same on-chain source and script template (`onchain/tx.mjs`) with the same sizes (`95,985 B`). The deployed code differs only in the 64 bytes of `blob1` that depend on the mode's `RT_PRE`, so each mode has its own `blob1` hash (`3f313327...` for Stage 3a, `11047611...` for Stage 3B) and its own locking scripts. Within one mode `blob1` is the same for every program:
-1. **Stage 3B Phase 1 (`L0B_1TREE_LB9_2R`, up to `6,143` cycles — Verifiable Compute, Non-ZK, `128.212 b`):** Settles real compiled C FIPS 180-4 SHA-256 (`sha256_preimage.elf`, `4,810` cycles), compiled safe Rust `#![no_std]` SHA-256 (`rust_sha256.elf`, `5,267` cycles), and compiled safe Rust `#![no_std]` 4-account/4-transfer rollup batches (`rust_rollup_compact.elf`, `1,539` cycles) in **`20–22 ms`** median single-thread block connect on unmodified BCHN `v29.2.0` (`11/11` live tampers rejected, incl. cross-program attacks).
-2. **Stage 3a / v2.1 (`L0A_M16`, up to `447` cycles — Full B1–B3 Zero-Knowledge, `128.21 b`):** Settles compiled C `rollup_transfer.elf` (`390` cycles) and `fibonacci.elf` (`77` cycles) with full witness hiding in **`19–22 ms`** on unmodified BCHN `v29.2.0` (`11/11` live tampers rejected).
+Three inner guest modes use the same on-chain source and script template (`onchain/tx.mjs`) with the same sizes (`95,985 B`). The deployed code differs only in the 64 bytes of `blob1` that depend on the mode's `RT_PRE`, so each mode has its own `blob1` hash (`3f313327...` for Stage 3a, `11047611...` for Stage 3B, `357251cc...` for Stage 3B-P2) and its own locking scripts. Within one mode `blob1` is the same for every program:
+1. **Stage 3B-P2 (`L0B_1TREE_P2`, up to `4,095` cycles + `256` native Poseidon2 compressions — Verifiable Compute, Non-ZK, `128.212 b`):** Adds `SYSCALL_POSEIDON2_COMPRESS` (`a7 = 4`, reusing the existing 4-row `DM-GL16` AIR). Settles real compiled safe Rust `#![no_std]` cryptographic 8-account / 8-tx Poseidon2 Merkle rollups (`rust_rollup_p2.elf`, `2,326` cycles, `33` hashes) and a **128-bit post-quantum `WOTS+C`-signed (`EUF-CMA`, key-rotating, live-`CTX`-bound) Rust rollup** (`rust_rollup_pq_signed.elf`, `4,013` cycles, `219` hashes) in **`19.39–20.33 ms`** median single-thread block connect on unmodified BCHN `v29.2.0` (`11/11` live tampers rejected, incl. cross-program attacks).
+2. **Stage 3B Phase 1 (`L0B_1TREE_LB9_2R`, up to `6,143` cycles — Verifiable Compute, Non-ZK, `128.212 b`):** Settles real compiled C FIPS 180-4 SHA-256 (`sha256_preimage.elf`, `4,810` cycles), compiled safe Rust `#![no_std]` SHA-256 (`rust_sha256.elf`, `5,267` cycles), and compiled safe Rust `#![no_std]` 4-account/4-transfer rollup batches (`rust_rollup_compact.elf`, `1,539` cycles) in **`20–22 ms`** median single-thread block connect on unmodified BCHN `v29.2.0` (`11/11` live tampers rejected, incl. cross-program attacks).
+3. **Stage 3a / v2.1 (`L0A_M16`, up to `447` cycles — Full B1–B3 Zero-Knowledge, `128.21 b`):** Settles compiled C `rollup_transfer.elf` (`390` cycles) and `fibonacci.elf` (`77` cycles) with full witness hiding in **`19–22 ms`** on unmodified BCHN `v29.2.0` (`11/11` live tampers rejected).
 
 ## Scope and duties of a contract that uses this verifier
 
@@ -137,6 +138,10 @@ BCHN_BIN=~/BCH-infra/bchn/bin node onchain/node-smoke.mjs --program fib    --pro
 BCHN_BIN=~/BCH-infra/bchn/bin node onchain/node-smoke.mjs --stage 3b --program sha256              --prod --token --reps 5
 BCHN_BIN=~/BCH-infra/bchn/bin node onchain/node-smoke.mjs --stage 3b --program rust_sha256         --prod --token --reps 5
 BCHN_BIN=~/BCH-infra/bchn/bin node onchain/node-smoke.mjs --stage 3b --program rust_rollup_compact --prod --token --reps 5
+
+# 6. Live unmodified Bitcoin Cash Node v29.2.0 regtest smoke checks — Stage 3B-P2 (Poseidon2 precompile + 128-bit PQ WOTS+C signed Rust rollup)
+BCHN_BIN=~/BCH-infra/bchn/bin node onchain/node-smoke.mjs --stage 3b-p2 --program rust_rollup_p2        --prod --token --reps 5
+BCHN_BIN=~/BCH-infra/bchn/bin node onchain/node-smoke.mjs --stage 3b-p2 --program rust_rollup_pq_signed --prod --token --reps 5
 ```
 
 ---
@@ -171,3 +176,35 @@ Before finalizing Stage 3B Phase 1, two independent internal audit passes checke
 2. **Honest Non-ZK labeling:** Removed dead pseudo-ZK blinding machinery from `m0 = 19` (reclaiming `+256` cycles and `+1,182` spare `L1_PLONK_32K` rows) and labeled `L0B_1TREE_LB9_2R` explicitly as Non-ZK verifiable compute.
 3. **Circuit & CLI hardening:** Pinned all 8 trailing zero-pad lanes of `io_hash_gl16` to `b.zero`, bounded top limbs in 6-limb `dev8` PoW checks (`1 <= bits <= 8`), and threaded `--ctx` into emulation before trace generation.
 4. **Full suite:** `27/27` Rust unit & integration tests (`cargo test --release`) + `55/55` `test-tx.mjs` tampers (Stage 3a proofs) + `33/33` live BCHN `v29.2.0` tampers across all 3 binaries PASS. *(No independent review yet.)*
+
+---
+
+## 7. Stage 3B-P2: Native Poseidon2 Precompile (`SYSCALL_POSEIDON2_COMPRESS`) & Post-Quantum `WOTS+C`-Signed Safe Rust Rollups (`95,985 B`)
+
+Stage 3B-P2 adds a native cryptographic hash precompile (`SYSCALL_POSEIDON2_COMPRESS`, `a7 = 4`, `a0 = in_ptr`, `a1 = out_ptr`) inside a companion `8,192 × 64` profile (`InnerProfile::L0B_1TREE_P2`, `use_p2 = true`) by **reusing the existing 4-row `DM-GL16` boot-hash AIR** (`0` new S-boxes, `0` new lookup tables, `0 B` change to `l1_plonk.rs`, `outer_whir_plonk.rs`, `l1_plonk_l0a.rs`, or the CashVM verifier script in `onchain/tx.mjs`). Existing Stage 3a and Stage 3B (`L0B_1TREE_LB9_2R`) profiles and `RT_PRE` commitments remain 100% bit-for-bit unchanged.
+
+### Architecture & `WOTS+C` Cryptographic Parameters
+- **Trace partition (`8,192` rows, `m0 = 19`, `DEG_ZC = 9`, Verifiable Compute / Non-ZK):**
+  - `rows 0..4,095` (`4,095` RV32IM exec cycles) + `rows 4,096..6,143` (`256 × 8` Poseidon2 precompile rows) + `rows 6,144..8,191` (`512 × 4` boot-hash rows, `MAX_ROM = 1,024`, `MAX_INIT = 1,024`).
+  - Each `ECALL(a7 = 4)` hashes `16 × u32` (`64 B`) via hardened `DM-GL16` (`R_F = 8, R_P = 26`, `DOMAIN_GUEST_P2 = 0x5032_4755_0000_0000`) with Davies-Meyer feed-forward on `k = 0..4` (`256`-bit output = `8 × u32`, canonically `< P` split) in **1 RV32IM cycle** and **8 precompile rows**.
+  - Strictly supports arbitrary memory overlap (including exact `in_ptr == out_ptr` and partial `shift4` overlap) by executing all 16 RAM reads at `ts_r = 4*clk + 1` before all 8 RAM writes at `ts_w = 4*clk + 2` on `TAG_RAM`.
+  - Compiles directly into **`31,671 / 32,768` prod rows (`96.7%`, `+1,097` spare rows)** of unchanged `L1_PLONK_32K`, at **`128.212 bits`** calculated E2E conservative `[BCIKS20]` Johnson (`pow <= 28`, Verifiable Compute / Non-ZK).
+- **128-bit Post-Quantum Constant-Sum Winternitz (`WOTS+C`, `guests-rs/src/rollup_p2.rs`):**
+  - `w = 16` (`4`-bit nibbles), `L = 36` chains (`144`-bit message digest), constant sum **`S = 360`** -> deterministic **`V = 180` verifier chain hashes** in 100% of signatures; exact antichain size `log2(|C(36, 16, 360)|) = 130.136 bits > 128 bits`.
+  - `128`-bit tweakable chains (`DOMAIN_WOTS_CHAIN`, `pk_seed` committed in `cur_pk_root`, `chain_idx`, `step_idx`), **64-bit secret-keyed randomizing salt `(salt0, salt1)`** in `msg_hdr[6..8]` (`>= 128`-bit `EUF-CMA` NIST FIPS 205 Cat 1), key rotation (`cur_pk_root -> next_pk_root` with independent `next_pk_seed`), and live CashToken `CTX` binding via `SYSCALL_READ_CTX`.
+- **Universal Stage 3B-P2 On-Chain Artifacts (Bit-Identical Across Both Rust ELFs):**
+  - Universal `RT_PRE_3B_P2`: `f5cfa0e06f06185c8ee8254da11035c137857656d9fd0c6876199f54da24a0d8`
+  - Universal `blob1` (`6,816 B`, `h0 = SHA256(blob1)`): `357251cc373ecb448724823e707d0b253a03c932441b83d91d9d336854d94a20`
+
+### Live Unmodified Bitcoin Cash Node `v29.2.0-07576013c` Results (`--stage 3b-p2 --prod --token --reps 5`)
+
+| Guest ELF (`guests-rs/build/`) | Shape | Prod Prove (`pow=28`) | Pinned `PROG_HASH_GL16` (in `120 B` `R`) | Tx Size (`11` in) | `bchStdPatched` Max Op | BCHN `par=1` Block Connect (`5/5` median) | Live Tampers (Policy + Consensus) | Regtest Spending `txid` |
+|---|---|---:|---|---:|---:|---:|---|---|
+| **`rust_rollup_p2.elf`** | Safe Rust 8-acct/8-tx Poseidon2 Merkle rollup + `CTX` (`2,326` cyc, `33` P2, `669` ROM) | `61.06 s` | `29002712c4bc1aa3...` | **`95,985 B`** | `90.88%` | **`20.33 ms`** (`18.88–20.70 ms`) | **`11/11` REJECTED** (incl. `rust_rollup_pq_signed` cross-ELF) | `157bbbfaa3d87c01...` |
+| **`rust_rollup_pq_signed.elf`** | Safe Rust 8-acct/8-tx Poseidon2 rollup + **128-bit PQ `WOTS+C` (`EUF-CMA`, key rotation, `CTX`)** (`4,013` cyc, `219` P2, `950` ROM) | `66.48 s` | `4477de98ec88fb5d...` | **`95,985 B`** | `90.56%` | **`19.39 ms`** (`18.70–19.81 ms`) | **`11/11` REJECTED** (incl. `rust_rollup_p2` cross-ELF) | `073d219849a33ab3...` |
+
+### Internal 2-Critic Adversarial Code Review & Test Coverage (Stage 3B-P2)
+Two internal audit passes reviewed `dm_gl16.rs`, `emu.rs`, `rv32im_air.rs`, `inner_rv32im.rs`, `l1_plonk_l0b.rs`, `guests-rs/src/{abi,rollup_p2}.rs`, `main.rs`, and `onchain/{tx,encode,node-smoke}.mjs`, catching and closing:
+1. **Unchanged Stage 3B `RT_PRE` parity:** Restored exact `HEAD` gate emission order in the `!use_p2` path of `l1_plonk_l0b.rs`, pinned `RT_PRE_3B_DEV8_HEX` in unit tests, and re-verified `node-smoke.mjs --stage 3b --program sha256 --dev8` live on BCHN `v29.2.0` (`19.15 ms`).
+2. **`WOTS+C` `EUF-CMA` hardening:** Added 64-bit secret-keyed randomizing salt `(salt0, salt1)` into `msg_hdr[6..8]` (0 extra Poseidon2 calls) and independent `next_pk_seed` for key rotation.
+3. **Circuit-constraint tamper suite (`with_record_only`):** Expanded to **`34/34`** tampered traces/proofs rejected directly by `verify_l1_plonk_trace_direct`, plus `Δ^{10} == 0` verified across all 13 variables on disjoint + exact-overlap + partial-overlap + inactive P2 traces, `30/30` Rust tests (`0` warnings), and `24/24` `test-tx.mjs` runs + `55/55` tampers PASS. *(No independent external review yet.)*

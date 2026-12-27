@@ -1,22 +1,23 @@
 #!/usr/bin/env node
-// Self-contained, zero-extra-dependency unmodified BCHN v29.1.0 regtest smoke-check
-// for the 1-Hop `L0a (RV32IM) -> L1_PLONK` 12-input <= 100 KB BCH-2026 bare-P2S verifier
+// Self-contained, zero-extra-dependency unmodified BCHN v29.2.0 regtest smoke-check
+// for the 1-Hop `L0a/L0b (RV32IM) -> L1_PLONK` 11-input <= 96 KB BCH-2026 bare-P2S verifier
 // (`128.21 b` conservative [BCIKS20] Johnson, immutable `RT_PRE`, CashToken NFT+FT `CTX`!).
 //
-// Proves end-to-end on stock BCHN v29.1.0 with mainnet relay policy (-acceptnonstdtxn=0)
+// Proves end-to-end on stock BCHN v29.2.0 with mainnet relay policy (-acceptnonstdtxn=0)
 // and Upgrade 12 (May 2026 CashVM) enabled from block 0:
 //   [1/4] Bare-P2S standardness sanity probe (201 B allowed, 202 B rejected, 1 sat/B relay floor)
-//   [2/4] Standard 12-output bare-P2S funding tx (70 B R.hex) + 12-input <= 100 KB spending tx
+//   [2/4] Standard 11-output bare-P2S funding tx (120 B R.hex) + 11-input 95,985 B spending tx
 //         accepted by testmempoolaccept, broadcast via sendrawtransaction, and mined by generatetoaddress
 //   [3/4] Fresh-UTXO single-thread block-connect consensus (validateblocktemplate x N reps,
 //         par=1, maxscriptcachesize=0, debug=bench median timing) and submitblock
-//   [4/4] 10/10 live adversarial tampers on unspent UTXOs (CTX value, CTX token/locking,
+//   [4/4] 11/11 live adversarial tampers on unspent UTXOs (CTX value, CTX token/locking,
 //         PubStmtBytes, blob1 CODE_CORE, GKR4 proof, AIR outEvals, Tree_w sib, Tree_pre sib,
-//         Tree2 leaf, zero-pad byte malleability) rejected by BOTH mempool policy AND block consensus
+//         Tree2 leaf, zero-pad byte malleability, cross-program ELF attack) rejected by BOTH
+//         mempool policy AND block consensus
 //
 // Usage:
 //   node bch-zk-verifiers/stark/bch-reccpu/onchain/node-smoke.mjs \
-//     [--program rollup|fib] [--prod | --dev8] [--token] [--reps 5] \
+//     [--stage 3a|3b|3b-p2] [--program <name>] [--prod | --dev8] [--token] [--reps 5] \
 //     [--proof-dir <dir>] [--bchn-bin <dir-or-binary>] [--dry-run] [--keep-datadir]
 
 import fs from 'node:fs';
@@ -41,6 +42,7 @@ import {
   buildProgram, buildSpendTx, N_INPUTS, INPUT_LABELS,
   PROG_HASH_ROLLUP_HEX, PROG_HASH_FIB_HEX,
   PROG_HASH_3B_HEX, RT_PRE_3B_PROD_HEX, RT_PRE_3B_DEV8_HEX,
+  PROG_HASH_3B_P2_HEX, RT_PRE_3B_P2_PROD_HEX, RT_PRE_3B_P2_DEV8_HEX,
 } from './tx.mjs';
 import {PLONK_PROD_CFG, PLONK_DEV8_CFG} from './lib/l1_plonk_air_cashvm.mjs';
 import {ctxOf} from '../../recursive-whir/onchain/lib/ctx.mjs';
@@ -85,20 +87,25 @@ function parseArgs(argv) {
     else if (a === '--reps' && i + 1 < argv.length) opts.reps = Math.max(1, Number(argv[++i]));
     else throw new Error(`Unknown or incomplete argument: ${a}`);
   }
-  if (opts.stage !== '3a' && opts.stage !== '3b') {
-    throw new Error(`Unsupported --stage "${opts.stage}" (expected "3a" or "3b")`);
+  if (opts.stage !== '3a' && opts.stage !== '3b' && opts.stage !== '3b-p2') {
+    throw new Error(`Unsupported --stage "${opts.stage}" (expected "3a", "3b", or "3b-p2")`);
   }
   if (!opts.program) {
-    opts.program = opts.stage === '3b' ? 'sha256' : 'rollup';
+    opts.program = opts.stage === '3b-p2' ? 'rust_rollup_pq_signed' : (opts.stage === '3b' ? 'sha256' : 'rollup');
   }
   if (opts.stage === '3a') {
     if (opts.program !== 'rollup' && opts.program !== 'fib') {
       throw new Error(`Unsupported Stage 3a --program "${opts.program}" (expected "rollup" or "fib")`);
     }
-  } else {
+  } else if (opts.stage === '3b') {
     const valid3b = ['sha256', 'rust_sha256', 'rust_rollup_compact'];
     if (!valid3b.includes(opts.program)) {
       throw new Error(`Unsupported Stage 3b --program "${opts.program}" (expected ${valid3b.join(' | ')})`);
+    }
+  } else {
+    const valid3bP2 = ['rust_rollup_p2', 'rust_rollup_pq_signed'];
+    if (!valid3bP2.includes(opts.program)) {
+      throw new Error(`Unsupported Stage 3b-p2 --program "${opts.program}" (expected ${valid3bP2.join(' | ')})`);
     }
   }
   return opts;
@@ -108,8 +115,8 @@ function printUsage() {
   console.log(`Usage: node bch-zk-verifiers/stark/bch-reccpu/onchain/node-smoke.mjs [options]
 
 Options:
-  --stage <3a|3b>      Pipeline stage: 3a (L0a M16, default) or 3b (L0b 1-tree 8K RV32IM)
-  --program <name>     Guest program: 3a=[rollup|fib], 3b=[sha256|rust_sha256|rust_rollup_compact]
+  --stage <3a|3b|3b-p2> Pipeline stage: 3a (L0a M16, default), 3b (L0b 8K RV32IM), or 3b-p2 (L0b + Poseidon2 precompile)
+  --program <name>      Guest program: 3a=[rollup|fib], 3b=[sha256|rust_sha256|rust_rollup_compact], 3b-p2=[rust_rollup_p2|rust_rollup_pq_signed]
   --pin-statement      R also fixes the public inputs/outputs, entry point and exit code
   --prod               Full 128.21b conservative [BCIKS20] Johnson PoW (pow=28) [default]
   --dev8               Fast dev PoW (pow=8)
@@ -656,7 +663,7 @@ function makeFundingOutputs(locking, outputs) {
 function loadOrGenerateProofForProgram(stage, program, mode, token, ctxBytesHex, explicitProofDir = null) {
   const isProd = mode === 'prod';
   const powMode = isProd ? 'prod' : 'dev8';
-  const stageTag = stage === '3b' ? '3b-' : '';
+  const stageTag = stage === '3b-p2' ? '3b-p2-' : (stage === '3b' ? '3b-' : '');
   const suffix = `${stageTag}${program}-${powMode}${token ? '-token' : ''}`;
   const cacheName = `l1plonk-smoke-${suffix}-${ctxBytesHex.slice(0, 12)}`;
   const defaultDir = path.join(os.tmpdir(), cacheName);
@@ -688,7 +695,7 @@ function loadOrGenerateProofForProgram(stage, program, mode, token, ctxBytesHex,
 
   ensureProverBuilt();
   fs.mkdirSync(defaultDir, {recursive: true});
-  const subCmd = stage === '3b' ? 'prove-3b' : 'prove-1hop';
+  const subCmd = stage === '3b-p2' ? 'prove-3b-p2' : (stage === '3b' ? 'prove-3b' : 'prove-1hop');
   console.log(`Generating ${isProd ? '128.21b production (pow=28)' : 'fast dev8 (pow=8)'} Stage ${stage.toUpperCase()} L1_PLONK proof (--program ${program}) -> ${defaultDir}...`);
   const t0 = performance.now();
   execFileSync(PROVER_BIN, [
@@ -871,36 +878,47 @@ async function main() {
   const isProd = opts.mode === 'prod';
   const cfg = isProd ? PLONK_PROD_CFG : PLONK_DEV8_CFG;
   const loaded = loadOrGenerateProof(opts, ctxBytesHex);
-  const otherProgram = opts.stage === '3b'
-    ? (opts.program === 'sha256' ? 'rust_sha256' : 'sha256')
-    : (opts.program === 'rollup' ? 'fib' : 'rollup');
+  const otherProgram = opts.stage === '3b-p2'
+    ? (opts.program === 'rust_rollup_p2' ? 'rust_rollup_pq_signed' : 'rust_rollup_p2')
+    : (opts.stage === '3b'
+      ? (opts.program === 'sha256' ? 'rust_sha256' : 'sha256')
+      : (opts.program === 'rollup' ? 'fib' : 'rollup'));
   const loadedOther = loadOrGenerateProofForProgram(opts.stage, otherProgram, opts.mode, opts.token, ctxBytesHex);
 
-  if (opts.stage === '3b') {
+  if (opts.stage === '3b' || opts.stage === '3b-p2') {
+    const isP2 = opts.stage === '3b-p2';
+    const hashMap = isP2 ? PROG_HASH_3B_P2_HEX : PROG_HASH_3B_HEX;
+    const wantRtPre = isP2
+      ? (isProd ? RT_PRE_3B_P2_PROD_HEX : RT_PRE_3B_P2_DEV8_HEX)
+      : (isProd ? RT_PRE_3B_PROD_HEX : RT_PRE_3B_DEV8_HEX);
     if (!loaded.rtPreHex || !loadedOther.rtPreHex) {
-      throw new Error('Stage 3b requires rt_pre.json in both proof directories!');
+      throw new Error(`Stage ${opts.stage} requires rt_pre.json in both proof directories!`);
     }
     if (loaded.rtPreHex !== loadedOther.rtPreHex) {
-      throw new Error(`Stage 3b universal RT_PRE mismatch: ${opts.program}=${loaded.rtPreHex} vs ${otherProgram}=${loadedOther.rtPreHex}`);
+      throw new Error(`Stage ${opts.stage} universal RT_PRE mismatch: ${opts.program}=${loaded.rtPreHex} vs ${otherProgram}=${loadedOther.rtPreHex}`);
     }
-    const wantRtPre = isProd ? RT_PRE_3B_PROD_HEX : RT_PRE_3B_DEV8_HEX;
     if (loaded.rtPreHex !== wantRtPre) {
-      throw new Error(`Stage 3b RT_PRE ${loaded.rtPreHex} differs from the published ${wantRtPre} (tx.mjs)`);
+      throw new Error(`Stage ${opts.stage} RT_PRE ${loaded.rtPreHex} differs from the published ${wantRtPre} (tx.mjs)`);
     }
     for (const [name, l] of [[opts.program, loaded], [otherProgram, loadedOther]]) {
       const got = bytesToHex(l.pubStmtBytes.subarray(0, 40));
-      if (got !== PROG_HASH_3B_HEX[name]) {
-        throw new Error(`Stage 3b ${name}: program hash ${got} differs from the published ${PROG_HASH_3B_HEX[name]} (tx.mjs)`);
+      if (got !== hashMap[name]) {
+        throw new Error(`Stage ${opts.stage} ${name}: program hash ${got} differs from the published ${hashMap[name]} (tx.mjs)`);
       }
     }
   }
 
-  const progHashHex = opts.stage === '3b'
-    ? PROG_HASH_3B_HEX[opts.program]
-    : (opts.program === 'fib' ? PROG_HASH_FIB_HEX : PROG_HASH_ROLLUP_HEX);
+  const progHashHex = opts.stage === '3b-p2'
+    ? PROG_HASH_3B_P2_HEX[opts.program]
+    : (opts.stage === '3b'
+      ? PROG_HASH_3B_HEX[opts.program]
+      : (opts.program === 'fib' ? PROG_HASH_FIB_HEX : PROG_HASH_ROLLUP_HEX));
+  const rtPreOpt = opts.stage === '3b-p2'
+    ? {rtPre: isProd ? RT_PRE_3B_P2_PROD_HEX : RT_PRE_3B_P2_DEV8_HEX}
+    : (opts.stage === '3b' ? {rtPre: isProd ? RT_PRE_3B_PROD_HEX : RT_PRE_3B_DEV8_HEX} : {});
   const prog = buildProgram(cfg, {
     progHash: progHashHex,
-    ...(opts.stage === '3b' ? {rtPre: isProd ? RT_PRE_3B_PROD_HEX : RT_PRE_3B_DEV8_HEX} : {}),
+    ...rtPreOpt,
     ...(opts.pinStatement ? {pinnedStatement: loaded.pubStmtBytes.subarray(0, 96)} : {}),
   });
   const built = buildSpendTx(prog, loaded.proofBytes, loaded.pubStmtBytes, outputs);
@@ -915,11 +933,13 @@ async function main() {
   const score = built.txBytes + prog.locking.length * N_INPUTS;
 
   console.log('========================================================================');
-  console.log(opts.stage === '3b'
-    ? 'Stage 3B Direct 1-Hop L0b (8K RV32IM 1-Tree, Non-ZK) -> L1_PLONK BCHN Smoke'
-    : '1-Hop L0a (RV32IM) -> L1_PLONK BCHN Regtest Smoke Check');
+  console.log(opts.stage === '3b-p2'
+    ? 'Stage 3B-P2 Direct 1-Hop L0b (8K RV32IM + Poseidon2 Precompile, Non-ZK) -> L1_PLONK BCHN Smoke'
+    : (opts.stage === '3b'
+      ? 'Stage 3B Direct 1-Hop L0b (8K RV32IM 1-Tree, Non-ZK) -> L1_PLONK BCHN Smoke'
+      : '1-Hop L0a (RV32IM) -> L1_PLONK BCHN Regtest Smoke Check'));
   console.log('========================================================================');
-  const modeDesc = opts.stage === '3b'
+  const modeDesc = (opts.stage === '3b' || opts.stage === '3b-p2')
     ? (isProd ? '128.21b prod Verifiable Compute (Non-ZK, pow=28)' : 'fast dev8 Verifiable Compute (Non-ZK, pow=8)')
     : (isProd ? '128.21b prod conservative [BCIKS20] Johnson (pow=28)' : 'fast dev8 PoW (pow=8)');
   console.log(`Program      : ${opts.program} (stage=${opts.stage}) | ${modeDesc}${opts.token ? ' + CashToken NFT/FT' : ''}`);
@@ -935,11 +955,11 @@ async function main() {
   if (prog.locking.length > 201) throw new Error(`Locking R ${prog.locking.length} B exceeds 201 B bare P2S limit!`);
   if (feeRate < 1.1) throw new Error(`Fee rate ${feeRate.toFixed(3)} sat/B < 1.1 sat/B safety margin!`);
 
-  // --- Dry-run mode (offline patched libauth check of exact funding + spending + 10 tampers) ---
+  // --- Dry-run mode (offline patched libauth check of exact funding + spending + 11 tampers) ---
   if (opts.dryRun) {
     const stdVm = hasPatchedLibauth ? 'bchStdPatched' : 'bchStd';
     const consVm = hasPatchedLibauth ? 'bchConsPatched' : 'bchCons';
-    console.log(`\n[DRY-RUN] Verifying exact funding + spending + 10 tampered txs on ${stdVm} & ${consVm}:`);
+    console.log(`\n[DRY-RUN] Verifying exact funding + spending + 11 tampered txs on ${stdVm} & ${consVm}:`);
 
     const mockRig = new Rig({rpc: null, debugLog: ''});
     const cbCoin = (h) => ({
@@ -1116,7 +1136,7 @@ async function main() {
     }
     console.log(`      validateblocktemplate wall-clock (${opts.reps} reps): median=${medRpc.toFixed(2)} ms`);
 
-    // [4/4] 10 Adversarial tampered transactions on fresh LIVE unspent UTXOs (both policy & block consensus!)
+    // [4/4] 11 Adversarial tampered transactions on fresh LIVE unspent UTXOs (both policy & block consensus!)
     const fund3 = rig.fundingTx(fundingOutputs);
     await rig.mine([fund3.raw]);
     const spend3 = rebaseSpendTx(built, fund3.txid, fundingOutputs);

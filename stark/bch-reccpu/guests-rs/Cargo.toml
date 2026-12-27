@@ -25,6 +25,18 @@ path = "src/bin/rust_rollup_batch.rs"
 test = false
 bench = false
 
+[[bin]]
+name = "rust_rollup_p2"
+path = "src/bin/rust_rollup_p2.rs"
+test = false
+bench = false
+
+[[bin]]
+name = "rust_rollup_pq_signed"
+path = "src/bin/rust_rollup_pq_signed.rs"
+test = false
+bench = false
+
 [profile.release]
 opt-level = "z"
 lto = "fat"

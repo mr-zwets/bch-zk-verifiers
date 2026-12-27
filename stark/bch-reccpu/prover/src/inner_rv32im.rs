@@ -31,7 +31,7 @@ use crate::gkr4_logup::{
 use crate::rv32im_air::{
     apply_b2_blinding, build_elf_tree_3ary, build_gkr_leaves, build_shift_t_table,
     compute_prog_hash_gl16_rt_elf_traced, eval_pub_elf_at_point,
-    eval_row_coords_for_profile, eval_rv32im_air_full, eval_rv32im_leaf_combined_full,
+    eval_row_coords_full, eval_rv32im_air_full, eval_rv32im_leaf_combined_full,
     eval_shift_t, open_elf_tree_leaf, pub_row_eval_boot_io, pub_row_eval_from_elf_and_io,
     pub_row_eval_from_elf_evals_and_io, shift_row, InnerProfile, PubRowEval, PublicRowTables,
     PublicStatement, DEG_ZC, DEG_ZC_BOOT, DOMAIN_ELF_META, ELF_COL_MAP, LOG_COLS, LOG_ELF_COLS,
@@ -322,6 +322,16 @@ impl InnerWhirConfig {
         Self::dev_pow8(InnerProfile::L0B_1TREE_LB10_2R)
     }
 
+    /// Stage 3B-P2 PRODUCTION Direct 1-Hop 1-Tree Boot-Hash + Poseidon2 Precompile (`L0B_1TREE_P2`: `130.98 b` -> `128.212 b` E2E).
+    pub fn prod_l0b_1tree_p2() -> Self {
+        Self::prod(InnerProfile::L0B_1TREE_P2)
+    }
+
+    /// Fast development / test config for `L0B_1TREE_P2` (`--pow dev8`).
+    pub fn dev_pow8_l0b_1tree_p2() -> Self {
+        Self::dev_pow8(InnerProfile::L0B_1TREE_P2)
+    }
+
     /// Fast development / test config (`--pow dev8`).
     pub fn dev_pow8(profile: InnerProfile) -> Self {
         Self::uniform_pow(profile, 8)
@@ -373,7 +383,7 @@ impl InnerWhirConfig {
                 out.push(F(p.n_ood as u64));
             }
             if p.use_boot_hash {
-                out.push(F(1));
+                out.push(F(if p.use_p2 { 2 } else { 1 }));
             }
         }
         out
@@ -1149,6 +1159,8 @@ pub fn profile_to_id(p: InnerProfile) -> u8 {
         7
     } else if p == InnerProfile::L0B_1TREE_LB10_2R {
         8
+    } else if p == InnerProfile::L0B_1TREE_P2 {
+        9
     } else {
         panic!("unsupported InnerProfile '{}'", p.name);
     }
@@ -1165,6 +1177,7 @@ pub fn profile_from_id(id: u8) -> Result<InnerProfile, String> {
         6 => Ok(InnerProfile::L0B_M20_LB10_2R),
         7 => Ok(InnerProfile::L0B_1TREE_LB9_2R),
         8 => Ok(InnerProfile::L0B_1TREE_LB10_2R),
+        9 => Ok(InnerProfile::L0B_1TREE_P2),
         other => Err(format!("unknown InnerProfile id {}", other)),
     }
 }
@@ -2324,7 +2337,7 @@ pub fn prove_inner_rv32(
 
                 for t in 0..n_eval_pts {
                     x_pt[round] = EF::from_base(F(t as u64));
-                    let rc = eval_row_coords_for_profile(&x_pt, use_boot_hash);
+                    let rc = eval_row_coords_full(&x_pt, use_boot_hash, profile.use_p2);
                     let cur_n4 = [cur_n[0], cur_n[1], cur_n[16], cur_n[17]];
                     let air_v = eval_rv32im_air_full(
                         &rc,
@@ -2339,6 +2352,7 @@ pub fn prove_inner_rv32(
                         alpha_air,
                         profile.forbid_trap(),
                         use_boot_hash,
+                        profile.use_p2,
                     );
                     let leaf_v = eval_rv32im_leaf_combined_full(
                         &rc,
@@ -2351,6 +2365,7 @@ pub fn prove_inner_rv32(
                         lambda_lu,
                         use_rt_elf,
                         use_boot_hash,
+                        profile.use_p2,
                     );
                     ys[t] = ys[t].add(cur_et.mul(air_v).add(kappa.mul(cur_el.mul(leaf_v))));
                     if t + 1 < n_eval_pts {
@@ -3069,6 +3084,7 @@ pub fn prove_inner_rv32(
                     | InnerProfile::L0B_M20_LB10_2R
                     | InnerProfile::L0B_1TREE_LB9_2R
                     | InnerProfile::L0B_1TREE_LB10_2R
+                    | InnerProfile::L0B_1TREE_P2
             );
             let (fin_sc, q_pow, ops) = if fin_batch_t2 {
                 // `fin_sc`-batched Tree-2 verification (`> 188 b` SZ soundness):
@@ -3427,7 +3443,7 @@ pub fn verify_inner_rv32(
     }
     tr.absorb_efs(&all_out);
 
-    let rc = eval_row_coords_for_profile(&r_zc, use_boot_hash);
+    let rc = eval_row_coords_full(&r_zc, use_boot_hash, profile.use_p2);
     let (pub_elf, pub_row_eval) = if use_boot_hash {
         let pr = pub_row_eval_boot_io(
             &rc,
@@ -3494,6 +3510,7 @@ pub fn verify_inner_rv32(
         alpha_air,
         profile.forbid_trap(),
         use_boot_hash,
+        profile.use_p2,
     );
     let leaf_eval = eval_rv32im_leaf_combined_full(
         &rc,
@@ -3506,6 +3523,7 @@ pub fn verify_inner_rv32(
         lambda_lu,
         use_rt_elf,
         use_boot_hash,
+        profile.use_p2,
     );
     let mut expected_zc = eq_tau_val
         .mul(air_eval)
@@ -3686,6 +3704,7 @@ pub fn verify_inner_rv32(
             | InnerProfile::L0B_M20_LB10_2R
             | InnerProfile::L0B_1TREE_LB9_2R
             | InnerProfile::L0B_1TREE_LB10_2R
+            | InnerProfile::L0B_1TREE_P2
     );
     let last_r = n_rounds - 1;
     let mut alphas_fin = Vec::with_capacity(profile.m_final());
@@ -4113,6 +4132,184 @@ fn compute_rust_rollup_compact_root(accounts: &[(u32, u32)], fee_pool: u32) -> V
     out.to_vec()
 }
 
+fn p2_compress_pair(left: &[u32; 8], right: &[u32; 8]) -> [u32; 8] {
+    let mut buf = [0u32; 16];
+    buf[0..8].copy_from_slice(left);
+    buf[8..16].copy_from_slice(right);
+    crate::dm_gl16::compress16_u32(&buf)
+}
+
+fn compute_p2_rollup_state_root(accts: &[(u32, u32); 8], fee_pool: u32) -> [u32; 8] {
+    const DOMAIN_P2_LEAF: u32 = 0x5032_4C46;
+    const DOMAIN_P2_STATE: u32 = 0x5032_5354;
+    let mut leaves = [[0u32; 8]; 8];
+    for i in 0..8 {
+        let mut inp = [0u32; 16];
+        inp[0] = DOMAIN_P2_LEAF;
+        inp[1] = i as u32;
+        inp[2] = accts[i].0;
+        inp[3] = accts[i].1;
+        leaves[i] = crate::dm_gl16::compress16_u32(&inp);
+    }
+    let mut lvl1 = [[0u32; 8]; 4];
+    for j in 0..4 {
+        lvl1[j] = p2_compress_pair(&leaves[2 * j], &leaves[2 * j + 1]);
+    }
+    let mut lvl2 = [[0u32; 8]; 2];
+    for k in 0..2 {
+        lvl2[k] = p2_compress_pair(&lvl1[2 * k], &lvl1[2 * k + 1]);
+    }
+    let merkle_root = p2_compress_pair(&lvl2[0], &lvl2[1]);
+    let mut root_in = [0u32; 16];
+    root_in[0..8].copy_from_slice(&merkle_root);
+    root_in[8] = DOMAIN_P2_STATE;
+    root_in[9] = 8;
+    root_in[10] = fee_pool;
+    crate::dm_gl16::compress16_u32(&root_in)
+}
+
+fn compute_p2_rollup_state_root_paired(accts: &[(u32, u32); 8], fee_pool: u32) -> [u32; 8] {
+    const DOMAIN_P2_LEAF2: u32 = 0x5032_4C32;
+    const DOMAIN_P2_STATE: u32 = 0x5032_5354;
+    let mut leaves = [[0u32; 8]; 4];
+    for k in 0..4 {
+        let mut inp = [0u32; 16];
+        inp[0] = DOMAIN_P2_LEAF2;
+        inp[1] = k as u32;
+        inp[2] = accts[2 * k].0;
+        inp[3] = accts[2 * k].1;
+        inp[4] = accts[2 * k + 1].0;
+        inp[5] = accts[2 * k + 1].1;
+        leaves[k] = crate::dm_gl16::compress16_u32(&inp);
+    }
+    let q0 = p2_compress_pair(&leaves[0], &leaves[1]);
+    let q1 = p2_compress_pair(&leaves[2], &leaves[3]);
+    let merkle_root = p2_compress_pair(&q0, &q1);
+    let meta = [DOMAIN_P2_STATE, 8, fee_pool, 0, 0, 0, 0, 0];
+    p2_compress_pair(&merkle_root, &meta)
+}
+
+fn wots_c_chain_128(start: &[u32; 4], pk_seed: &[u32; 4], ch: u32, from_step: u32, to_step: u32) -> [u32; 4] {
+    const DOMAIN_WOTS_CHAIN: u32 = 0x574F_5453;
+    // Matches `poseidon2_compress_shift4`: input is `buf[4..20]` = `[state[0..4], DOMAIN, ps0..3, ch, step, 0..0]`,
+    // next 128-bit state is `out[4..8]` (written directly into `buf[4..8]` with zero extra stores!)
+    let mut inp = [0u32; 16];
+    inp[0..4].copy_from_slice(start);
+    inp[4] = DOMAIN_WOTS_CHAIN;
+    inp[5..9].copy_from_slice(pk_seed);
+    inp[9] = ch;
+    for step in from_step..to_step {
+        inp[10] = step;
+        let out = crate::dm_gl16::compress16_u32(&inp);
+        inp[0..4].copy_from_slice(&out[4..8]);
+    }
+    inp[0..4].try_into().unwrap()
+}
+
+/// Real 128-bit Post-Quantum Constant-Sum Winternitz (`WOTS+C`, `w=16, L=36, S=360, V=180`,
+/// `log2|C(36,16,360)| = 130.136 b > 128 b`, 128-bit NIST Cat 1 tweakable chains + 256-bit PK sponge)
+/// keygen & signer for `rust_rollup_pq_signed.elf`.
+fn build_pq_signed_rollup_io(
+    old_state_root: &[u32; 8],
+    new_state_root: &[u32; 8],
+    ctx_words: &[u32; 8],
+    base_wit: &[u32],
+) -> (Vec<u32>, Vec<u32>, [u32; 8]) {
+    const DOMAIN_WOTS_PK: u32 = 0x5750_4B30;
+    const DOMAIN_WOTS_MSG: u32 = 0x574D_5347;
+    const WOTS_L: usize = 36;
+    const WOTS_MAX_STEP: u32 = 15;
+    const WOTS_TARGET_SUM: u32 = 360;
+
+    let sk_seed: [u32; 4] = [0x514B_534B, 0x1337_CAFE, 0xDEAD_BEEF, 0x2026_0515];
+    let pk_seed: [u32; 4] = [0x504B_5344, 0x4243_4821, 0x900D_F00D, 0x0001_2800];
+    // Independent next-epoch key material for key rotation (`cur_pk_root -> next_pk_root`)
+    let next_pk_seed: [u32; 4] = [0x4E58_5453, 0x2026_0516, 0xCAFE_BABE, 0x0002_2800];
+    let next_pk_root: [u32; 8] = {
+        let mut inp = [0u32; 16];
+        inp[0] = 0x4E45_5854; // "NEXT"
+        inp[1..5].copy_from_slice(&next_pk_seed);
+        crate::dm_gl16::compress16_u32(&inp)
+    };
+
+    let mut sks = [[0u32; 4]; WOTS_L];
+    let mut tops = [[0u32; 4]; WOTS_L];
+    for ch in 0..WOTS_L {
+        let mut s_in = [0u32; 16];
+        s_in[0] = 0x5753_4B30; // "WSK0"
+        s_in[1..5].copy_from_slice(&sk_seed);
+        s_in[5] = ch as u32;
+        let out = crate::dm_gl16::compress16_u32(&s_in);
+        sks[ch] = out[0..4].try_into().unwrap();
+        tops[ch] = wots_c_chain_128(&sks[ch], &pk_seed, ch as u32, 0, WOTS_MAX_STEP);
+    }
+    let mut pk_buf = [0u32; 16];
+    pk_buf[0] = DOMAIN_WOTS_PK;
+    pk_buf[1..5].copy_from_slice(&pk_seed);
+    pk_buf[5] = WOTS_L as u32;
+    for pair in 0..(WOTS_L / 2) {
+        pk_buf[8..12].copy_from_slice(&tops[2 * pair]);
+        pk_buf[12..16].copy_from_slice(&tops[2 * pair + 1]);
+        let out = crate::dm_gl16::compress16_u32(&pk_buf);
+        pk_buf[0..8].copy_from_slice(&out);
+    }
+    let cur_pk_root: [u32; 8] = pk_buf[0..8].try_into().unwrap();
+    let old_root = p2_compress_pair(old_state_root, &cur_pk_root);
+    let new_root = p2_compress_pair(new_state_root, &next_pk_root);
+
+    let h1 = p2_compress_pair(&old_root, &new_root);
+    let h2 = p2_compress_pair(&h1, ctx_words);
+
+    // 64-bit hedged randomizing salt `(salt0, salt1)` derived from `sk_seed || h2` for `>= 128`-bit EUF-CMA!
+    let (salt0, salt1) = {
+        let mut s_in = [0u32; 16];
+        s_in[0] = 0x5753_4C54; // "WSLT"
+        s_in[1..5].copy_from_slice(&sk_seed);
+        s_in[5..13].copy_from_slice(&h2);
+        let out = crate::dm_gl16::compress16_u32(&s_in);
+        (out[0] | 1, out[1] | 1)
+    };
+
+    // Grind constant-sum counter ctr until sum(36 4-bit nibbles) == 360 (~14,910 expected tries, ~2 ms!)
+    let msg_hdr = [DOMAIN_WOTS_MSG, 0, pk_seed[0], pk_seed[1], pk_seed[2], pk_seed[3], salt0, salt1];
+    let mut ctr = 0u32;
+    let digits: [u32; WOTS_L] = loop {
+        let mut hdr = msg_hdr;
+        hdr[1] = ctr;
+        let digest = p2_compress_pair(&hdr, &h2);
+        let mut digs = [0u32; WOTS_L];
+        let mut sum = 0u32;
+        let mut pos = 0usize;
+        for wi in 0..5 {
+            let mut word = digest[wi];
+            let count = if wi < 4 { 8 } else { 4 };
+            for _ in 0..count {
+                let d = word & 0xf;
+                digs[pos] = d;
+                sum += d;
+                word >>= 4;
+                pos += 1;
+            }
+        }
+        if sum == WOTS_TARGET_SUM {
+            break digs;
+        }
+        ctr = ctr.checked_add(1).expect("WOTS+C counter overflow");
+    };
+
+    let mut wit = base_wit.to_vec();
+    wit.extend_from_slice(&next_pk_root);
+    wit.push(ctr);
+    wit.extend_from_slice(&pk_seed);
+    wit.push(salt0);
+    wit.push(salt1);
+    for ch in 0..WOTS_L {
+        let sig_i = wots_c_chain_128(&sks[ch], &pk_seed, ch as u32, 0, digits[ch]);
+        wit.extend_from_slice(&sig_i);
+    }
+    (old_root.to_vec(), wit, new_root)
+}
+
 pub fn load_guest_instance(
     which: &str,
     profile_override: Option<InnerProfile>,
@@ -4148,6 +4345,52 @@ pub fn load_guest_instance_with_ctx(
         (39_950, 1),
         (27_258, 0),
     ];
+    let p2_init_accts: [(u32, u32); 8] = [
+        (100_000, 0), (80_000, 0), (60_000, 0), (50_000, 0),
+        (40_000, 0), (30_000, 0), (20_000, 0), (10_000, 0),
+    ];
+    // 8 realistic L2 transfers touching ALL 8 accounts (nonces, rounding fees, conservation)
+    let p2_txs: [(u32, u32, u32, u32, u32); 8] = [
+        (0, 1, 10_000, 0, 50),  // fee=50,  net=9,950
+        (1, 2, 20_000, 0, 25),  // fee=50,  net=19,950
+        (2, 3, 15_000, 0, 40),  // fee=60,  net=14,940
+        (3, 4, 12_345, 0, 30),  // fee=37,  net=12,308
+        (4, 5,  8_000, 0, 50),  // fee=40,  net=7,960
+        (5, 6,  7_500, 0, 60),  // fee=45,  net=7,455
+        (6, 7,  5_000, 0, 100), // fee=50,  net=4,950
+        (7, 0,  2_500, 0, 20),  // fee=5,   net=2,495
+    ];
+    let mut p2_final_accts = p2_init_accts;
+    let mut p2_final_pool = 0u32;
+    let mut p2_base_wit: Vec<u32> = Vec::with_capacity(18 + 5 * 8);
+    p2_base_wit.push(0); // old_fee_pool
+    for &(b, n) in &p2_init_accts {
+        p2_base_wit.push(b);
+        p2_base_wit.push(n);
+    }
+    p2_base_wit.push(p2_txs.len() as u32);
+    for &(from, to, amt, exp_n, fee_bps) in &p2_txs {
+        p2_base_wit.extend_from_slice(&[from, to, amt, exp_n, fee_bps]);
+        let prod = amt * fee_bps;
+        let mut fee = prod / 10_000;
+        if prod % 10_000 >= 5_000 && fee < amt {
+            fee += 1;
+        }
+        p2_final_accts[from as usize].0 -= amt;
+        p2_final_accts[from as usize].1 += 1;
+        p2_final_accts[to as usize].0 += amt - fee;
+        p2_final_pool += fee;
+    }
+
+    let ctx = ctx_override.unwrap_or([
+        F(0x1111_2222_3333),
+        F(0x4444_5555_6666),
+        F(0x7777_8888_9999),
+        F(0xaaaa_bbbb_cccc),
+    ]);
+    let ctx_u64 = [ctx[0].0, ctx[1].0, ctx[2].0, ctx[3].0];
+    let ctx_words = crate::emu::ctx_limbs_to_u32_words(&ctx_u64);
+    let mut expected_p2_out: Option<[u32; 8]> = None;
 
     let (is_rust, elf_name, pub_in, priv_wit, default_prof): (bool, &str, Vec<u32>, Vec<u32>, InnerProfile) = match which {
         "fib" | "fibonacci" => (false, "fibonacci.elf", vec![10], vec![], InnerProfile::L0A_M16),
@@ -4190,8 +4433,22 @@ pub fn load_guest_instance_with_ctx(
             ],
             InnerProfile::L0B_M20_LB6,
         ),
+        "rust_rollup_p2" => {
+            let old_sr = compute_p2_rollup_state_root(&p2_init_accts, 0);
+            let new_sr = compute_p2_rollup_state_root(&p2_final_accts, p2_final_pool);
+            expected_p2_out = Some(p2_compress_pair(&new_sr, &ctx_words));
+            (true, "rust_rollup_p2.elf", old_sr.to_vec(), p2_base_wit, InnerProfile::L0B_1TREE_P2)
+        }
+        "rust_rollup_pq_signed" => {
+            let old_sr = compute_p2_rollup_state_root_paired(&p2_init_accts, 0);
+            let new_sr = compute_p2_rollup_state_root_paired(&p2_final_accts, p2_final_pool);
+            let (old_root, wit, new_root) =
+                build_pq_signed_rollup_io(&old_sr, &new_sr, &ctx_words, &p2_base_wit);
+            expected_p2_out = Some(new_root);
+            (true, "rust_rollup_pq_signed.elf", old_root, wit, InnerProfile::L0B_1TREE_P2)
+        }
         other => panic!(
-            "unknown guest '{}': expected 'fib', 'rollup', 'sha256', 'rust_sha256', or 'rust_rollup_compact'",
+            "unknown guest '{}': expected 'fib', 'rollup', 'sha256', 'rust_sha256', 'rust_rollup_compact', 'rust_rollup_p2', or 'rust_rollup_pq_signed'",
             other
         ),
     };
@@ -4202,19 +4459,12 @@ pub fn load_guest_instance_with_ctx(
     } else {
         default_guests_dir().join(elf_name)
     };
-    let ctx = ctx_override.unwrap_or([
-        F(0x1111_2222_3333),
-        F(0x4444_5555_6666),
-        F(0x7777_8888_9999),
-        F(0xaaaa_bbbb_cccc),
-    ]);
-    let ctx_u64 = [ctx[0].0, ctx[1].0, ctx[2].0, ctx[3].0];
     let elf = ElfImage::from_file(&path).unwrap_or_else(|e| panic!("load {}: {}", path.display(), e));
     let exec = emulate_elf_with_ctx(&elf, &pub_in, &priv_wit, &ctx_u64, 100_000)
         .unwrap_or_else(|e| panic!("emulate {}: {}", elf_name, e));
     assert_eq!(exec.exit_code, 0, "{} exited with {}", elf_name, exec.exit_code);
 
-    // Extra NIST FIPS 180-4 / rollup compact digest sanity checks
+    // Extra NIST FIPS 180-4 / rollup digest sanity checks
     if elf_name == "sha256_preimage.elf" || elf_name == "rust_sha256.elf" {
         for (i, &w) in expected_sha_abc.iter().enumerate() {
             assert_eq!(exec.pub_outputs.get(&(i as u32)), Some(&w), "SHA-256('abc') word {} mismatch", i);
@@ -4223,6 +4473,10 @@ pub fn load_guest_instance_with_ctx(
         let expected_new = compute_rust_rollup_compact_root(&rust_rollup_final_accts, 187);
         for (i, &w) in expected_new.iter().enumerate() {
             assert_eq!(exec.pub_outputs.get(&(i as u32)), Some(&w), "rust_rollup_compact new_root[{}] mismatch", i);
+        }
+    } else if let Some(exp_out) = expected_p2_out {
+        for (i, &w) in exp_out.iter().enumerate() {
+            assert_eq!(exec.pub_outputs.get(&(i as u32)), Some(&w), "{} pub_out[{}] mismatch", elf_name, i);
         }
     }
 
@@ -5086,5 +5340,205 @@ mod tests {
             vt.elf_dm_gl16_perms,
             vt.total_dm_gl16_perms,
         );
+    }
+
+    #[test]
+    fn test_l0b_1tree_p2_overlap_degree_and_tamper() {
+        use crate::dm_gl16::compress16_u32;
+        use crate::elf::ElfImage;
+        use crate::emu::emulate_elf_with_ctx;
+        use crate::rv32im_air::{build_rv32im_trace, C_NEW_RD, C_X0, P2_START_ROW};
+        use std::collections::BTreeMap;
+
+        // Helper RV32I encoders
+        let addi = |rd: u32, rs1: u32, imm: i32| -> u32 {
+            (((imm as u32) & 0xfff) << 20) | (rs1 << 15) | (0 << 12) | (rd << 7) | 0x13
+        };
+        let lui = |rd: u32, imm20: u32| -> u32 { (imm20 << 12) | (rd << 7) | 0x37 };
+        let sw = |rs1: u32, rs2: u32, imm: i32| -> u32 {
+            let u = (imm as u32) & 0xfff;
+            (((u >> 5) & 0x7f) << 25) | (rs2 << 20) | (rs1 << 15) | (2 << 12) | ((u & 0x1f) << 7) | 0x23
+        };
+        let lw = |rd: u32, rs1: u32, imm: i32| -> u32 {
+            (((imm as u32) & 0xfff) << 20) | (rs1 << 15) | (2 << 12) | (rd << 7) | 0x03
+        };
+        let ecall: u32 = 0x0000_0073;
+
+        // Build a synthetic ELF exercising:
+        //   1. Disjoint compress16_u32(0x20000 -> 0x20100)
+        //   2. Exact in-place overlap compress16_u32(0x20100 -> 0x20100) right after SW
+        //   3. Partial overlap compress16_u32(0x20100 -> 0x20110)
+        //   4. WRITE_OUT of final 8 output words + HALT(0)
+        let mut code_words = BTreeMap::new();
+        let mut pc = 0x10000u32;
+        let mut emit = |ins: u32| {
+            code_words.insert(pc, ins);
+            pc += 4;
+        };
+
+        // x10 (a0) = 0x20000, x11 (a1) = 0x20100, x17 (a7) = 4
+        emit(lui(10, 0x20));
+        emit(lui(11, 0x20));
+        emit(addi(11, 11, 0x100));
+        // Store 16 deterministic words at 0x20000..0x2003c
+        for i in 0..16u32 {
+            emit(addi(5, 0, (100 + i * 7) as i32));
+            emit(sw(10, 5, (4 * i) as i32));
+        }
+        // Call 1 (disjoint): compress(0x20000 -> 0x20100)
+        emit(addi(17, 0, 4));
+        emit(ecall);
+
+        // Store a word at 0x20120 immediately before in-place Call 2 (tests SW on cycle r-1 -> P2 on cycle r!)
+        emit(addi(5, 0, 0x555));
+        emit(sw(11, 5, 32));
+        // Call 2 (exact overlap in_ptr == out_ptr == 0x20100!)
+        emit(addi(10, 11, 0));
+        emit(ecall);
+
+        // Call 3 (partial overlap in_ptr = 0x20100, out_ptr = 0x20110!)
+        emit(addi(11, 10, 16));
+        emit(ecall);
+
+        // Write 8 output words from 0x20110..0x2012c via WRITE_OUT (a7 = 3)
+        emit(addi(17, 0, 3));
+        emit(addi(6, 11, 0)); // x6 = 0x20110
+        for j in 0..8u32 {
+            emit(addi(10, 0, j as i32));
+            emit(lw(11, 6, (4 * j) as i32));
+            emit(ecall);
+        }
+        // HALT(0)
+        emit(addi(10, 0, 0));
+        emit(addi(17, 0, 0));
+        emit(ecall);
+
+        let mut init_words = BTreeMap::new();
+        init_words.insert(0x18000u32, 0x1234_5678u32); // anchor word < 0x20000
+        let elf = ElfImage {
+            pc_init: 0x10000,
+            segments: Vec::new(),
+            code_words,
+            init_words,
+            prog_hash: [0x42u8; 32],
+        };
+
+        let ctx = [F(1), F(2), F(3), F(4)];
+        let exec = emulate_elf_with_ctx(&elf, &[], &[], &[1, 2, 3, 4], 4095)
+            .expect("synthetic P2 emulation failed");
+        assert_eq!(exec.exit_code, 0);
+        assert_eq!(exec.p2_calls.len(), 3);
+
+        // Verify reference compress16_u32 outputs bit-for-bit!
+        let mut in1 = [0u32; 16];
+        for i in 0..16 {
+            in1[i] = 100 + (i as u32) * 7;
+        }
+        let out1 = compress16_u32(&in1);
+        let mut in2 = [0u32; 16];
+        in2[0..8].copy_from_slice(&out1);
+        in2[8] = 0x555;
+        let out2 = compress16_u32(&in2);
+        let mut in3 = in2;
+        in3[0..8].copy_from_slice(&out2);
+        let out3 = compress16_u32(&in3);
+        for j in 0..8 {
+            assert_eq!(exec.pub_outputs.get(&(j as u32)), Some(&out3[j]));
+        }
+
+        let stmt = PublicStatement::from_elf_and_io(
+            &elf,
+            InnerProfile::L0B_1TREE_P2,
+            &[],
+            &exec.pub_outputs,
+            exec.exit_code,
+            ctx,
+        )
+        .unwrap();
+        let trace = build_rv32im_trace(&elf, &exec, &stmt);
+
+        // 1. Direct row-by-row AIR + GKR-LogUp grand sum check
+        verify_trace_direct(&trace, &stmt).expect("L0B_1TREE_P2 direct trace verify failed");
+
+        // 2. FIRST CRITICAL TEST: Zerocheck degree audit (Δ^{10} == 0 on ALL 13 variables x[0..12]!)
+        verify_zerocheck_degree(&trace, &stmt).expect("L0B_1TREE_P2 zerocheck degree audit failed!");
+
+        // 3. Full inner prove + verify + roundtrip
+        let cfg = InnerWhirConfig::dev_pow8_l0b_1tree_p2();
+        let proof = prove_inner_rv32(&trace, &stmt, 0x5032_0001, &cfg, ProofDefect::None);
+        let raw = proof.to_bytes();
+        let dec = InnerRv32Proof::from_bytes(&raw).expect("L0B_1TREE_P2 from_bytes failed");
+        assert_eq!(proof, dec);
+        verify_inner_rv32(&dec, &stmt, &cfg).expect("L0B_1TREE_P2 verify_inner_rv32 failed");
+
+        // 4. Trace-level soundness tamper checks on P2 constraints
+        // (a) Tamper S_out[0] on sub 4
+        let mut t = trace.clone();
+        t[P2_START_ROW + 4][4] = t[P2_START_ROW + 4][4].add(F::ONE);
+        assert!(verify_trace_direct(&t, &stmt).is_err(), "tampered S_out passed!");
+
+        // (b) Tamper S_in[0] on p2_s0
+        let mut t = trace.clone();
+        t[P2_START_ROW][0] = t[P2_START_ROW][0].add(F::ONE);
+        assert!(verify_trace_direct(&t, &stmt).is_err(), "tampered S_in passed!");
+
+        // (c) Tamper new_rd != old_rd on ECALL a7 = 4
+        let p2_exec_row = (exec.p2_calls[0].clk - 1) as usize;
+        let mut t = trace.clone();
+        t[p2_exec_row][C_NEW_RD] = t[p2_exec_row][C_NEW_RD].add(F::ONE);
+        assert!(verify_trace_direct(&t, &stmt).is_err(), "tampered new_rd != old_rd passed!");
+
+        // (d) Tamper alignment witness x0 on ECALL a7 = 4
+        let mut t = trace.clone();
+        t[p2_exec_row][C_X0] = t[p2_exec_row][C_X0].add(F::ONE);
+        assert!(verify_trace_direct(&t, &stmt).is_err(), "tampered alignment x0 passed!");
+
+        // (e) Tamper is_hi_max on sub 4
+        let mut t = trace.clone();
+        t[P2_START_ROW + 4][24] = F::ONE;
+        assert!(verify_trace_direct(&t, &stmt).is_err(), "tampered is_hi_max passed!");
+
+        // (f) Tamper TAG_P2_CALL ts_call on sub 4
+        let mut t = trace.clone();
+        for g in 0..4 {
+            t[P2_START_ROW + 4 + g][10] = t[P2_START_ROW + 4 + g][10].add(F::ONE);
+        }
+        assert!(verify_trace_direct(&t, &stmt).is_err(), "tampered TAG_P2_CALL passed!");
+
+        // (g) Tamper overlap w_prev_ts on Call 2 (in_ptr == out_ptr)
+        let mut t = trace.clone();
+        t[P2_START_ROW + 8 + 4][20] = t[P2_START_ROW + 8 + 4][20].sub(F::ONE);
+        assert!(verify_trace_direct(&t, &stmt).is_err(), "tampered overlap w_prev_ts passed!");
+
+        // (h) Tamper TAG_P2_IN active flag mismatch (p2_s0 col[46] = 0 while is_p2_io col[11] = 1)
+        let mut t = trace.clone();
+        t[P2_START_ROW][46] = F::ZERO;
+        assert!(verify_trace_direct(&t, &stmt).is_err(), "tampered p2_s0 active flag passed!");
+
+        eprintln!(
+            "[L0B_1TREE_P2 synthetic PASS] cycles={} p2_calls=3 (disjoint+exact_overlap+partial_overlap) | deg_audit=PASS (Δ^10==0 all 13 vars) | proof={} B | 8/8 trace tampers rejected!",
+            exec.steps.len(),
+            raw.len(),
+        );
+    }
+
+    #[test]
+    fn test_l0b_1tree_p2_rust_guests_cycles_and_degree() {
+        for prog in ["rust_rollup_p2", "rust_rollup_pq_signed"] {
+            let (_elf, exec, stmt, trace) =
+                load_guest_instance(prog, Some(InnerProfile::L0B_1TREE_P2));
+            verify_trace_direct(&trace, &stmt)
+                .unwrap_or_else(|e| panic!("{prog} direct trace failed: {e}"));
+            verify_zerocheck_degree(&trace, &stmt)
+                .unwrap_or_else(|e| panic!("{prog} zerocheck degree failed: {e}"));
+            eprintln!(
+                "[L0B_1TREE_P2 {}] cycles={}/4095 | rom={}/1024 | init={}/1024 | p2_calls={}/256 | direct+deg_audit=PASS",
+                prog,
+                exec.steps.len(),
+                stmt.rom.len(),
+                stmt.elf_init.len(),
+                exec.p2_calls.len(),
+            );
+        }
     }
 }
