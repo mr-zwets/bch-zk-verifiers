@@ -176,6 +176,7 @@ pub struct InnerProfile {
     pub use_rt_elf: bool,
     pub use_boot_hash: bool,
     pub use_p2: bool,
+    pub zk: bool,
     pub cap_d3: usize,
     pub n_ood: usize,
 }
@@ -201,6 +202,7 @@ impl InnerProfile {
         use_rt_elf: false,
         use_boot_hash: false,
         use_p2: false,
+        zk: true,
         cap_d3: 0,
         n_ood: 1,
     };
@@ -222,6 +224,7 @@ impl InnerProfile {
         use_rt_elf: false,
         use_boot_hash: false,
         use_p2: false,
+        zk: true,
         cap_d3: 0,
         n_ood: 1,
     };
@@ -244,6 +247,7 @@ impl InnerProfile {
         use_rt_elf: true,
         use_boot_hash: false,
         use_p2: false,
+        zk: true,
         cap_d3: 3,
         n_ood: 1,
     };
@@ -262,6 +266,7 @@ impl InnerProfile {
         use_rt_elf: true,
         use_boot_hash: false,
         use_p2: false,
+        zk: true,
         cap_d3: 0,
         n_ood: 1,
     };
@@ -280,6 +285,7 @@ impl InnerProfile {
         use_rt_elf: true,
         use_boot_hash: false,
         use_p2: false,
+        zk: true,
         cap_d3: 0,
         n_ood: 1,
     };
@@ -298,6 +304,7 @@ impl InnerProfile {
         use_rt_elf: true,
         use_boot_hash: false,
         use_p2: false,
+        zk: true,
         cap_d3: 2,
         n_ood: 2,
     };
@@ -316,6 +323,7 @@ impl InnerProfile {
         use_rt_elf: true,
         use_boot_hash: false,
         use_p2: false,
+        zk: true,
         cap_d3: 2,
         n_ood: 2,
     };
@@ -337,6 +345,7 @@ impl InnerProfile {
         use_rt_elf: false,
         use_boot_hash: true,
         use_p2: false,
+        zk: false,
         cap_d3: 2,
         n_ood: 1,
     };
@@ -356,6 +365,7 @@ impl InnerProfile {
         use_rt_elf: false,
         use_boot_hash: true,
         use_p2: false,
+        zk: false,
         cap_d3: 2,
         n_ood: 2,
     };
@@ -377,24 +387,72 @@ impl InnerProfile {
         use_rt_elf: false,
         use_boot_hash: true,
         use_p2: true,
+        zk: false,
         cap_d3: 2,
         n_ood: 1,
     };
 
-    #[inline] pub const fn is_zk(&self) -> bool { !self.use_boot_hash }
+    /// **Stage 5 Full B1–B3 Zero-Knowledge Private Rust + Native Poseidon2 Precompile (`L0B_M19_ZK_P2`, `m0 = 19`, `LOG_ROWS = 12`):**
+    /// - `4,096 × 64` trace (`X_0 = 0`) + `2^{18}` B1 companion blinding & `4+4+4` factored Libra half (`X_0 = 1`) -> `m0 = 19`.
+    /// - Binary-aligned `4,096`-row partition: `0..2,047` `EXEC` (`2,048` cyc), `2,048..2,559` `P2` (`64 × 8` hashes),
+    ///   `2,560..3,071` `B2 BLIND` (`256` 4-quadrant GKR blinding + `256` independent scale blinding),
+    ///   `3,072..4,095` `BOOT` (`256 × 4` perms = `512` ROM + `512` init).
+    /// - `7`-layer 4-ary-root GKR-LogUp (`LOG_LEAVES = 16`, `root_is_4 = true`, `56` deg-5 SC rounds, Libra-masked).
+    /// - `130.98 b` WHIR (`zk_ok = true`) -> **`128.212 b >= 128.00 b` E2E** directly into 100%-unchanged `95,985 B` `L1_PLONK_32K`!
+    pub const L0B_M19_ZK_P2: Self = Self {
+        name: "L0b-m19-zk-p2",
+        log_rows: 12,
+        lb0: 10,
+        n_rounds: 2,
+        k: [6, 5, 0],
+        ds: [2, 0],
+        q: [22, 16, 0],
+        prod_fold_pow: [28, 28, 0],
+        prod_query_pow: [28, 28, 0],
+        use_rt_elf: false,
+        use_boot_hash: true,
+        use_p2: true,
+        zk: true,
+        cap_d3: 2,
+        n_ood: 1,
+    };
+
+    #[inline] pub const fn is_zk(&self) -> bool { self.zk }
+    #[inline] pub const fn use_factored_libra(&self) -> bool { self.use_boot_hash && self.zk }
     #[inline] pub const fn n_rows(&self) -> usize { 1 << self.log_rows }
-    #[inline] pub const fn n_boot(&self) -> usize { if self.use_boot_hash { BOOT_N_ROWS } else { 0 } }
-    #[inline] pub const fn n_p2(&self) -> usize { if self.use_p2 { P2_N_ROWS } else { 0 } }
+    #[inline] pub const fn boot_n_perms(&self) -> usize {
+        if !self.use_boot_hash {
+            0
+        } else if self.log_rows == 12 {
+            256
+        } else {
+            BOOT_N_PERMS
+        }
+    }
+    #[inline] pub const fn n_boot(&self) -> usize { self.boot_n_perms() * 4 }
+    #[inline] pub const fn boot_start_row(&self) -> usize { self.n_rows() - self.n_boot() }
+    #[inline] pub const fn p2_n_blocks(&self) -> usize {
+        if !self.use_p2 {
+            0
+        } else if self.log_rows == 12 {
+            64
+        } else {
+            P2_N_BLOCKS
+        }
+    }
+    #[inline] pub const fn n_p2(&self) -> usize { self.p2_n_blocks() * 8 }
     #[inline] pub const fn n_blind(&self) -> usize { if self.is_zk() { self.n_rows() / 8 } else { 0 } }
     #[inline] pub const fn n_exec(&self) -> usize { self.n_rows() - self.n_boot() - self.n_p2() - self.n_blind() }
+    #[inline] pub const fn p2_start_row(&self) -> usize { self.n_exec() }
+    #[inline] pub const fn blind_start_row(&self) -> usize { self.n_exec() + self.n_p2() }
     #[inline] pub const fn deg_zc(&self) -> usize { if self.use_boot_hash { DEG_ZC_BOOT } else { DEG_ZC } }
     #[inline] pub const fn n_next(&self) -> usize { if self.use_boot_hash { N_NEXT_BOOT } else { N_NEXT } }
     #[inline] pub const fn col_lsb_layout(&self) -> bool { self.use_rt_elf || self.use_boot_hash }
     #[inline] pub const fn m0_in(&self) -> usize {
-        if self.use_boot_hash {
-            self.log_rows + LOG_COLS // 19 (Non-ZK Verifiable Compute: direct 8,192 × 64 trace!)
-        } else {
+        if self.is_zk() {
             1 + self.log_rows + LOG_COLS
+        } else {
+            self.log_rows + LOG_COLS
         }
     }
     #[inline] pub const fn m_elf(&self) -> usize { self.log_rows + LOG_ELF_COLS }
@@ -404,17 +462,24 @@ impl InnerProfile {
     #[inline] pub const fn enable_ctx_read(&self) -> bool { self.use_rt_elf || self.use_boot_hash }
     #[inline] pub const fn forbid_trap(&self) -> bool { self.use_rt_elf || self.use_boot_hash }
     #[inline] pub const fn max_rom(&self) -> usize {
-        if self.use_boot_hash { BOOT_MAX_ROM } else if self.use_rt_elf { self.n_exec() } else { MAX_ROM }
+        if self.use_boot_hash { self.boot_n_perms() * 2 } else if self.use_rt_elf { self.n_exec() } else { MAX_ROM }
     }
     #[inline] pub const fn max_init(&self) -> usize {
-        if self.use_boot_hash { BOOT_MAX_INIT } else if self.use_rt_elf { self.n_exec() - 32 } else { MAX_INIT }
+        if self.use_boot_hash { self.boot_n_perms() * 2 } else if self.use_rt_elf { self.n_exec() - 32 } else { MAX_INIT }
     }
     #[inline] pub const fn gkr_log_leaves(&self) -> usize { self.log_rows + LOG_GROUPS }
-    #[inline] pub const fn gkr4_layers(&self) -> usize { (self.gkr_log_leaves() - 1) / 2 }
+    #[inline] pub const fn gkr4_root_is_4(&self) -> bool { (self.gkr_log_leaves() & 1) == 0 }
+    #[inline] pub const fn gkr4_layers(&self) -> usize {
+        if self.gkr4_root_is_4() {
+            (self.gkr_log_leaves() - 2) / 2
+        } else {
+            (self.gkr_log_leaves() - 1) / 2
+        }
+    }
     #[inline] pub const fn n_libra_zc(&self) -> usize { 1 + self.log_rows * self.deg_zc() }
     #[inline] pub const fn n_libra_sh(&self) -> usize { 1 + self.log_rows * 2 }
     #[inline] pub const fn n_libra_gkr(&self) -> usize {
-        crate::gkr4_logup::gkr4_libra_total_efs(self.gkr4_layers())
+        crate::gkr4_logup::gkr4_libra_total_efs_with_root(self.gkr4_layers(), self.gkr4_root_is_4())
     }
     #[inline] pub const fn n_libra_total(&self) -> usize {
         if self.is_zk() {
@@ -673,22 +738,25 @@ pub fn compute_prog_hash_gl16_rt_elf(
     compress3([rt_elf, meta, [F::ZERO; 5]])
 }
 
-/// 1-Tree In-Trace `DM-GL16` Boot-Hash (`L0B_1TREE_LB9_2R` / `L0B_1TREE_LB10_2R`):
-/// Absorbs `[DOMAIN_ELF_META, pc_init, elf_max_addr, n_elf_init]` in the initial sponge state,
-/// then absorbs `BOOT_N_PERMS = 512` fixed `RATE = 11` blocks (each holding 2 ROM entries + 2 ELF init words + 4 boolean flags)
-/// via `DM-GL16::permute` (proven directly inside rows `6,144..8,191` of the `RV32IM` execution trace!).
-pub fn compute_prog_hash_gl16_boot(
+/// 1-Tree In-Trace `DM-GL16` Boot-Hash (`L0B_1TREE_*`: `boot_n_perms = 512`; `L0B_M19_ZK_P2`: `boot_n_perms = 256`):
+/// Absorbs `[DOMAIN_ELF_META, pc_init, elf_max_addr, n_elf_init, 0]` in capacity lanes `st[11..16]`,
+/// then absorbs `boot_n_perms` fixed `RATE = 11` blocks (each holding 2 ROM entries + 2 ELF init words + 4 boolean flags)
+/// via `DM-GL16::permute` (proven directly inside the boot-hash rows of the `RV32IM` execution trace!).
+pub fn compute_prog_hash_gl16_boot_n(
     pc_init: u32,
     elf_max_addr: u32,
     rom: &[RomEntry],
     elf_init: &[(u32, u32)],
+    boot_n_perms: usize,
 ) -> Digest5 {
-    assert!(rom.len() <= BOOT_MAX_ROM, "ROM {} > BOOT_MAX_ROM {}", rom.len(), BOOT_MAX_ROM);
+    let max_rom = boot_n_perms * 2;
+    let max_init = boot_n_perms * 2;
+    assert!(rom.len() <= max_rom, "ROM {} > max_rom {}", rom.len(), max_rom);
     assert!(
-        elf_init.len() <= BOOT_MAX_INIT,
-        "elf_init {} > BOOT_MAX_INIT {}",
+        elf_init.len() <= max_init,
+        "elf_init {} > max_init {}",
         elf_init.len(),
-        BOOT_MAX_INIT
+        max_init
     );
     // Critic 1 Fix #1: Load ELF metadata into CAPACITY lanes st[11..16] (disjoint from RATE = 11 payload st[0..11]!)
     let mut st = [F::ZERO; T];
@@ -698,7 +766,7 @@ pub fn compute_prog_hash_gl16_boot(
     st[14] = F(elf_init.len() as u64);
     st[15] = F::ZERO;
 
-    for blk in 0..BOOT_N_PERMS {
+    for blk in 0..boot_n_perms {
         let i0 = 2 * blk;
         let i1 = i0 + 1;
         let (r0_act, r0_pc, r0_ctl, r0_imm) = if i0 < rom.len() {
@@ -743,6 +811,15 @@ pub fn compute_prog_hash_gl16_boot(
         permute(&mut st);
     }
     [st[0], st[1], st[2], st[3], st[4]]
+}
+
+pub fn compute_prog_hash_gl16_boot(
+    pc_init: u32,
+    elf_max_addr: u32,
+    rom: &[RomEntry],
+    elf_init: &[(u32, u32)],
+) -> Digest5 {
+    compute_prog_hash_gl16_boot_n(pc_init, elf_max_addr, rom, elf_init, BOOT_N_PERMS)
 }
 
 /// Traced version of `compute_prog_hash_gl16_rt_elf` recording its single `DM-GL16` `PermRecord`.
@@ -938,7 +1015,16 @@ impl PublicStatement {
         let elf_max_addr = elf_init.last().unwrap().0;
 
         let (prog_hash_gl16, rt_elf) = if profile.use_boot_hash {
-            (compute_prog_hash_gl16_boot(elf.pc_init, elf_max_addr, &rom, &elf_init), None)
+            (
+                compute_prog_hash_gl16_boot_n(
+                    elf.pc_init,
+                    elf_max_addr,
+                    &rom,
+                    &elf_init,
+                    profile.boot_n_perms(),
+                ),
+                None,
+            )
         } else if profile.use_rt_elf {
             let (_rows, _evals, _mono, tree) = build_elf_tree_3ary(profile, &rom, &elf_init);
             let rt = tree.root();
@@ -1043,6 +1129,7 @@ pub struct RowCoords {
     pub is_lo32: EF,
     pub is_ge32_exec: EF,
     pub is_lo256: EF,
+    pub is_blind: EF,
     pub is_blind_gkr: EF,
     pub is_boot: EF,
     pub is_p2: EF,
@@ -1085,7 +1172,10 @@ pub fn eval_row_coords_full(x: &[EF], use_boot_hash: bool, use_p2: bool) -> RowC
     let l = x.len();
     assert!(l >= 9);
     if use_p2 {
-        assert!(use_boot_hash && l == 13, "use_p2 requires use_boot_hash && log_rows == 13");
+        assert!(
+            use_boot_hash && (l == 13 || l == 12),
+            "use_p2 requires use_boot_hash && log_rows in {{12, 13}}"
+        );
     }
     let one = EF::ONE;
 
@@ -1103,7 +1193,8 @@ pub fn eval_row_coords_full(x: &[EF], use_boot_hash: bool, use_p2: bool) -> RowC
     let nx0 = one.sub(x[0]);
     let nx1 = one.sub(x[1]);
     let nx2 = one.sub(x[2]);
-    let x12 = if l >= 13 { x[12] } else { EF::ZERO };
+    // Top row bit (`x[12]` for 8,192-row profiles; `x[11]` for 4,096-row `L0B_M19_ZK_P2`)
+    let x12 = if use_boot_hash { x[l - 1] } else if l >= 13 { x[12] } else { EF::ZERO };
 
     let mut is_p2 = EF::ZERO;
     let mut is_p2_perm = EF::ZERO;
@@ -1122,8 +1213,74 @@ pub fn eval_row_coords_full(x: &[EF], use_boot_hash: bool, use_p2: bool) -> RowC
     let mut io_pair_base = EF::ZERO;
 
     let (is_boot, is_blind, is_blind_gkr, is_exec, eq_last_exec, eq_row32, eq_first_boot, eq_last_boot, b_s0, b_s1, b_s2, b_s3) =
-        if use_boot_hash {
-            assert_eq!(l, 13, "use_boot_hash requires log_rows == 13 (8,192 rows)");
+        if use_boot_hash && l == 12 {
+            // Stage 5 Full-ZK + P2 binary-aligned 4,096-row partition (`L0B_M19_ZK_P2`):
+            //   0..2,047     (b11=0):             EXEC (2,048 cycles)
+            //   2,048..2,559 (b11=1,b10=0,b9=0):  P2 (64 × 8 rows)
+            //   2,560..3,071 (b11=1,b10=0,b9=1):  B2 BLIND (256 GKR-blind + 256 scale-blind)
+            //   3,072..4,095 (b11=1,b10=1):       BOOT (256 × 4 perms = 512 ROM + 512 init)
+            assert!(use_p2, "log_rows == 12 boot_hash requires use_p2 == true (L0B_M19_ZK_P2)");
+            let om10 = one.sub(x[10]);
+            let om9 = one.sub(x[9]);
+            let om8 = one.sub(x[8]);
+            let is_exec = one.sub(x[11]);
+            let is_boot = x[11].mul(x[10]);
+            let b11_om10 = x[11].mul(om10);
+            is_p2 = b11_om10.mul(om9);
+            let is_blind = b11_om10.mul(x[9]);
+            let is_blind_gkr = is_blind.mul(om8);
+
+            // eq_row32 = eq(x, 32): bit 5 = 1, all other bits = 0
+            let mut eq32 = x[5];
+            for b in 0..12 {
+                if b != 5 {
+                    eq32 = eq32.mul(one.sub(x[b]));
+                }
+            }
+            // eq_last_exec = eq(x, 2047) = (1 - x[11]) * prod_{b=0..11} x[b]
+            let mut eq_le = is_exec;
+            for b in 0..11 {
+                eq_le = eq_le.mul(x[b]);
+            }
+            // eq_first_boot = eq(x, 3072) = x[11] * x[10] * prod_{b=0..10} (1 - x[b])
+            let mut eq_fb = is_boot;
+            for b in 0..10 {
+                eq_fb = eq_fb.mul(one.sub(x[b]));
+            }
+            // eq_last_boot = eq(x, 4095) = x[11] * x[10] * prod_{b=0..10} x[b]
+            let mut eq_lb = is_boot;
+            for b in 0..10 {
+                eq_lb = eq_lb.mul(x[b]);
+            }
+
+            let b_s0 = is_boot.mul(nx1).mul(nx0);
+            let b_s1 = is_boot.mul(nx1).mul(x[0]);
+            let b_s2 = is_boot.mul(x[1]).mul(nx0);
+            let b_s3 = is_boot.mul(x[1]).mul(x[0]);
+
+            is_p2_perm = is_p2.mul(nx2);
+            is_p2_io = is_p2.mul(x[2]);
+            p2_s0 = is_p2_perm.mul(nx1).mul(nx0);
+            p2_s3 = is_p2_perm.mul(x[1]).mul(x[0]);
+            p2_io_0 = is_p2_io.mul(nx1).mul(nx0);
+            p2_s7 = is_p2_io.mul(x[1]).mul(x[0]);
+            is_p2_io_trans = is_p2_io.sub(p2_s7);
+
+            // CRITIC FIX 1: dm_act = x[11] * (x[10] + (1 - x[10]) * (1 - x[9]) * (1 - x[2]))
+            // Identically 0 on B2 BLIND, individual deg <= 1 in EVERY x[b]!
+            dm_act = x[11].mul(x[10].add(om10.mul(om9).mul(nx2)));
+            dm_s0 = dm_act.mul(nx1).mul(nx0);
+            dm_s1 = dm_act.mul(nx1).mul(x[0]);
+            dm_s2 = dm_act.mul(x[1]).mul(nx0);
+            dm_s3 = dm_act.mul(x[1]).mul(x[0]);
+            let low_g = x[0].add(x[1].scale(F(2)));
+            let x2_4 = x[2].scale(F(4));
+            block_base = row_val.sub(low_g).sub(x2_4);
+            io_pair_base = row_val.add(low_g).sub(x2_4);
+
+            (is_boot, is_blind, is_blind_gkr, is_exec, eq_le, eq32, eq_fb, eq_lb, b_s0, b_s1, b_s2, b_s3)
+        } else if use_boot_hash {
+            assert_eq!(l, 13, "use_boot_hash requires log_rows == 13 (8,192 rows) or 12 (L0B_M19_ZK_P2)");
             let is_boot = x[12].mul(x[11]);
             let is_blind = EF::ZERO;
             let is_blind_gkr = EF::ZERO;
@@ -1221,7 +1378,6 @@ pub fn eval_row_coords_full(x: &[EF], use_boot_hash: bool, use_p2: bool) -> RowC
                 EF::ZERO,
             )
         };
-    let _ = is_blind;
     let is_exec_trans = is_exec.sub(eq_last_exec);
 
     // is_lo32: bits 5..l-1 all 0
@@ -1274,6 +1430,7 @@ pub fn eval_row_coords_full(x: &[EF], use_boot_hash: bool, use_p2: bool) -> RowC
         is_lo32,
         is_ge32_exec,
         is_lo256,
+        is_blind,
         is_blind_gkr,
         is_boot,
         is_p2,
@@ -2683,6 +2840,24 @@ pub fn eval_rv32im_air_full(
             c.push(p2_io_act.mul(hi_m_max.mul(inv_hi).sub(one.sub(is_hi_max))));
             c.push(p2_io_act.mul(is_hi_max).mul(a_word));
             c.push(p2_io_act.mul(s_out_sel.sub(a_word.add(b_word.mul(pow2_32)))));
+
+            // Stage 5 Critic Fix 1: 9 linear `is_blind_gkr` Pair A/B/C equality constraints (deg <= 2)
+            // Strictly gated on `log_rows == 12` (`L0B_M19_ZK_P2`) so Stage 3B / 3B-P2 are 100% untouched!
+            if rc.log_rows == 12 {
+                let bg = rc.is_blind_gkr;
+                // Pair A (TAG_ROM): col[37..40] == col[33..36]
+                c.push(bg.mul(col[37].sub(col[33])));
+                c.push(bg.mul(col[38].sub(col[34])));
+                c.push(bg.mul(col[39].sub(col[35])));
+                // Pair B (TAG_RAM): col[44,50,51] == col[9,22,20]
+                c.push(bg.mul(col[44].sub(col[9])));
+                c.push(bg.mul(col[50].sub(col[22])));
+                c.push(bg.mul(col[51].sub(col[20])));
+                // Pair C (TAG_RAM): col[47] == col[9] + 4, col[48] == col[21], col[23] == a_word
+                c.push(bg.mul(col[47].sub(col[9].add(EF::from_base(F(4))))));
+                c.push(bg.mul(col[48].sub(col[21])));
+                c.push(bg.mul(col[23].sub(a_word)));
+            }
         } else {
             for j in 0..T {
                 if j < 5 {
@@ -2855,7 +3030,12 @@ pub fn eval_row_groups_ef_full(
     });
     let mux12 = |v_exec: EF, v_p2: EF| -> EF { v_exec.add(x12.mul(v_p2.sub(v_exec))) };
 
-    // G0: ROM fetch + ROM supply + Reg P1 read/write
+    // Stage 5 4-Quadrant B2 Blinding (`L0B_M19_ZK_P2`: `use_boot_hash && use_p2`, zero on all other profiles!)
+    let blind_4q = if use_boot_hash && use_p2 { rc.is_blind_gkr } else { EF::ZERO };
+    let is_boot_or_blind = if use_boot_hash && use_p2 { rc.is_boot.add(rc.is_blind) } else { rc.is_boot };
+    let not_boot_or_blind = one.sub(is_boot_or_blind);
+
+    // G0: ROM fetch + ROM supply (+ Pair A Q0 `+is_blind_gkr`) + Reg P1 read/write
     let rom_fetch_denom = if use_rt_elf || use_boot_hash {
         let ctl_reg = ctl
             .add(col[C_RD].scale(F(1u64 << 13)))
@@ -2867,7 +3047,7 @@ pub fn eval_row_groups_ef_full(
     };
     let (rom0_sup_num, rom0_sup_den) = if use_boot_hash {
         (
-            rc.b_s0.mul(col[46]),
+            rc.b_s0.mul(col[46]).add(blind_4q),
             beta.sub(fp4(TAG_ROM, col[33], col[34], col[35], gp[1], gp[2], gp[3])),
         )
     } else {
@@ -2883,9 +3063,9 @@ pub fn eval_row_groups_ef_full(
         ],
     );
 
-    // G1: Reg P2 read + Reg P3 read/write + RAM read
+    // G1: Reg P2 read + Reg P3 read/write + RAM read (+ Pair C Q0 `+is_blind_gkr`)
     (p_out[1], q_out[1]) = combine4(
-        [neg_act, neg_act, act, act_mem.neg()],
+        [neg_act, neg_act, act, act_mem.neg().add(blind_4q)],
         [
             beta.sub(fp4(TAG_REG, col[C_RS2], rs2_val_eff, col[C_TS2], gp[1], gp[2], gp[3])),
             beta.sub(fp4(TAG_REG, col[C_RD], col[C_OLD_RD], col[C_TSD], gp[1], gp[2], gp[3])),
@@ -2972,12 +3152,13 @@ pub fn eval_row_groups_ef_full(
     );
 
     // G6..G10: on use_boot_hash, slot 0 is muxed with boot ROM1 / Init0 / Init1 supply & finalization!
+    // Stage 5 Pair A (`Q0 <-> Q1`): G6[0] emits `-is_blind_gkr` and uses `is_boot_or_blind` denom mux!
     let not_boot = one.sub(rc.is_boot);
     let (g6_n0, g6_d0) = if use_boot_hash {
         let d_boot = beta.sub(fp4(TAG_ROM, col[37], col[38], col[39], gp[1], gp[2], gp[3]));
         (
-            neg_act.add(rc.b_s0.mul(col[47])),
-            not_boot.mul(d_u8(col[C_DT1_HI])).add(rc.is_boot.mul(d_boot)),
+            neg_act.add(rc.b_s0.mul(col[47])).sub(blind_4q),
+            not_boot_or_blind.mul(d_u8(col[C_DT1_HI])).add(is_boot_or_blind.mul(d_boot)),
         )
     } else {
         (neg_act, d_u8(col[C_DT1_HI]))
@@ -3056,11 +3237,12 @@ pub fn eval_row_groups_ef_full(
         [if use_p2 { g9_n0.sub(p2_io_act) } else { g9_n0 }, neg_act_lo, neg_act_lo, neg_act_lo],
         [g9_d0, d_u8(col[C_B0 + 1]), d_u8(col[C_B0 + 2]), d_u8(col[C_B0 + 3])],
     );
+    // Stage 5 Pair B (`Q2 <-> Q3`): G10[0] emits `+is_blind_gkr` and uses `is_boot_or_blind` denom mux!
     let (g10_n0, g10_d0) = if use_boot_hash {
         let d_boot = beta.sub(fp4(TAG_RAM, col[44], col[50], col[51], gp[1], gp[2], gp[3]));
         (
-            neg_act.sub(rc.b_s0.mul(col[43])),
-            not_boot.mul(d_u8(col[C_R0])).add(rc.is_boot.mul(d_boot)),
+            neg_act.sub(rc.b_s0.mul(col[43])).add(blind_4q),
+            not_boot_or_blind.mul(d_u8(col[C_R0])).add(is_boot_or_blind.mul(d_boot)),
         )
     } else {
         (neg_act, d_u8(col[C_R0]))
@@ -3178,10 +3360,11 @@ pub fn eval_row_groups_ef_full(
         let d_wc1 = beta.sub(fp4(TAG_RAM, out_p4, col[23], col[21], gp[1], gp[2], gp[3]));
         let d_wp0 = beta.sub(fp4(TAG_RAM, col[9], a_word, ts_w_io, gp[1], gp[2], gp[3]));
         let d_wp1 = beta.sub(fp4(TAG_RAM, out_p4, b_word, ts_w_io, gp[1], gp[2], gp[3]));
+        // Stage 5 Pair B (`G15[0] -= is_blind_gkr`) & Pair C (`G15[1] -= is_blind_gkr`)
         (p_out[15], q_out[15]) = combine4(
             [
-                ram_step_num.sub(p2_io_act),
-                act_a_msb.sub(p2_io_act),
+                ram_step_num.sub(p2_io_act).sub(blind_4q),
+                act_a_msb.sub(p2_io_act).sub(blind_4q),
                 act_b_msb.add(p2_io_act),
                 p2_io_act,
             ],
@@ -3977,8 +4160,10 @@ pub fn build_rv32im_trace(
                 add_u8_fn(&mut cnt_u8, (step >> 8) as u32);
             }
         }
-        // Populate 512 × 4 in-trace DM-GL16 boot-hash rows (rows 6,144..8,191)!
+        // Populate `boot_n_perms × 4` in-trace DM-GL16 boot-hash rows!
         // Critic 1 Fix #1: metadata loaded into capacity lanes st[11..16] (rate st[0..11] == 0).
+        let boot_n_perms = profile.boot_n_perms();
+        let boot_start_row = profile.boot_start_row();
         let mut st = [F::ZERO; T];
         st[11] = DOMAIN_ELF_META;
         st[12] = F(stmt.pc_init as u64);
@@ -3986,8 +4171,8 @@ pub fn build_rv32im_trace(
         st[14] = F(stmt.elf_init.len() as u64);
         st[15] = F::ZERO;
 
-        for blk in 0..BOOT_N_PERMS {
-            let r0 = BOOT_START_ROW + 4 * blk;
+        for blk in 0..boot_n_perms {
+            let r0 = boot_start_row + 4 * blk;
             let r1 = r0 + 1;
             let r2 = r0 + 2;
             let r3 = r0 + 3;
@@ -4135,15 +4320,17 @@ pub fn build_rv32im_trace(
         );
 
         if profile.use_p2 {
+            let p2_n_blocks = profile.p2_n_blocks();
+            let p2_start_row = profile.p2_start_row();
             assert_eq!(p2_call_idx, exec.p2_calls.len());
             assert!(
-                exec.p2_calls.len() <= P2_N_BLOCKS,
-                "P2 calls {} > P2_N_BLOCKS {}",
+                exec.p2_calls.len() <= p2_n_blocks,
+                "P2 calls {} > p2_n_blocks {}",
                 exec.p2_calls.len(),
-                P2_N_BLOCKS
+                p2_n_blocks
             );
-            for blk in 0..P2_N_BLOCKS {
-                let r_base = P2_START_ROW + 8 * blk;
+            for blk in 0..p2_n_blocks {
+                let r_base = p2_start_row + 8 * blk;
                 let r0 = r_base;
                 let r1 = r_base + 1;
                 let r2 = r_base + 2;
@@ -4346,6 +4533,14 @@ pub fn build_rv32im_trace(
             trace[i][C_M_ROM] = F(c_rom);
         }
     }
+    if profile.use_boot_hash && profile.use_p2 && profile.is_zk() {
+        // Initialize unblinded Pair C address offset (`col[47] = col[9] + 4 = 4`) on `is_blind_gkr` rows
+        // so even an unblinded trace passes `verify_trace_direct` before `apply_b2_blinding` randomizes it.
+        let blind_start = profile.blind_start_row();
+        for r in blind_start..(blind_start + profile.n_blind() / 2) {
+            trace[r][47] = F(4);
+        }
+    }
 
     trace
 }
@@ -4361,23 +4556,48 @@ pub fn apply_b2_blinding(trace: &mut [[F; N_COLS]], profile: Rv32Profile, rand_v
     if !profile.is_zk() {
         return;
     }
-    let n_exec = profile.n_exec();
+    let blind_start = profile.blind_start_row();
     let n_blind = profile.n_blind();
     let gkr_blind_rows = n_blind / 2;
     assert!(rand_vals.len() >= n_blind * N_COLS);
 
     let mut cursor = 0usize;
-    for r in n_exec..(n_exec + n_blind) {
+    for r in blind_start..(blind_start + n_blind) {
         for c in 0..N_COLS {
             trace[r][c] = rand_vals[cursor];
             cursor += 1;
         }
     }
-    // Pair Group 3 (A0..A2) and Group 15 (B0..B2) on each is_blind_gkr row for exact cross-half cancellation!
-    for r in n_exec..(n_exec + gkr_blind_rows) {
-        trace[r][C_B0] = trace[r][C_A0];
-        trace[r][C_B0 + 1] = trace[r][C_A0 + 1];
-        trace[r][C_B0 + 2] = trace[r][C_A0 + 2];
+    if profile.use_boot_hash && profile.use_p2 {
+        // Stage 5 4-Quadrant B2 Blinding (Pairs A, B, C spanning Q0..Q3, ZERO new tags, ZERO degree increase!):
+        //   Pair A (Q0 <-> Q1, TAG_ROM): G0[1] (+, col[33..36]) <-> G6[0] (-, col[37..40])
+        //   Pair B (Q2 <-> Q3, TAG_RAM): G10[0] (+, col[44,50,51]) <-> G15[0] (-, col[9,22,20])
+        //   Pair C (Q0 <-> Q3, TAG_RAM): G1[3] (+, col[47], a_word(27..31), col[48]) <-> G15[1] (-, col[9]+4, col[23], col[21])
+        for r in blind_start..(blind_start + gkr_blind_rows) {
+            // Pair A
+            trace[r][37] = trace[r][33];
+            trace[r][38] = trace[r][34];
+            trace[r][39] = trace[r][35];
+            // Pair B
+            trace[r][44] = trace[r][9];
+            trace[r][50] = trace[r][22];
+            trace[r][51] = trace[r][20];
+            // Pair C
+            trace[r][47] = trace[r][9].add(F(4));
+            trace[r][48] = trace[r][21];
+            let a_word = trace[r][C_A0]
+                .add(trace[r][C_A0 + 1].mul(F(256)))
+                .add(trace[r][C_A0 + 2].mul(F(65536)))
+                .add(trace[r][C_A0 + 3].mul(F(16777216)));
+            trace[r][23] = a_word;
+        }
+    } else {
+        // Legacy Stage 3 Dual-Half B2 Blinding: Group 3 (A0..A2) <-> Group 15 (B0..B2)
+        for r in blind_start..(blind_start + gkr_blind_rows) {
+            trace[r][C_B0] = trace[r][C_A0];
+            trace[r][C_B0 + 1] = trace[r][C_A0 + 1];
+            trace[r][C_B0 + 2] = trace[r][C_A0 + 2];
+        }
     }
 }
 

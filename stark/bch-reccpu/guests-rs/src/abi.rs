@@ -33,6 +33,17 @@ pub trait HostIo {
         }
     }
 
+    #[inline(always)]
+    fn poseidon2_compress_hi_in_place(&mut self, buf: &mut [u32; 16]) {
+        let mut out = [0u32; 8];
+        self.poseidon2_compress(buf, &mut out);
+        let mut i = 0usize;
+        while i < 8 {
+            buf[8 + i] = out[i];
+            i += 1;
+        }
+    }
+
     /// Partial-overlap compression: reads `buf[4..20]` (`16` words) and writes `out[0..8]`
     /// to `buf[0..8]`, leaving `out[4..8]` in `buf[4..8]` and preserving `buf[8..20]` untouched!
     #[inline(always)]
@@ -193,6 +204,21 @@ mod rv32 {
     }
 
     #[inline(always)]
+    pub fn poseidon2_compress_hi_in_place(buf: &mut [u32; 16]) {
+        let in_ptr = buf.as_mut_ptr();
+        let out_ptr = unsafe { in_ptr.add(8) };
+        unsafe {
+            asm!(
+                "ecall",
+                in("a0") in_ptr,
+                in("a1") out_ptr,
+                in("a7") SYSCALL_POSEIDON2_COMPRESS,
+                options(nostack),
+            );
+        }
+    }
+
+    #[inline(always)]
     pub fn poseidon2_compress_shift4(buf: &mut [u32; 20]) {
         let out_ptr = buf.as_mut_ptr();
         let in_ptr = unsafe { out_ptr.add(4) };
@@ -337,6 +363,11 @@ mod rv32 {
         #[inline(always)]
         fn poseidon2_compress_in_place(&mut self, buf: &mut [u32; 16]) {
             poseidon2_compress_in_place(buf)
+        }
+
+        #[inline(always)]
+        fn poseidon2_compress_hi_in_place(&mut self, buf: &mut [u32; 16]) {
+            poseidon2_compress_hi_in_place(buf)
         }
 
         #[inline(always)]

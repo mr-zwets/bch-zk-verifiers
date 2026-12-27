@@ -37,6 +37,18 @@ path = "src/bin/rust_rollup_pq_signed.rs"
 test = false
 bench = false
 
+[[bin]]
+name = "rust_private_pool"
+path = "src/bin/rust_private_pool.rs"
+test = false
+bench = false
+
+[[bin]]
+name = "rust_private_rollup"
+path = "src/bin/rust_private_rollup.rs"
+test = false
+bench = false
+
 [profile.release]
 opt-level = "z"
 lto = "fat"

@@ -47,6 +47,137 @@ const u64le = (v) => {
 const hex = (b) => Buffer.from(b).toString('hex');
 const fromHex = (h) => Uint8Array.from(Buffer.from(h, 'hex'));
 
+// Optional targeted CLI mode: `node onchain/test-tx.mjs --stage 5 --program private_pool|private_rollup|fib|rollup [--prod|--dev8] [--token]`
+function parseStage5Cli(argv) {
+  if (!argv.includes('--stage')) return null;
+  const opts = {stage: null, program: 'private_pool', mode: 'dev8', token: false};
+  for (let i = 0; i < argv.length; i++) {
+    const a = argv[i];
+    if (a === '--stage' && i + 1 < argv.length) opts.stage = argv[++i];
+    else if (a === '--program' && i + 1 < argv.length) opts.program = argv[++i];
+    else if (a === '--prod') opts.mode = 'prod';
+    else if (a === '--dev8' || a === '--dev' || a === '--fast') opts.mode = 'dev8';
+    else if (a === '--token') opts.token = true;
+    else throw new Error(`Unknown CLI arg in test-tx.mjs: ${a}`);
+  }
+  if (opts.stage !== '5') {
+    throw new Error(`test-tx.mjs targeted CLI currently supports --stage 5 (got "${opts.stage}")`);
+  }
+  const valid5 = ['private_pool', 'private_rollup', 'fib', 'rollup'];
+  if (!valid5.includes(opts.program)) {
+    throw new Error(`Unsupported Stage 5 --program "${opts.program}" (expected ${valid5.join(' | ')})`);
+  }
+  return opts;
+}
+
+const stage5Cli = parseStage5Cli(process.argv.slice(2));
+if (stage5Cli) {
+  assert.equal(hasPatchedLibauth, true, 'Patched libauth VMs must be available!');
+  const isProd = stage5Cli.mode === 'prod';
+  const cfg = isProd ? PLONK_PROD_CFG : PLONK_DEV8_CFG;
+  const powMode = isProd ? 'prod' : 'dev8';
+  const ALL_4_VMS = ['bchStdPatched', 'bchConsPatched', 'bchStd', 'bchCons'];
+  const outs = [{
+    lockingBytecode: fromHex('76a91411223344556677889900aabbccddeeff1122334488ac'),
+    valueSatoshis: 190_000n,
+    ...(stage5Cli.token ? {
+      token: {
+        amount: 42_000_000n,
+        category: new Uint8Array(32).fill(0x5a),
+        nft: {capability: 'mutable', commitment: fromHex('deadbeefcafebabe01020304')},
+      },
+    } : {}),
+  }];
+  const liveCtx = ctxOf(outs);
+  const liveCtxHex = hex(liveCtx.bytes);
+  const outDir = path.join(os.tmpdir(), `l1plonk-test-stage5-${stage5Cli.program}-${powMode}${stage5Cli.token ? '-token' : ''}-${liveCtxHex.slice(0, 12)}`);
+  fs.mkdirSync(outDir, {recursive: true});
+  if (!fs.existsSync(path.join(outDir, 'outer_proof.bin')) ||
+      !fs.existsSync(path.join(outDir, 'rt_pre.json')) ||
+      hex(fs.readFileSync(path.join(outDir, 'pub_stmt.bin')).subarray(96, 128)) !== liveCtxHex) {
+    console.log(`Generating Stage 5 Full-ZK proof (${stage5Cli.program}, ${powMode}${stage5Cli.token ? ', CashToken CTX' : ''}) -> ${outDir}...`);
+    execFileSync(PROVER_BIN, [
+      'prove-5', '--program', stage5Cli.program, '--pow', powMode, '--ctx', liveCtxHex, '--out', outDir,
+    ], {stdio: 'inherit'});
+  }
+  const proof = fs.readFileSync(path.join(outDir, 'outer_proof.bin'));
+  const pub = fs.readFileSync(path.join(outDir, 'pub_stmt.bin'));
+  const rtMeta = JSON.parse(fs.readFileSync(path.join(outDir, 'rt_pre.json'), 'utf8'));
+  const progHashHex = hex(pub.subarray(0, 40));
+  const prog = buildProgram(cfg, {progHash: progHashHex, rtPre: rtMeta.rt_pre});
+  const built = buildSpendTx(prog, proof, pub, outs);
+
+  assert.ok(prog.locking.length <= 201, `R=${prog.locking.length} B > 201 B`);
+  assert.ok(built.txBytes <= 100_000, `txBytes=${built.txBytes} B > 100,000 B`);
+  for (let i = 0; i < N_INPUTS; i++) {
+    assert.ok(built.unl[i].length <= 10_000, `IN ${i} unl=${built.unl[i].length} B > 10,000 B`);
+  }
+
+  let maxOpPct = 0;
+  let maxUnl = 0;
+  let totalOp = 0;
+  for (const vmName of ALL_4_VMS) {
+    for (let i = 0; i < N_INPUTS; i++) {
+      const r = evaluate(vmName, built.sourceOutputs[i].lockingBytecode, built.transaction.inputs[i].unlockingBytecode, {
+        inputIndex: i, sourceOutputs: built.sourceOutputs, transaction: built.transaction,
+      });
+      assert.equal(r.accepted, true, `Stage 5 ${stage5Cli.program} [${vmName}] IN ${i} (${INPUT_LABELS[i]}) FAILED: ${r.error}`);
+      if (vmName === 'bchStdPatched') {
+        const uLen = built.unl[i].length;
+        const pct = (r.opCost / ((uLen + 41) * 800)) * 100;
+        assert.ok(pct < 96.0, `IN ${i} op=${pct.toFixed(2)}% >= 96%`);
+        maxOpPct = Math.max(maxOpPct, pct);
+        maxUnl = Math.max(maxUnl, uLen);
+        totalOp += r.opCost;
+      }
+    }
+  }
+  console.log('========================================================================');
+  console.log(`[STAGE 5 FULL-ZK 4/4 VMs PASS] program=${stage5Cli.program} mode=${powMode}${stage5Cli.token ? ' + CashToken CTX' : ''}`);
+  console.log(`  tx=${built.txBytes} B  R=${prog.locking.length} B  blob1=${prog.codeCoreBlob.length} B  maxUnl=${maxUnl} B  maxOp=${maxOpPct.toFixed(2)}%  totalOp=${totalOp.toLocaleString()}`);
+  console.log(`  PROG_HASH=${progHashHex}`);
+  console.log(`  RT_PRE_5 =${rtMeta.rt_pre} (used_rows=${rtMeta.used_rows}/${rtMeta.total_rows})`);
+
+  // Tamper sweep: flip 1 bit in every pushed item across all 11 inputs + live CTX output tamper!
+  const flipB = (buf, idx) => { const c = Uint8Array.from(buf); c[idx] ^= 1; return c; };
+  let itemCount = 0;
+  for (let i = 0; i < N_INPUTS; i++) {
+    for (let j = 0; j < built.items[i].length; j++) {
+      const items = built.items.map((arr) => arr.map((b) => Uint8Array.from(b)));
+      items[i][j] = flipB(items[i][j], items[i][j].length >> 1);
+      const unl = items.map((its) => pushes(its));
+      const tx = {...built.transaction, inputs: built.transaction.inputs.map((inp, idx) => ({...inp, unlockingBytecode: unl[idx]}))};
+      for (const vm of ['bchStdPatched', 'bchConsPatched']) {
+        let allOk = true;
+        for (let k = 0; k < N_INPUTS; k++) {
+          const r = evaluate(vm, built.sourceOutputs[k].lockingBytecode, tx.inputs[k].unlockingBytecode, {
+            inputIndex: k, sourceOutputs: built.sourceOutputs, transaction: tx,
+          });
+          if (!r.accepted) { allOk = false; break; }
+        }
+        assert.equal(allOk, false, `Stage 5 tamper IN ${i} push ${j} unexpectedly accepted on ${vm}`);
+      }
+      itemCount++;
+    }
+  }
+  // Live CTX tamper (+1 sat on output 0)
+  const badOuts = outs.map((o, idx) => (idx === 0 ? {...o, valueSatoshis: o.valueSatoshis + 1n} : o));
+  const txBadCtx = {...built.transaction, outputs: badOuts};
+  for (const vm of ['bchStdPatched', 'bchConsPatched']) {
+    let allOk = true;
+    for (let k = 0; k < N_INPUTS; k++) {
+      const r = evaluate(vm, built.sourceOutputs[k].lockingBytecode, txBadCtx.inputs[k].unlockingBytecode, {
+        inputIndex: k, sourceOutputs: built.sourceOutputs, transaction: txBadCtx,
+      });
+      if (!r.accepted) { allOk = false; break; }
+    }
+    assert.equal(allOk, false, `Stage 5 live CTX tamper accepted on ${vm}`);
+  }
+  console.log(`  [REJECTED] ${itemCount}/${itemCount} pushed-item tampers + live CTX tamper rejected on bchStdPatched & bchConsPatched!`);
+  console.log('========================================================================');
+  process.exit(0);
+}
+
 function runKernel(lockBytes, unlBytes, vms = ['bchStdPatched', 'bchConsPatched']) {
   let out = null;
   for (const vm of vms) {

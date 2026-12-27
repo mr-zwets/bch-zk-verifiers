@@ -87,11 +87,13 @@ function parseArgs(argv) {
     else if (a === '--reps' && i + 1 < argv.length) opts.reps = Math.max(1, Number(argv[++i]));
     else throw new Error(`Unknown or incomplete argument: ${a}`);
   }
-  if (opts.stage !== '3a' && opts.stage !== '3b' && opts.stage !== '3b-p2') {
-    throw new Error(`Unsupported --stage "${opts.stage}" (expected "3a", "3b", or "3b-p2")`);
+  if (opts.stage !== '3a' && opts.stage !== '3b' && opts.stage !== '3b-p2' && opts.stage !== '5') {
+    throw new Error(`Unsupported --stage "${opts.stage}" (expected "3a", "3b", "3b-p2", or "5")`);
   }
   if (!opts.program) {
-    opts.program = opts.stage === '3b-p2' ? 'rust_rollup_pq_signed' : (opts.stage === '3b' ? 'sha256' : 'rollup');
+    opts.program = opts.stage === '5'
+      ? 'private_pool'
+      : (opts.stage === '3b-p2' ? 'rust_rollup_pq_signed' : (opts.stage === '3b' ? 'sha256' : 'rollup'));
   }
   if (opts.stage === '3a') {
     if (opts.program !== 'rollup' && opts.program !== 'fib') {
@@ -102,10 +104,15 @@ function parseArgs(argv) {
     if (!valid3b.includes(opts.program)) {
       throw new Error(`Unsupported Stage 3b --program "${opts.program}" (expected ${valid3b.join(' | ')})`);
     }
-  } else {
+  } else if (opts.stage === '3b-p2') {
     const valid3bP2 = ['rust_rollup_p2', 'rust_rollup_pq_signed'];
     if (!valid3bP2.includes(opts.program)) {
       throw new Error(`Unsupported Stage 3b-p2 --program "${opts.program}" (expected ${valid3bP2.join(' | ')})`);
+    }
+  } else {
+    const valid5 = ['private_pool', 'private_rollup', 'fib', 'rollup'];
+    if (!valid5.includes(opts.program)) {
+      throw new Error(`Unsupported Stage 5 --program "${opts.program}" (expected ${valid5.join(' | ')})`);
     }
   }
   return opts;
@@ -115,8 +122,8 @@ function printUsage() {
   console.log(`Usage: node bch-zk-verifiers/stark/bch-reccpu/onchain/node-smoke.mjs [options]
 
 Options:
-  --stage <3a|3b|3b-p2> Pipeline stage: 3a (L0a M16, default), 3b (L0b 8K RV32IM), or 3b-p2 (L0b + Poseidon2 precompile)
-  --program <name>      Guest program: 3a=[rollup|fib], 3b=[sha256|rust_sha256|rust_rollup_compact], 3b-p2=[rust_rollup_p2|rust_rollup_pq_signed]
+  --stage <3a|3b|3b-p2|5> Pipeline stage: 3a (L0a M16, default), 3b (L0b 8K RV32IM), 3b-p2 (L0b + P2), or 5 (Full B1-B3 ZK + P2)
+  --program <name>        Guest program: 3a=[rollup|fib], 3b=[sha256|rust_sha256|rust_rollup_compact], 3b-p2=[rust_rollup_p2|rust_rollup_pq_signed], 5=[private_pool|private_rollup|fib|rollup]
   --pin-statement      R also fixes the public inputs/outputs, entry point and exit code
   --prod               Full 128.21b conservative [BCIKS20] Johnson PoW (pow=28) [default]
   --dev8               Fast dev PoW (pow=8)
@@ -663,7 +670,7 @@ function makeFundingOutputs(locking, outputs) {
 function loadOrGenerateProofForProgram(stage, program, mode, token, ctxBytesHex, explicitProofDir = null) {
   const isProd = mode === 'prod';
   const powMode = isProd ? 'prod' : 'dev8';
-  const stageTag = stage === '3b-p2' ? '3b-p2-' : (stage === '3b' ? '3b-' : '');
+  const stageTag = stage === '5' ? '5-' : (stage === '3b-p2' ? '3b-p2-' : (stage === '3b' ? '3b-' : ''));
   const suffix = `${stageTag}${program}-${powMode}${token ? '-token' : ''}`;
   const cacheName = `l1plonk-smoke-${suffix}-${ctxBytesHex.slice(0, 12)}`;
   const defaultDir = path.join(os.tmpdir(), cacheName);
@@ -695,7 +702,7 @@ function loadOrGenerateProofForProgram(stage, program, mode, token, ctxBytesHex,
 
   ensureProverBuilt();
   fs.mkdirSync(defaultDir, {recursive: true});
-  const subCmd = stage === '3b-p2' ? 'prove-3b-p2' : (stage === '3b' ? 'prove-3b' : 'prove-1hop');
+  const subCmd = stage === '5' ? 'prove-5' : (stage === '3b-p2' ? 'prove-3b-p2' : (stage === '3b' ? 'prove-3b' : 'prove-1hop'));
   console.log(`Generating ${isProd ? '128.21b production (pow=28)' : 'fast dev8 (pow=8)'} Stage ${stage.toUpperCase()} L1_PLONK proof (--program ${program}) -> ${defaultDir}...`);
   const t0 = performance.now();
   execFileSync(PROVER_BIN, [
@@ -878,14 +885,26 @@ async function main() {
   const isProd = opts.mode === 'prod';
   const cfg = isProd ? PLONK_PROD_CFG : PLONK_DEV8_CFG;
   const loaded = loadOrGenerateProof(opts, ctxBytesHex);
-  const otherProgram = opts.stage === '3b-p2'
-    ? (opts.program === 'rust_rollup_p2' ? 'rust_rollup_pq_signed' : 'rust_rollup_p2')
-    : (opts.stage === '3b'
-      ? (opts.program === 'sha256' ? 'rust_sha256' : 'sha256')
-      : (opts.program === 'rollup' ? 'fib' : 'rollup'));
+  const otherProgram = opts.stage === '5'
+    ? (opts.program === 'private_pool' ? 'private_rollup' : 'private_pool')
+    : (opts.stage === '3b-p2'
+      ? (opts.program === 'rust_rollup_p2' ? 'rust_rollup_pq_signed' : 'rust_rollup_p2')
+      : (opts.stage === '3b'
+        ? (opts.program === 'sha256' ? 'rust_sha256' : 'sha256')
+        : (opts.program === 'rollup' ? 'fib' : 'rollup')));
   const loadedOther = loadOrGenerateProofForProgram(opts.stage, otherProgram, opts.mode, opts.token, ctxBytesHex);
 
-  if (opts.stage === '3b' || opts.stage === '3b-p2') {
+  if (opts.stage === '5') {
+    if (!loaded.rtPreHex || !loadedOther.rtPreHex) {
+      throw new Error('Stage 5 requires rt_pre.json in both proof directories!');
+    }
+    if (loaded.rtPreHex !== loadedOther.rtPreHex) {
+      throw new Error(`Stage 5 universal RT_PRE_5 mismatch: ${opts.program}=${loaded.rtPreHex} vs ${otherProgram}=${loadedOther.rtPreHex}`);
+    }
+    if (bytesToHex(loaded.pubStmtBytes.subarray(0, 40)) === bytesToHex(loadedOther.pubStmtBytes.subarray(0, 40))) {
+      throw new Error('Stage 5 cross-program check requires two distinct PROG_HASH_GL16 values');
+    }
+  } else if (opts.stage === '3b' || opts.stage === '3b-p2') {
     const isP2 = opts.stage === '3b-p2';
     const hashMap = isP2 ? PROG_HASH_3B_P2_HEX : PROG_HASH_3B_HEX;
     const wantRtPre = isP2
@@ -908,14 +927,18 @@ async function main() {
     }
   }
 
-  const progHashHex = opts.stage === '3b-p2'
-    ? PROG_HASH_3B_P2_HEX[opts.program]
-    : (opts.stage === '3b'
-      ? PROG_HASH_3B_HEX[opts.program]
-      : (opts.program === 'fib' ? PROG_HASH_FIB_HEX : PROG_HASH_ROLLUP_HEX));
-  const rtPreOpt = opts.stage === '3b-p2'
-    ? {rtPre: isProd ? RT_PRE_3B_P2_PROD_HEX : RT_PRE_3B_P2_DEV8_HEX}
-    : (opts.stage === '3b' ? {rtPre: isProd ? RT_PRE_3B_PROD_HEX : RT_PRE_3B_DEV8_HEX} : {});
+  const progHashHex = opts.stage === '5'
+    ? bytesToHex(loaded.pubStmtBytes.subarray(0, 40))
+    : (opts.stage === '3b-p2'
+      ? PROG_HASH_3B_P2_HEX[opts.program]
+      : (opts.stage === '3b'
+        ? PROG_HASH_3B_HEX[opts.program]
+        : (opts.program === 'fib' ? PROG_HASH_FIB_HEX : PROG_HASH_ROLLUP_HEX)));
+  const rtPreOpt = opts.stage === '5'
+    ? {rtPre: loaded.rtPreHex}
+    : (opts.stage === '3b-p2'
+      ? {rtPre: isProd ? RT_PRE_3B_P2_PROD_HEX : RT_PRE_3B_P2_DEV8_HEX}
+      : (opts.stage === '3b' ? {rtPre: isProd ? RT_PRE_3B_PROD_HEX : RT_PRE_3B_DEV8_HEX} : {}));
   const prog = buildProgram(cfg, {
     progHash: progHashHex,
     ...rtPreOpt,
@@ -933,15 +956,19 @@ async function main() {
   const score = built.txBytes + prog.locking.length * N_INPUTS;
 
   console.log('========================================================================');
-  console.log(opts.stage === '3b-p2'
-    ? 'Stage 3B-P2 Direct 1-Hop L0b (8K RV32IM + Poseidon2 Precompile, Non-ZK) -> L1_PLONK BCHN Smoke'
-    : (opts.stage === '3b'
-      ? 'Stage 3B Direct 1-Hop L0b (8K RV32IM 1-Tree, Non-ZK) -> L1_PLONK BCHN Smoke'
-      : '1-Hop L0a (RV32IM) -> L1_PLONK BCHN Regtest Smoke Check'));
+  console.log(opts.stage === '5'
+    ? 'Stage 5 Direct 1-Hop L0b Full B1-B3 ZK (4K RV32IM + Poseidon2 Precompile) -> L1_PLONK BCHN Smoke'
+    : (opts.stage === '3b-p2'
+      ? 'Stage 3B-P2 Direct 1-Hop L0b (8K RV32IM + Poseidon2 Precompile, Non-ZK) -> L1_PLONK BCHN Smoke'
+      : (opts.stage === '3b'
+        ? 'Stage 3B Direct 1-Hop L0b (8K RV32IM 1-Tree, Non-ZK) -> L1_PLONK BCHN Smoke'
+        : '1-Hop L0a (RV32IM) -> L1_PLONK BCHN Regtest Smoke Check')));
   console.log('========================================================================');
-  const modeDesc = (opts.stage === '3b' || opts.stage === '3b-p2')
-    ? (isProd ? '128.21b prod Verifiable Compute (Non-ZK, pow=28)' : 'fast dev8 Verifiable Compute (Non-ZK, pow=8)')
-    : (isProd ? '128.21b prod conservative [BCIKS20] Johnson (pow=28)' : 'fast dev8 PoW (pow=8)');
+  const modeDesc = opts.stage === '5'
+    ? (isProd ? '128.21b prod Full B1-B3 Zero-Knowledge (zk_ok=true, pow=28)' : 'fast dev8 Full B1-B3 Zero-Knowledge (zk_ok=true, pow=8)')
+    : ((opts.stage === '3b' || opts.stage === '3b-p2')
+      ? (isProd ? '128.21b prod Verifiable Compute (Non-ZK, pow=28)' : 'fast dev8 Verifiable Compute (Non-ZK, pow=8)')
+      : (isProd ? '128.21b prod conservative [BCIKS20] Johnson (pow=28)' : 'fast dev8 PoW (pow=8)'));
   console.log(`Program      : ${opts.program} (stage=${opts.stage}) | ${modeDesc}${opts.token ? ' + CashToken NFT/FT' : ''}`);
   console.log(`Proof dir    : ${loaded.proofDir} (${loaded.proofBytes.length.toLocaleString()} B outer, ${loaded.cached ? 'cached' : 'fresh'})`);
   console.log(`PROG_HASH    : ${prog.progHashHex} (pinned in R!)`);

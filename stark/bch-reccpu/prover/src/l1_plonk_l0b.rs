@@ -31,9 +31,9 @@ use crate::dm_gl16::{
 };
 use crate::fft::bitrev;
 use crate::field::{EF, F, INV_2, P};
-use crate::gkr4_logup::GKR4_DEG;
+use crate::gkr4_logup::{GKR4_DEG, GKR4_DEG_MASKED_R0};
 use crate::inner_rv32im::{
-    InnerRv32Proof, InnerWhirConfig, PubStmtBytes, MAX_PUB_IN, MAX_PUB_OUT,
+    whir_coset_shift, InnerRv32Proof, InnerWhirConfig, PubStmtBytes, MAX_PUB_IN, MAX_PUB_OUT,
 };
 use crate::l1_plonk::{host_checks, L1PlonkBuilder, L1PlonkTrace, Wire3, L1P_N_ROWS};
 use crate::l1_plonk_l0a::{pack_pub_stmt_16, DOMAIN_IO_PUB};
@@ -142,7 +142,9 @@ impl Consts {
     fn new(b: &mut L1PlonkBuilder, cfg: &InnerWhirConfig) -> Self {
         let profile = cfg.profile;
         assert!(
-            profile == InnerProfile::L0B_1TREE_LB9_2R || profile == InnerProfile::L0B_1TREE_P2,
+            profile == InnerProfile::L0B_1TREE_LB9_2R
+                || profile == InnerProfile::L0B_1TREE_P2
+                || profile == InnerProfile::L0B_M19_ZK_P2,
             "unsupported L0b 1-tree profile {}",
             profile.name
         );
@@ -162,7 +164,8 @@ impl Consts {
         let mk_m3 = |b: &mut L1PlonkBuilder,
                      log_n: usize,
                      path_depth: usize,
-                     cap_len: usize|
+                     cap_len: usize,
+                     coset_inv: F|
          -> (Vec<Wire3>, Vec<Wire3>, Wire3, Wire3, Vec<Wire3>) {
             let w_inv_dom = F::two_adic_generator(log_n).inv();
             let mut wm1 = Vec::with_capacity(path_depth);
@@ -184,9 +187,9 @@ impl Consts {
             let off_wire = b.const_f(off_sum.neg());
             let p3_wire = b.const_f(F(p3));
             let mut y_cap = Vec::with_capacity(cap_len);
-            let mut w_step = F::ONE;
+            let mut w_step = coset_inv;
             for c in 0..cap_len {
-                if c == 0 {
+                if c == 0 && coset_inv == F::ONE {
                     y_cap.push(b.ef_x2);
                 } else {
                     y_cap.push(b.const3([F::ZERO, F::ZERO, w_step]));
@@ -196,8 +199,12 @@ impl Consts {
             (wm1, idx_c, off_wire, p3_wire, y_cap)
         };
 
-        let (m0_w, m0_c, m0_o, p3_0, yc0) = mk_m3(b, geoms[0].log_n, geoms[0].merkle3_depth - 2, 6);
-        let (m1_w, m1_c, m1_o, p3_1, yc1) = mk_m3(b, geoms[1].log_n, geoms[1].merkle3_depth - 2, 8);
+        let coset0_inv = whir_coset_shift(profile, 0).inv();
+        let coset1_inv = whir_coset_shift(profile, 1).inv();
+        let (m0_w, m0_c, m0_o, p3_0, yc0) =
+            mk_m3(b, geoms[0].log_n, geoms[0].merkle3_depth - 2, 6, coset0_inv);
+        let (m1_w, m1_c, m1_o, p3_1, yc1) =
+            mk_m3(b, geoms[1].log_n, geoms[1].merkle3_depth - 2, 8, coset1_inv);
 
         let emps = empty_hashes_3ary(15);
         let mk_dig = |b: &mut L1PlonkBuilder, d: Digest5| -> (Wire3, Wire3) {
@@ -942,6 +949,7 @@ struct CircuitRowCoords {
     is_lo32: Wire3,
     is_ge32_exec: Wire3,
     is_lo256: Wire3,
+    is_blind: Wire3,
     is_blind_gkr: Wire3,
     is_boot: Wire3,
     is_p2_io: Wire3,
@@ -967,9 +975,15 @@ struct CircuitRowCoords {
     pow2_sh_val: Wire3,
 }
 
-fn c_eval_row_coords_boot(b: &mut L1PlonkBuilder, x: &[Wire3], k: &Consts, use_p2: bool) -> CircuitRowCoords {
+fn c_eval_row_coords_boot(
+    b: &mut L1PlonkBuilder,
+    x: &[Wire3],
+    k: &Consts,
+    use_p2: bool,
+    is_zk: bool,
+) -> CircuitRowCoords {
     let l = x.len();
-    debug_assert_eq!(l, 13);
+    debug_assert_eq!(l, if is_zk { 12 } else { 13 });
     let one = b.one;
     let mut om_x = Vec::with_capacity(l);
     for i in 0..l {
@@ -979,6 +993,149 @@ fn c_eval_row_coords_boot(b: &mut L1PlonkBuilder, x: &[Wire3], k: &Consts, use_p
     for bit in 1..l {
         row_val = b.ef_fma(x[bit], k.pow2_small[bit], row_val);
     }
+
+    if is_zk {
+        // Stage 5 Full-ZK + P2 binary-aligned 4,096-row partition (`log_rows = 12`):
+        //   0..2,047     (b11=0):             EXEC (2,048 cycles)
+        //   2,048..2,559 (b11=1,b10=0,b9=0):  P2 (64 × 8 rows)
+        //   2,560..3,071 (b11=1,b10=0,b9=1):  B2 BLIND (256 GKR-blind + 256 scale-blind)
+        //   3,072..4,095 (b11=1,b10=1):       BOOT (256 × 4 perms = 512 ROM + 512 init)
+        let mut eq_lo5 = om_x[0];
+        for bit in 1..5 {
+            eq_lo5 = b.ef_mul(eq_lo5, om_x[bit]);
+        }
+        let mut eq_hi6_10 = om_x[6];
+        for bit in 7..10 {
+            eq_hi6_10 = b.ef_mul(eq_hi6_10, om_x[bit]);
+        }
+        let eq_hi6_11 = b.ef_mul(eq_hi6_10, om_x[10]);
+        let eq_hi6_12 = b.ef_mul(eq_hi6_11, om_x[11]);
+        let eq_lo5_hi6 = b.ef_mul(eq_lo5, eq_hi6_12);
+        let eq_zero = b.ef_mul(eq_lo5_hi6, om_x[5]);
+        let eq_row32 = b.ef_mul(eq_lo5_hi6, x[5]);
+
+        let is_exec = om_x[11];
+        let is_boot = b.ef_mul(x[11], x[10]);
+        let b11_om10 = b.ef_mul(x[11], om_x[10]);
+        let is_p2 = b.ef_mul(b11_om10, om_x[9]);
+        let is_blind = b.ef_mul(b11_om10, x[9]);
+        let is_blind_gkr = b.ef_mul(is_blind, om_x[8]);
+
+        let mut x_lo10 = x[0];
+        for bit in 1..10 {
+            x_lo10 = b.ef_mul(x_lo10, x[bit]);
+        }
+        let x_lo11 = b.ef_mul(x_lo10, x[10]);
+        let eq_last_exec = b.ef_mul(is_exec, x_lo11); // eq(x, 2047)
+        let is_exec_trans = b.ef_sub(is_exec, eq_last_exec);
+
+        let eq_lo6 = b.ef_mul(eq_lo5, om_x[5]);
+        let eq_lo10 = b.ef_mul(eq_lo6, eq_hi6_10);
+        let eq_first_boot = b.ef_mul(is_boot, eq_lo10); // eq(x, 3072)
+        let eq_last_boot = b.ef_mul(is_boot, x_lo10); // eq(x, 4095)
+
+        let is_boot_nx1 = b.ef_mul(is_boot, om_x[1]);
+        let is_boot_x1 = b.ef_mul(is_boot, x[1]);
+        let b_s0 = b.ef_mul(is_boot_nx1, om_x[0]);
+        let b_s1 = b.ef_mul(is_boot_nx1, x[0]);
+        let b_s2 = b.ef_mul(is_boot_x1, om_x[0]);
+
+        let is_p2_perm = b.ef_mul(is_p2, om_x[2]);
+        let is_p2_io = b.ef_mul(is_p2, x[2]);
+        let p2p_nx1 = b.ef_mul(is_p2_perm, om_x[1]);
+        let p2p_x1 = b.ef_mul(is_p2_perm, x[1]);
+        let p2_s0 = b.ef_mul(p2p_nx1, om_x[0]);
+        let p2_s3 = b.ef_mul(p2p_x1, x[0]);
+        let p2io_nx1 = b.ef_mul(is_p2_io, om_x[1]);
+        let p2io_x1 = b.ef_mul(is_p2_io, x[1]);
+        let p2_io_0 = b.ef_mul(p2io_nx1, om_x[0]);
+        let p2_s7 = b.ef_mul(p2io_x1, x[0]);
+        let is_p2_io_trans = b.ef_sub(is_p2_io, p2_s7);
+
+        // CRITIC FIX 1: dm_act = is_boot + is_p2_perm = x[11]*(x[10] + (1-x[10])*(1-x[9])*(1-x[2]))
+        let dm_act = b.ef_add(is_boot, is_p2_perm);
+        let dm_nx1 = b.ef_mul(dm_act, om_x[1]);
+        let dm_x1 = b.ef_mul(dm_act, x[1]);
+        let dm_s0 = b.ef_mul(dm_nx1, om_x[0]);
+        let dm_s1 = b.ef_mul(dm_nx1, x[0]);
+        let dm_s2 = b.ef_mul(dm_x1, om_x[0]);
+
+        let low_g = b.ef_fma(x[1], k.f2, x[0]);
+        let x2_4 = b.ef_mul(x[2], k.f4);
+        let rv_m_x2 = b.ef_sub(row_val, x2_4);
+        let block_base = b.ef_sub(rv_m_x2, low_g);
+        let io_pair_base = b.ef_add(rv_m_x2, low_g);
+
+        let is_lo32 = b.ef_mul(om_x[5], eq_hi6_12);
+        let is_ge32_exec = b.ef_sub(is_exec, is_lo32);
+        let mut is_lo256 = om_x[8];
+        for bit in 9..l {
+            is_lo256 = b.ef_mul(is_lo256, om_x[bit]);
+        }
+
+        let mut b4_val = x[0];
+        let mut a4_val = x[4];
+        let mut xor4_val = b.zero;
+        for bit in 0..4 {
+            let w = k.pow2_small[bit];
+            let xb = x[bit];
+            let xa = x[bit + 4];
+            if bit > 0 {
+                b4_val = b.ef_fma(xb, w, b4_val);
+                a4_val = b.ef_fma(xa, w, a4_val);
+            }
+            let two_xb_m1 = b.ef_fma(xb, k.f2, b.neg_one);
+            let one_m_2xb = b.ef_neg(two_xb_m1);
+            let xab = b.ef_fma(xa, one_m_2xb, xb);
+            xor4_val = if bit == 0 { xab } else { b.ef_fma(xab, w, xor4_val) };
+        }
+        let mut pow2_sh_val = one;
+        for bit in 0..5 {
+            let mult_m1 = b.ef_sub(k.pow2_pow2[bit], one);
+            let fac = b.ef_fma(x[bit], mult_m1, one);
+            pow2_sh_val = if bit == 0 { fac } else { b.ef_mul(pow2_sh_val, fac) };
+        }
+
+        return CircuitRowCoords {
+            x0: x[0],
+            x1: x[1],
+            x2: x[2],
+            x12: x[11], // top row bit for 4,096-row partition!
+            row_val,
+            eq_zero,
+            eq_last_exec,
+            is_exec,
+            is_exec_trans,
+            is_lo32,
+            is_ge32_exec,
+            is_lo256,
+            is_blind,
+            is_blind_gkr,
+            is_boot,
+            is_p2_io,
+            p2_s0,
+            p2_s3,
+            p2_io_0,
+            is_p2_io_trans,
+            dm_act,
+            dm_s0,
+            dm_s1,
+            dm_s2,
+            block_base,
+            io_pair_base,
+            eq_row32,
+            eq_first_boot,
+            eq_last_boot,
+            b_s0,
+            b_s1,
+            b_s2,
+            a4_val,
+            b4_val,
+            xor4_val,
+            pow2_sh_val,
+        };
+    }
+
     // Share prefix products for eq_zero, eq_row32, eq_first_boot!
     let mut eq_lo5 = om_x[0];
     for bit in 1..5 {
@@ -1187,6 +1344,7 @@ fn c_eval_row_coords_boot(b: &mut L1PlonkBuilder, x: &[Wire3], k: &Consts, use_p
         is_lo32,
         is_ge32_exec,
         is_lo256,
+        is_blind: b.zero,
         is_blind_gkr,
         is_boot,
         is_p2_io,
@@ -1251,6 +1409,7 @@ fn c_eval_rv32im_air_l0b_boot(
     alpha_air: Wire3,
     k: &Consts,
     use_p2: bool,
+    is_zk: bool,
 ) -> Wire3 {
     let one = b.one;
     let pc = col[C_PC];
@@ -2068,6 +2227,33 @@ fn c_eval_rv32im_air_l0b_boot(
         let recon_sout = b.ef_fma(b_word, k.pow2_32, a_word);
         let eq_sout = b.ef_sub(s_out_sel, recon_sout);
         c.push(b.ef_mul(p2_io_act, eq_sout));
+
+        // 13. Stage 5 4-Quadrant B2 Blinding Pair A/B/C Linear Equality Guards (`is_blind_gkr`, deg <= 2, ZERO cost when !is_zk!)
+        if is_zk {
+            let bg = rc.is_blind_gkr;
+            // Pair A (TAG_ROM): col[37..40] == col[33..36]
+            let d_a0 = b.ef_sub(col[37], col[33]);
+            let d_a1 = b.ef_sub(col[38], col[34]);
+            let d_a2 = b.ef_sub(col[39], col[35]);
+            c.push(b.ef_mul(bg, d_a0));
+            c.push(b.ef_mul(bg, d_a1));
+            c.push(b.ef_mul(bg, d_a2));
+            // Pair B (TAG_RAM): col[44] == col[9], col[50] == col[22], col[51] == col[20]
+            let d_b0 = b.ef_sub(col[44], col[9]);
+            let d_b1 = b.ef_sub(col[50], col[22]);
+            let d_b2 = b.ef_sub(col[51], col[20]);
+            c.push(b.ef_mul(bg, d_b0));
+            c.push(b.ef_mul(bg, d_b1));
+            c.push(b.ef_mul(bg, d_b2));
+            // Pair C (TAG_RAM): col[47] == col[9] + 4, col[48] == col[21], col[23] == a_word
+            let c9_p4 = b.ef_add(col[9], k.f4);
+            let d_c0 = b.ef_sub(col[47], c9_p4);
+            let d_c1 = b.ef_sub(col[48], col[21]);
+            let d_c2 = b.ef_sub(col[23], a_word);
+            c.push(b.ef_mul(bg, d_c0));
+            c.push(b.ef_mul(bg, d_c1));
+            c.push(b.ef_mul(bg, d_c2));
+        }
     } else {
         for j in 0..T {
             let p0 = b.ef_mul(dm_s1, col[32 + j]);
@@ -2086,7 +2272,7 @@ fn c_eval_rv32im_air_l0b_boot(
     c_eval_poly_horner(b, &c, alpha_air)
 }
 
-/// Complete 64-fraction GKR-LogUp leaf (`use_boot_hash = true`, optional `use_p2`!).
+/// Complete 64-fraction GKR-LogUp leaf (`use_boot_hash = true`, optional `use_p2` and Stage 5 `is_zk` 4-quadrant blinding!).
 fn c_eval_rv32im_leaf_l0b_boot(
     b: &mut L1PlonkBuilder,
     rc: &CircuitRowCoords,
@@ -2099,6 +2285,7 @@ fn c_eval_rv32im_leaf_l0b_boot(
     lambda_lu: Wire3,
     k: &Consts,
     use_p2: bool,
+    is_zk: bool,
 ) -> Wire3 {
     let one = b.one;
     let ie = rc.is_exec;
@@ -2107,6 +2294,13 @@ fn c_eval_rv32im_leaf_l0b_boot(
     let act = b.ef_mul(ie, om_halted);
     let neg_act = b.ef_neg(act);
     let not_boot = b.ef_sub(one, rc.is_boot);
+    let (is_boot_or_blind, not_boot_or_blind) = if is_zk {
+        let ibb = b.ef_add(rc.is_boot, rc.is_blind);
+        let nbb = b.ef_sub(one, ibb);
+        (ibb, nbb)
+    } else {
+        (rc.is_boot, not_boot)
+    };
 
     let f_arith = col[C_F_ARITH];
     let f_ctrl = col[C_F_CTRL];
@@ -2212,6 +2406,10 @@ fn c_eval_rv32im_leaf_l0b_boot(
         let t0 = b.ef_mul(not_boot, d_exec);
         b.ef_fma(rc.is_boot, d_boot, t0)
     };
+    let mux_boot_or_blind_d = |b: &mut L1PlonkBuilder, d_exec: Wire3, d_boot: Wire3| -> Wire3 {
+        let t0 = b.ef_mul(not_boot_or_blind, d_exec);
+        b.ef_fma(is_boot_or_blind, d_boot, t0)
+    };
 
     let mut ps = [b.zero; N_GROUPS];
     let mut qs = [b.zero; N_GROUPS];
@@ -2287,20 +2485,29 @@ fn c_eval_rv32im_leaf_l0b_boot(
         b.ef_fma(x12, diff, v_exec)
     };
 
-    // G0: ROM fetch + boot ROM0 supply + Reg P1 read/write
+    // G0: ROM fetch + boot ROM0 supply (+ Pair A Q0 `+is_blind_gkr`) + Reg P1 read/write
     let d_g0_0 = d_fp4(b, k.tag_rom, col[C_PC], ctl_reg, col[C_IMM]);
     let d_g0_1 = d_fp4(b, k.tag_rom, col[33], col[34], col[35]);
     let d_g0_2 = d_fp4(b, k.tag_reg, col[C_RS1], col[C_RS1_VAL], col[C_TS1]);
     let d_g0_3 = d_fp4(b, k.tag_reg, col[C_RS1], col[C_RS1_VAL], ts0);
-    let n_g0_1 = b.ef_mul(rc.b_s0, col[46]);
+    let n_g0_1 = if is_zk {
+        b.ef_fma(rc.b_s0, col[46], rc.is_blind_gkr)
+    } else {
+        b.ef_mul(rc.b_s0, col[46])
+    };
     (ps[0], qs[0]) = c_combine4(b, [neg_act, n_g0_1, neg_act, act], [d_g0_0, d_g0_1, d_g0_2, d_g0_3]);
 
-    // G1
+    // G1 (+ Pair C Q0 `+is_blind_gkr` on slot 3)
     let d_g1_0 = d_fp4(b, k.tag_reg, col[C_RS2], rs2_val_eff, col[C_TS2]);
     let d_g1_1 = d_fp4(b, k.tag_reg, col[C_RD], col[C_OLD_RD], col[C_TSD]);
     let d_g1_2 = d_fp4(b, k.tag_reg, col[C_RD], col[C_NEW_RD], ts2);
     let d_g1_3 = d_fp4(b, k.tag_ram, col[C_V0], a_word, col[C_V0 + 1]);
-    (ps[1], qs[1]) = c_combine4(b, [neg_act, neg_act, act, neg_act_mem], [d_g1_0, d_g1_1, d_g1_2, d_g1_3]);
+    let n_g1_3 = if is_zk {
+        b.ef_add(neg_act_mem, rc.is_blind_gkr)
+    } else {
+        neg_act_mem
+    };
+    (ps[1], qs[1]) = c_combine4(b, [neg_act, neg_act, act, n_g1_3], [d_g1_0, d_g1_1, d_g1_2, d_g1_3]);
 
     // G2
     let d_g2_0 = d_fp4(b, k.tag_reg, col[C_RS2], rs2_val_eff, ts1);
@@ -2356,11 +2563,16 @@ fn c_eval_rv32im_leaf_l0b_boot(
     let d_g5_3 = d_u8(b, dt1_lo);
     (ps[5], qs[5]) = c_combine4(b, [n_g5_0, n_g5_1, n_g5_2, neg_act], [d_g5_0, d_g5_1, d_g5_2, d_g5_3]);
 
-    // G6: slot 0 muxed with boot ROM1 supply (+b_s0 * col[47])
-    let g6_n0 = b.ef_fma(rc.b_s0, col[47], neg_act);
+    // G6: slot 0 muxed with boot ROM1 supply (+b_s0 * col[47] - is_blind_gkr for Pair A Q1)
+    let g6_n0_base = b.ef_fma(rc.b_s0, col[47], neg_act);
+    let g6_n0 = if is_zk { b.ef_sub(g6_n0_base, rc.is_blind_gkr) } else { g6_n0_base };
     let d_g6_exec = d_u8(b, col[C_DT1_HI]);
     let d_g6_boot = d_fp4(b, k.tag_rom, col[37], col[38], col[39]);
-    let g6_d0 = mux_boot_d(b, d_g6_exec, d_g6_boot);
+    let g6_d0 = if is_zk {
+        mux_boot_or_blind_d(b, d_g6_exec, d_g6_boot)
+    } else {
+        mux_boot_d(b, d_g6_exec, d_g6_boot)
+    };
     let neg_act_p2 = if use_p2 { b.ef_sub(neg_act, p2_io_act) } else { neg_act };
     if use_p2 {
         let v1 = mux12(b, dt2_lo, r_dt_lo[0]);
@@ -2411,11 +2623,16 @@ fn c_eval_rv32im_leaf_l0b_boot(
     let d9 = [g9_d0, d_u8(b, col[C_B0 + 1]), d_u8(b, col[C_B0 + 2]), d_u8(b, col[C_B0 + 3])];
     (ps[9], qs[9]) = c_combine4(b, [g9_n0, neg_act_p2, neg_act_p2, neg_act_p2], d9);
 
-    // G10: slot 0 muxed with boot Init1 RAM final (-b_s0 * col[43])
-    let g10_n0 = b.ef_sub(neg_act, bs0_i1);
+    // G10: slot 0 muxed with boot Init1 RAM final (-b_s0 * col[43] + is_blind_gkr for Pair B Q2)
+    let g10_n0_base = b.ef_sub(neg_act, bs0_i1);
+    let g10_n0 = if is_zk { b.ef_add(g10_n0_base, rc.is_blind_gkr) } else { g10_n0_base };
     let d_g10_exec = d_u8(b, col[C_R0]);
     let d_g10_boot = d_fp4(b, k.tag_ram, col[44], col[50], col[51]);
-    let g10_d0 = mux_boot_d(b, d_g10_exec, d_g10_boot);
+    let g10_d0 = if is_zk {
+        mux_boot_or_blind_d(b, d_g10_exec, d_g10_boot)
+    } else {
+        mux_boot_d(b, d_g10_exec, d_g10_boot)
+    };
     let d10 = [g10_d0, d_u8(b, col[C_R0 + 1]), d_u8(b, col[C_R0 + 2]), d_u8(b, col[C_R0 + 3])];
     (ps[10], qs[10]) = c_combine4(b, [g10_n0, neg_act, neg_act, neg_act], d10);
 
@@ -2496,7 +2713,9 @@ fn c_eval_rv32im_leaf_l0b_boot(
         let d_wc1 = d_fp4(b, k.tag_ram, out_p4, col[23], col[21]);
         let d_wp0 = d_fp4(b, k.tag_ram, col[9], a_word, ts_w_io);
         let d_wp1 = d_fp4(b, k.tag_ram, out_p4, b_word, ts_w_io);
-        let n15_1 = b.ef_sub(act_a_msb, p2_io_act);
+        let n15_0 = if is_zk { b.ef_sub(rsn_p2, rc.is_blind_gkr) } else { rsn_p2 };
+        let n15_1_base = b.ef_sub(act_a_msb, p2_io_act);
+        let n15_1 = if is_zk { b.ef_sub(n15_1_base, rc.is_blind_gkr) } else { n15_1_base };
         let n15_2 = b.ef_add(act_b_msb, p2_io_act);
         let d15_0_exec = d_u8(b, col[C_RAM_STEP_HI]);
         let d15_1_exec = d_u8(b, a_lo7_x2);
@@ -2507,7 +2726,7 @@ fn c_eval_rv32im_leaf_l0b_boot(
             mux12(b, d15_2_exec, d_wp0),
             d_wp1,
         ];
-        (ps[15], qs[15]) = c_combine4(b, [rsn_p2, n15_1, n15_2, p2_io_act], d15);
+        (ps[15], qs[15]) = c_combine4(b, [n15_0, n15_1, n15_2, p2_io_act], d15);
     } else {
         (ps[12], qs[12]) = c_combine4(b, [nb; 4], d12_exec);
 
@@ -2914,6 +3133,208 @@ fn c_eval_w0_l0b_boot(
     b.ef_fma(eta, t_wit2, t_wit1)
 }
 
+/// Stage 5 `4+4+4` Block-Aligned Factored `eval_w0_rv32im` for `L0B_M19_ZK_P2` (`m0 = 19`, `log_rows = 12`):
+/// - `X_0 = 0` (`z[0] = 0`): `z[1..7] = col[0..6]`, `z[7..19] = row[0..12]`
+/// - `X_0 = 1` (`z[0] = 1`): `addr = 1 | (lane << 1) | (0 << 3) | (d << 7) | (loc << 11) | (blk << 15)`
+///   * `blk = 0`: ZC (nv=12, deg=9), `blk = 1`: SH (nv=12, deg=2),
+///   * `blk = 2..=7`: GKR4 internal layers 1..=6 (loc=0 deg=9, loc=1..nv deg=5), `blk = 8`: GKR4 leaf layer 7 (deg=5),
+///   * `blk = 9`: Libra §4.3 child masks `m_k[0..8]` (loc=k ∈ 0..6, d=c ∈ 0..8), subtracted from `blk = 3..=8`!
+fn c_eval_w0_rv32im_zk(
+    b: &mut L1PlonkBuilder,
+    z: &[Wire3],
+    r_zc: &[Wire3],
+    r_sh: &[Wire3],
+    gkr_r_scs: &[Vec<Wire3>],
+    gkr_s_ws: &[[Wire3; 4]],
+    gkr_lambdas: &[Wire3],
+    gamma_col: Wire3,
+    beta_sh: Wire3,
+    eta: Wire3,
+    k: &Consts,
+) -> Wire3 {
+    let one = b.one;
+    debug_assert_eq!(z.len(), 19);
+    debug_assert_eq!(r_zc.len(), 12);
+    debug_assert_eq!(r_sh.len(), 12);
+    debug_assert_eq!(gkr_r_scs.len(), 7);
+    debug_assert_eq!(gkr_s_ws.len(), 6);
+    debug_assert_eq!(gkr_lambdas.len(), 7);
+
+    let z_col = &z[1..7];
+    let z_row = &z[7..19];
+
+    // 1. Witness half (`X_0 = 0`): exact same column weights as `c_eval_w0_l0b_boot`
+    let mut col_w_gamma = one;
+    let mut gp = gamma_col;
+    for bit in 0..6 {
+        let zb = z_col[bit];
+        let gp_m1 = b.ef_sub(gp, one);
+        let fac = b.ef_fma(zb, gp_m1, one);
+        col_w_gamma = if bit == 0 { fac } else { b.ef_mul(col_w_gamma, fac) };
+        if bit < 5 {
+            gp = b.ef_mul(gp, gp);
+        }
+    }
+    let om_z5 = b.ef_sub(one, z_col[4]); // 1 - z[5]
+    let om_z6 = b.ef_sub(one, z_col[5]); // 1 - z[6]
+    let om_z56 = b.ef_mul(om_z5, om_z6);
+    let mut lo16 = om_z56;
+    let mut bp = beta_sh;
+    let mut p0_b = one;
+    for bit in 0..4 {
+        let zb = z_col[bit];
+        let bp_m1 = b.ef_sub(bp, one);
+        let fac = b.ef_fma(zb, bp_m1, one);
+        if bit == 0 {
+            p0_b = fac;
+        }
+        lo16 = b.ef_mul(lo16, fac);
+        bp = b.ef_mul(bp, bp);
+    }
+    let z54 = b.ef_mul(z_col[5], z_col[4]);
+    let z32 = b.ef_mul(z_col[3], z_col[2]);
+    let z5432 = b.ef_mul(z54, z32);
+    let om_z2 = b.ef_sub(one, z_col[1]); // 1 - z[2]
+    let h_a = b.ef_mul(z5432, om_z2);
+    let h_b = b.ef_mul(h_a, bp);
+    let col_w_beta = b.ef_fma(h_b, p0_b, lo16);
+
+    let two_zrow_m1: Vec<Wire3> = z_row.iter().map(|&zi| b.ef_fma(zi, k.f2, b.neg_one)).collect();
+    let om_zrow: Vec<Wire3> = z_row.iter().map(|&zi| b.ef_sub(one, zi)).collect();
+    let eq_r_z = c_eval_eq_precomp(b, &two_zrow_m1, &om_zrow, r_zc);
+    let eq_rp_z = c_eval_eq_precomp(b, &two_zrow_m1, &om_zrow, r_sh);
+    let t_wit1 = b.ef_mul(eq_r_z, col_w_gamma);
+    let t_wit2 = b.ef_mul(eq_rp_z, col_w_beta);
+    let wit_inner = b.ef_fma(eta, t_wit2, t_wit1);
+    let om_z0 = b.ef_sub(one, z[0]);
+    let wit_part = b.ef_mul(om_z0, wit_inner);
+
+    // 2. Factored `4+4+4` Libra half (`X_0 = 1`):
+    let om_z1 = b.ef_sub(one, z[1]);
+    let l0 = b.ef_mul(om_z1, om_z2);
+    let l1 = b.ef_mul(z[1], om_z2);
+    let l2 = b.ef_mul(om_z1, z[2]);
+    let lane_01 = b.ef_fma(b.ef_x, l1, l0);
+    let lane_w = b.ef_fma(b.ef_x2, l2, lane_01);
+
+    let om_z3 = b.ef_sub(one, z[3]);
+    let om_z4 = b.ef_sub(one, z[4]);
+    let om_z34 = b.ef_mul(om_z3, om_z4);
+    let mid_zero = b.ef_mul(om_z34, om_z56);
+    let z0_mid = b.ef_mul(z[0], mid_zero);
+    let mask_prefix = b.ef_mul(z0_mid, lane_w);
+
+    let eq_deg = c_build_eq_table(b, &z[7..11], 10);
+    let eq_loc = c_build_eq_table(b, &z[11..15], 14);
+    let eq_blk = c_build_eq_table(b, &z[15..19], 10);
+
+    let eq_c0 = b.ef_mul(eq_loc[0], eq_deg[0]);
+    let s_deg_2 = b.ef_add(eq_deg[1], eq_deg[2]);
+    let s_deg_3 = b.ef_add(s_deg_2, eq_deg[3]);
+    let s_deg_4 = b.ef_add(s_deg_3, eq_deg[4]);
+    let s_deg_5 = b.ef_add(s_deg_4, eq_deg[5]);
+    let s_deg_67 = b.ef_add(eq_deg[6], eq_deg[7]);
+    let s_deg_89 = b.ef_add(eq_deg[8], eq_deg[9]);
+    let s_deg_69 = b.ef_add(s_deg_67, s_deg_89);
+    let s_deg_9 = b.ef_add(s_deg_5, s_deg_69);
+    let eq_loc0_s69 = b.ef_mul(eq_loc[0], s_deg_69);
+
+    // Prefix sums s_loc[nv] for nv = 1..=14
+    let mut s_loc = vec![b.zero; 15];
+    s_loc[1] = eq_loc[0];
+    for i in 1..14 {
+        s_loc[i + 1] = b.ef_add(s_loc[i], eq_loc[i]);
+    }
+
+    let eval_p_deg = |b: &mut L1PlonkBuilder, rv: Wire3, deg: usize| -> Wire3 {
+        let mut acc = eq_deg[deg];
+        for d in (1..deg).rev() {
+            acc = b.ef_fma(acc, rv, eq_deg[d]);
+        }
+        b.ef_mul(acc, rv)
+    };
+
+    let eval_block = |b: &mut L1PlonkBuilder,
+                      r_vec: &[Wire3],
+                      deg: usize,
+                      s_deg_val: Wire3|
+     -> (Wire3, Wire3) {
+        let nv = r_vec.len();
+        let h_0 = b.ef_mul(eq_c0, k.pow2_small[nv]);
+        let sl_sd = b.ef_mul(s_loc[nv], s_deg_val);
+        let h_c = b.ef_fma(sl_sd, k.pow2_small[nv - 1], h_0);
+        let mut v_c = eq_c0;
+        for (loc, &rv) in r_vec.iter().enumerate() {
+            let p_deg = eval_p_deg(b, rv, deg);
+            v_c = b.ef_fma(eq_loc[loc], p_deg, v_c);
+        }
+        (h_c, v_c)
+    };
+
+    let eval_block_r0_deg9 = |b: &mut L1PlonkBuilder, r_vec: &[Wire3]| -> (Wire3, Wire3) {
+        let nv = r_vec.len();
+        let h_0 = b.ef_mul(eq_c0, k.pow2_small[nv]);
+        let sl_sd = b.ef_fma(s_loc[nv], s_deg_5, eq_loc0_s69);
+        let h_c = b.ef_fma(sl_sd, k.pow2_small[nv - 1], h_0);
+        let p0 = eval_p_deg(b, r_vec[0], GKR4_DEG_MASKED_R0);
+        let mut v_c = b.ef_fma(eq_loc[0], p0, eq_c0);
+        for loc in 1..nv {
+            let p_deg = eval_p_deg(b, r_vec[loc], GKR4_DEG);
+            v_c = b.ef_fma(eq_loc[loc], p_deg, v_c);
+        }
+        (h_c, v_c)
+    };
+
+    let mut blk_terms = [b.zero; 9];
+    let (h0, v0) = eval_block(b, r_zc, DEG_ZC_BOOT, s_deg_9);
+    let hv0 = b.ef_fma(eta, v0, h0);
+    blk_terms[0] = b.ef_mul(eq_blk[0], hv0);
+
+    let (h1, v1) = eval_block(b, r_sh, 2, s_deg_2);
+    let hv1 = b.ef_fma(eta, v1, h1);
+    blk_terms[1] = b.ef_mul(eq_blk[1], hv1);
+
+    for layer_idx in 0..7 {
+        let (hk, vk) = if layer_idx < 6 {
+            eval_block_r0_deg9(b, &gkr_r_scs[layer_idx])
+        } else {
+            eval_block(b, &gkr_r_scs[layer_idx], GKR4_DEG, s_deg_5)
+        };
+        let hvk = b.ef_fma(eta, vk, hk);
+        let mut term = b.ef_mul(eq_blk[2 + layer_idx], hvk);
+        if layer_idx >= 1 {
+            // Subtract Libra §4.3 `blk=9` child-mask handoff `M_lin_{prev}` from `h_pad_{layer_idx}`!
+            let prev = layer_idx - 1;
+            let r0_prev = gkr_r_scs[prev][0];
+            let om_r0 = b.ef_sub(one, r0_prev);
+            let delta_prev = b.ef_mul(r0_prev, om_r0);
+            let [w00, w10, w01, w11] = gkr_s_ws[prev];
+            let ep0 = b.ef_mul(w00, eq_deg[0]);
+            let ep1 = b.ef_fma(w10, eq_deg[2], ep0);
+            let ep2 = b.ef_fma(w01, eq_deg[4], ep1);
+            let e_p = b.ef_fma(w11, eq_deg[6], ep2);
+            let eq0 = b.ef_mul(w00, eq_deg[1]);
+            let eq1 = b.ef_fma(w10, eq_deg[3], eq0);
+            let eq2 = b.ef_fma(w01, eq_deg[5], eq1);
+            let e_q = b.ef_fma(w11, eq_deg[7], eq2);
+            let e_comb = b.ef_fma(gkr_lambdas[layer_idx], e_q, e_p);
+            let b9_loc = b.ef_mul(eq_blk[9], eq_loc[prev]);
+            let b9_d = b.ef_mul(b9_loc, delta_prev);
+            let m_term = b.ef_mul(b9_d, e_comb);
+            term = b.ef_sub(term, m_term);
+        }
+        blk_terms[2 + layer_idx] = term;
+    }
+
+    let eta2 = b.ef_mul(eta, eta);
+    let mut mask_acc = blk_terms[8];
+    for blk in (0..8).rev() {
+        mask_acc = b.ef_fma(mask_acc, eta2, blk_terms[blk]);
+    }
+    let mask_scaled = b.ef_mul(mask_acc, eta2);
+    b.ef_fma(mask_prefix, mask_scaled, wit_part)
+}
+
 // ========================================================================= Top-Level `L0B_1TREE_LB9_2R -> L1_PLONK_32K` Compiler
 
 #[derive(Clone, Debug)]
@@ -2936,9 +3357,12 @@ pub fn build_l0b_l1_plonk_trace(
     cfg: &InnerWhirConfig,
 ) -> Result<(L1PlonkTrace, L0bL1Breakdown), String> {
     let profile = cfg.profile;
-    if profile != InnerProfile::L0B_1TREE_LB9_2R && profile != InnerProfile::L0B_1TREE_P2 {
+    if profile != InnerProfile::L0B_1TREE_LB9_2R
+        && profile != InnerProfile::L0B_1TREE_P2
+        && profile != InnerProfile::L0B_M19_ZK_P2
+    {
         return Err(format!(
-            "L1_PLONK_32K L0b compiler requires L0B_1TREE_LB9_2R or L0B_1TREE_P2, got {}",
+            "L1_PLONK_32K L0b compiler requires L0B_1TREE_LB9_2R, L0B_1TREE_P2, or L0B_M19_ZK_P2, got {}",
             profile.name
         ));
     }
@@ -2946,6 +3370,7 @@ pub fn build_l0b_l1_plonk_trace(
         return Err("L0B_1TREE config/stmt mismatch".into());
     }
     let use_p2 = profile.use_p2;
+    let is_zk = profile.is_zk();
     if proof.fold_pow_bits != cfg.fold_pow || proof.query_pow_bits != cfg.query_pow {
         return Err("L0B_1TREE_LB9_2R proof PoW config mismatch".into());
     }
@@ -2958,8 +3383,8 @@ pub fn build_l0b_l1_plonk_trace(
         .as_ref()
         .ok_or("missing next_eval_boot_hi")?;
 
-    let log_rows = profile.log_rows; // 13
-    let gkr_layers = profile.gkr4_layers(); // 8
+    let log_rows = profile.log_rows; // 13 (3B/3B-P2) or 12 (Stage 5 ZK)
+    let gkr_layers = profile.gkr4_layers(); // 8 (3B/3B-P2) or 7 (Stage 5 ZK)
     let geoms = profile.round_geoms();
 
     let pub_stmt = PubStmtBytes::from_statement(stmt);
@@ -2977,9 +3402,10 @@ pub fn build_l0b_l1_plonk_trace(
     let pc_init_w = pub_w[5];
 
     // Unpack `exit_code` (u32: 11 + 11 + 10 bits), `elf_max_addr` (< 2^32: 11 + 11 + 10 bits),
-    // `n_elf_init` (<= 1,024 via MODE_U11), AND split `ctx[0..4]` (< 2^56: 32b lo + 24b hi)!
-    if proof.n_elf_init > 1024 {
-        return Err(format!("n_elf_init {} > 1024", proof.n_elf_init));
+    // `n_elf_init` (<= max_init via MODE_U11: 1,024 for 3B/3B-P2, 512 for Stage 5 ZK), AND split `ctx[0..4]`!
+    let max_init = profile.max_init() as u32;
+    if host_checks() && proof.n_elf_init > max_init {
+        return Err(format!("n_elf_init {} > {}", proof.n_elf_init, max_init));
     }
     let ec0 = b.witness_u11((pub_stmt.exit_code as u64) & 0x7ff);
     let ec1 = b.witness_u11(((pub_stmt.exit_code as u64) >> 11) & 0x7ff);
@@ -3009,7 +3435,7 @@ pub fn build_l0b_l1_plonk_trace(
     let ema2_rem = b.ef_sub(k.f1023, ema2);
     let ema_lo = b.ef_fma(ema1, k.pow2_11, ema0);
     let elf_max_addr_w = b.ef_fma(ema2, k.pow2_22, ema_lo);
-    let nei_rem = b.ef_sub(k.f1024, n_elf_init_w);
+    let nei_rem = b.ef_sub(if is_zk { k.f512 } else { k.f1024 }, n_elf_init_w);
 
     let mut ctx_words_w = [b.zero; 8];
     let mut ctx_rems = Vec::with_capacity(11);
@@ -3190,45 +3616,136 @@ pub fn build_l0b_l1_plonk_trace(
     tr.absorb_digest(&mut b, rt0_a, rt0_b);
     tr.absorb_fs(&mut b, &[elf_max_addr_w, n_elf_init_w]);
 
-    // 1. 8-layer 4-ary GKR-LogUp (Non-ZK verifiable compute)
+    // 1. 4-ary GKR-LogUp (`8`-layer 2-ary root Non-ZK for 3B/3B-P2; `7`-layer 4-ary root + Libra ZK for Stage 5!)
     let gamma_lu = tr.squeeze_ef(&mut b, true);
     let beta_lu = tr.squeeze_ef(&mut b, true);
 
-    let gkr_root_ws = witness_efs_promoted(
-        &mut b,
-        &[proof.gkr4.pl0, proof.gkr4.ql0, proof.gkr4.pr0, proof.gkr4.qr0, proof.gkr4.inv_den0],
-    );
-    let (pl0, ql0, pr0, qr0, inv_den0) = (
-        gkr_root_ws[0], gkr_root_ws[1], gkr_root_ws[2], gkr_root_ws[3], gkr_root_ws[4],
-    );
-    let pl0_qr0 = b.ef_mul(pl0, qr0);
-    b.assert_ef_fma_eq(pr0, ql0, pl0_qr0, b.zero);
-    let den0 = b.ef_mul(ql0, qr0);
-    b.assert_ef_fma_eq(den0, inv_den0, b.zero, b.one);
+    // Pre-batch all 18 Libra mask wires `[h_zc, v_g_zc, h_sh, v_g_sh, h_gkr[0..7], v_gkr[0..7]]` when `is_zk`
+    // (saves ~13 rows vs individual `witness_ef` calls; zero rows when `!is_zk`!).
+    let (h_zc_w, v_g_zc_w, h_sh_w, v_g_sh_w, gkr_h_ws, gkr_v_ws) = if is_zk {
+        let mut libra_vals = Vec::with_capacity(4 + 2 * gkr_layers);
+        libra_vals.push(proof.h_zc);
+        libra_vals.push(proof.v_g_zc);
+        libra_vals.push(proof.h_sh);
+        libra_vals.push(proof.v_g_sh);
+        for l_idx in 0..gkr_layers {
+            libra_vals.push(proof.gkr4.layers[l_idx].h_mask.ok_or("missing gkr h_mask")?);
+        }
+        for l_idx in 0..gkr_layers {
+            libra_vals.push(proof.gkr4.layers[l_idx].v_mask.ok_or("missing gkr v_mask")?);
+        }
+        let ws = witness_efs_promoted(&mut b, &libra_vals);
+        (
+            ws[0],
+            ws[1],
+            ws[2],
+            ws[3],
+            ws[4..4 + gkr_layers].to_vec(),
+            ws[4 + gkr_layers..4 + 2 * gkr_layers].to_vec(),
+        )
+    } else {
+        (b.zero, b.zero, b.zero, b.zero, Vec::new(), Vec::new())
+    };
 
-    tr.absorb_efs(&mut b, &[pl0, ql0, pr0, qr0]);
-    let s0_0 = tr.squeeze_ef(&mut b, true);
-    let mut gkr_lambda = tr.squeeze_ef(&mut b, true);
+    let (mut r_cur, mut p_cur, mut q_cur, mut gkr_lambda) = if is_zk {
+        // Stage 5: Even `LOG_LEAVES = 16` (`root_is_4 = true`): 4 root children `[p0,q0..p3,q3]` + `inv_den0`
+        let r4 = proof.gkr4.root4.ok_or("missing gkr4 root4")?;
+        let root_ws = witness_efs_promoted(
+            &mut b,
+            &[
+                proof.gkr4.pl0, proof.gkr4.ql0, proof.gkr4.pr0, proof.gkr4.qr0,
+                r4[0], r4[1], r4[2], r4[3], proof.gkr4.inv_den0,
+            ],
+        );
+        let (p0, q0, p1, q1, p2, q2, p3, q3, inv_den0) = (
+            root_ws[0], root_ws[1], root_ws[2], root_ws[3],
+            root_ws[4], root_ws[5], root_ws[6], root_ws[7], root_ws[8],
+        );
+        let (p_root, q_root) = c_combine4(&mut b, [p0, p1, p2, p3], [q0, q1, q2, q3]);
+        b.assert_eq(p_root, b.zero);
+        b.assert_ef_fma_eq(q_root, inv_den0, b.zero, b.one);
 
-    let mut r_cur = vec![s0_0];
-    let pr_m_pl = b.ef_sub(pr0, pl0);
-    let qr_m_ql = b.ef_sub(qr0, ql0);
-    let mut p_cur = b.ef_fma(s0_0, pr_m_pl, pl0);
-    let mut q_cur = b.ef_fma(s0_0, qr_m_ql, ql0);
+        tr.absorb_efs(&mut b, &[p0, q0, p1, q1, p2, q2, p3, q3]);
+        let s0_0 = tr.squeeze_ef(&mut b, true);
+        let s1_0 = tr.squeeze_ef(&mut b, true);
+        let lam = tr.squeeze_ef(&mut b, true);
+
+        let om0 = b.ef_sub(b.one, s0_0);
+        let om1 = b.ef_sub(b.one, s1_0);
+        let w00 = b.ef_mul(om0, om1);
+        let w10 = b.ef_mul(s0_0, om1);
+        let w01 = b.ef_mul(om0, s1_0);
+        let w11 = b.ef_mul(s0_0, s1_0);
+
+        let pc0 = b.ef_mul(w00, p0);
+        let pc1 = b.ef_fma(w10, p1, pc0);
+        let pc2 = b.ef_fma(w01, p2, pc1);
+        let pc = b.ef_fma(w11, p3, pc2);
+
+        let qc0 = b.ef_mul(w00, q0);
+        let qc1 = b.ef_fma(w10, q1, qc0);
+        let qc2 = b.ef_fma(w01, q2, qc1);
+        let qc = b.ef_fma(w11, q3, qc2);
+        (vec![s0_0, s1_0], pc, qc, lam)
+    } else {
+        let gkr_root_ws = witness_efs_promoted(
+            &mut b,
+            &[proof.gkr4.pl0, proof.gkr4.ql0, proof.gkr4.pr0, proof.gkr4.qr0, proof.gkr4.inv_den0],
+        );
+        let (pl0, ql0, pr0, qr0, inv_den0) = (
+            gkr_root_ws[0], gkr_root_ws[1], gkr_root_ws[2], gkr_root_ws[3], gkr_root_ws[4],
+        );
+        let pl0_qr0 = b.ef_mul(pl0, qr0);
+        b.assert_ef_fma_eq(pr0, ql0, pl0_qr0, b.zero);
+        let den0 = b.ef_mul(ql0, qr0);
+        b.assert_ef_fma_eq(den0, inv_den0, b.zero, b.one);
+
+        tr.absorb_efs(&mut b, &[pl0, ql0, pr0, qr0]);
+        let s0_0 = tr.squeeze_ef(&mut b, true);
+        let lam = tr.squeeze_ef(&mut b, true);
+
+        let pr_m_pl = b.ef_sub(pr0, pl0);
+        let qr_m_ql = b.ef_sub(qr0, ql0);
+        let pc = b.ef_fma(s0_0, pr_m_pl, pl0);
+        let qc = b.ef_fma(s0_0, qr_m_ql, ql0);
+        (vec![s0_0], pc, qc, lam)
+    };
     let mut gkr_claim = b.ef_fma(gkr_lambda, q_cur, p_cur);
+    let mut gkr_r_scs: Vec<Vec<Wire3>> = Vec::with_capacity(if is_zk { gkr_layers } else { 0 });
+    let mut gkr_s_ws: Vec<[Wire3; 4]> = Vec::with_capacity(if is_zk { gkr_layers - 1 } else { 0 });
+    let mut gkr_lambdas: Vec<Wire3> = Vec::with_capacity(if is_zk { gkr_layers } else { 0 });
 
     for layer_idx in 0..gkr_layers {
         let lp = &proof.gkr4.layers[layer_idx];
-        let n_vars = 2 * (layer_idx + 1) - 1;
+        let n_vars = if is_zk { 2 * (layer_idx + 1) } else { 2 * (layer_idx + 1) - 1 };
+        let mask_this_layer = is_zk && layer_idx + 1 < gkr_layers;
+        if is_zk {
+            gkr_lambdas.push(gkr_lambda);
+        }
 
-        let mut flat_sc: Vec<EF> = Vec::with_capacity(n_vars * GKR4_DEG);
+        if is_zk {
+            // Libra §4.3 Masked-Children ZK-GKR: both `g_k` and `m_{k-1}` are pre-committed in `rt0_in`,
+            // so NO `rho_k` multiplier is needed (`h_pad_k = H(g_k) - M_lin_{k-1}`, `claim += h_pad_k`)!
+            let hk = gkr_h_ws[layer_idx];
+            tr.absorb_ef(&mut b, hk);
+            gkr_claim = b.ef_add(gkr_claim, hk);
+        }
+
+        let mut flat_sc: Vec<EF> = Vec::with_capacity(n_vars * GKR4_DEG + if mask_this_layer { 4 } else { 0 });
         for round in 0..n_vars {
             flat_sc.extend_from_slice(&lp.sc_polys[round]);
+            if round == 0 && mask_this_layer {
+                let hi = lp.sc_r0_deg9_hi.ok_or("missing gkr4 sc_r0_deg9_hi")?;
+                flat_sc.extend_from_slice(&hi);
+            }
         }
         let sc_all = witness_efs_batch_fan2(&mut b, &flat_sc);
         let mut r_sc = Vec::with_capacity(n_vars);
+        let mut sc_off = 0usize;
         for round in 0..n_vars {
-            let send_ws = &sc_all[round * GKR4_DEG..(round + 1) * GKR4_DEG];
+            let deg_r = if round == 0 && mask_this_layer { GKR4_DEG_MASKED_R0 } else { GKR4_DEG };
+            let send_ws = &sc_all[sc_off..sc_off + deg_r];
+            sc_off += deg_r;
             tr.absorb_efs(&mut b, send_ws);
             let ri = tr.squeeze_ef(&mut b, true);
             r_sc.push(ri);
@@ -3239,9 +3756,16 @@ pub fn build_l0b_l1_plonk_trace(
         let (p_out, q_out) = c_combine4(&mut b, [ch[0], ch[2], ch[4], ch[6]], [ch[1], ch[3], ch[5], ch[7]]);
         let eq_v = c_eval_eq(&mut b, &r_cur, &r_sc, k.f2);
         let comb_pq = b.ef_fma(gkr_lambda, q_out, p_out);
-        b.assert_ef_fma_eq(eq_v, comb_pq, b.zero, gkr_claim);
+        if is_zk {
+            b.assert_ef_fma_eq(eq_v, comb_pq, gkr_v_ws[layer_idx], gkr_claim);
+        } else {
+            b.assert_ef_fma_eq(eq_v, comb_pq, b.zero, gkr_claim);
+        }
 
         tr.absorb_efs(&mut b, &ch);
+        if is_zk {
+            tr.absorb_ef(&mut b, gkr_v_ws[layer_idx]);
+        }
         let s0 = tr.squeeze_ef(&mut b, true);
         let s1 = tr.squeeze_ef(&mut b, true);
 
@@ -3250,6 +3774,9 @@ pub fn build_l0b_l1_plonk_trace(
         r_next.push(s1);
         r_next.extend_from_slice(&r_sc);
         r_cur = r_next;
+        if is_zk {
+            gkr_r_scs.push(r_sc);
+        }
 
         let om0 = b.ef_sub(b.one, s0);
         let om1 = b.ef_sub(b.one, s1);
@@ -3257,6 +3784,9 @@ pub fn build_l0b_l1_plonk_trace(
         let w10 = b.ef_mul(s0, om1);
         let w01 = b.ef_mul(om0, s1);
         let w11 = b.ef_mul(s0, s1);
+        if mask_this_layer {
+            gkr_s_ws.push([w00, w10, w01, w11]);
+        }
 
         let p0 = b.ef_mul(w00, ch[0]);
         let p1 = b.ef_fma(w10, ch[2], p0);
@@ -3278,7 +3808,10 @@ pub fn build_l0b_l1_plonk_trace(
     let p_leaf_gkr = p_cur;
     let q_leaf_gkr = q_cur;
 
-    // 2. 13-Round Deg-9 Zerocheck (Non-ZK `zk = false`)
+    // 2. Deg-9 Zerocheck (`13` rounds Non-ZK for 3B/3B-P2; `12` rounds Libra-masked ZK for Stage 5!)
+    if is_zk {
+        tr.absorb_ef(&mut b, h_zc_w);
+    }
     let alpha_air = tr.squeeze_ef(&mut b, true);
     let mut tau = Vec::with_capacity(log_rows);
     for _ in 0..log_rows {
@@ -3286,9 +3819,15 @@ pub fn build_l0b_l1_plonk_trace(
     }
     let lambda_lu = tr.squeeze_ef(&mut b, true);
     let kappa = tr.squeeze_ef(&mut b, true);
+    let rho_zc_opt = if is_zk { Some(tr.squeeze_ef(&mut b, true)) } else { None };
 
     let leaf_target = b.ef_fma(lambda_lu, q_leaf_gkr, p_leaf_gkr);
-    let mut zc_claim = b.ef_mul(kappa, leaf_target);
+    let mut zc_claim = if let Some(rho_zc) = rho_zc_opt {
+        let kl = b.ef_mul(kappa, leaf_target);
+        b.ef_fma(rho_zc, h_zc_w, kl)
+    } else {
+        b.ef_mul(kappa, leaf_target)
+    };
     let mut flat_zc = Vec::with_capacity(log_rows * DEG_ZC_BOOT);
     for round in 0..log_rows {
         flat_zc.extend_from_slice(&proof.zc_sc[round]);
@@ -3315,9 +3854,16 @@ pub fn build_l0b_l1_plonk_trace(
     let next_full: [Wire3; N_NEXT_BOOT] = witness_efs_promoted(&mut b, &next_full_vals).try_into().unwrap();
     tr.absorb_efs(&mut b, &col_eval);
     tr.absorb_efs(&mut b, &next_full);
+    if is_zk {
+        tr.absorb_ef(&mut b, v_g_zc_w);
+    }
 
-    // 3. 13-Round Deg-2 Shift Sumcheck (`18` shifted cols, Non-ZK `zk = false`!)
+    // 3. Deg-2 Shift Sumcheck (`18` shifted cols; Libra-masked when `is_zk`!)
+    if is_zk {
+        tr.absorb_ef(&mut b, h_sh_w);
+    }
     let beta_sh = tr.squeeze_ef(&mut b, true);
+    let rho_sh_opt = if is_zk { Some(tr.squeeze_ef(&mut b, true)) } else { None };
 
     let mut sigma_next = next_full[0];
     let mut bp = beta_sh;
@@ -3327,7 +3873,11 @@ pub fn build_l0b_l1_plonk_trace(
             bp = b.ef_mul(bp, beta_sh);
         }
     }
-    let mut sh_claim = sigma_next;
+    let mut sh_claim = if let Some(rho_sh) = rho_sh_opt {
+        b.ef_fma(rho_sh, h_sh_w, sigma_next)
+    } else {
+        sigma_next
+    };
     let mut flat_sh = Vec::with_capacity(log_rows * 2);
     for round in 0..log_rows {
         flat_sh.extend_from_slice(&proof.sh_sc[round]);
@@ -3344,10 +3894,18 @@ pub fn build_l0b_l1_plonk_trace(
     let sigma_shift_raw = b.witness_ef(proof.sigma_shift);
     let sigma_shift = b.promote(sigma_shift_raw);
     tr.absorb_ef(&mut b, sigma_shift);
+    if is_zk {
+        tr.absorb_ef(&mut b, v_g_sh_w);
+    }
     let t_shift_val = c_eval_shift_t(&mut b, &r_zc, &r_sh, k.f2);
-    b.assert_ef_fma_eq(t_shift_val, sigma_shift, b.zero, sh_claim);
+    if let Some(rho_sh) = rho_sh_opt {
+        let t_sh = b.ef_mul(t_shift_val, sigma_shift);
+        b.assert_ef_fma_eq(rho_sh, v_g_sh_w, t_sh, sh_claim);
+    } else {
+        b.assert_ef_fma_eq(t_shift_val, sigma_shift, b.zero, sh_claim);
+    }
 
-    // 4. Initial WHIR Claim (cols + shift, Non-ZK `zk = false`)
+    // 4. Initial WHIR Claim (cols + shift [+ all 18 Libra h_k/v_k terms when `is_zk` via Horner in `eta`!])
     let gamma_col = tr.squeeze_ef(&mut b, true);
     let eta = tr.squeeze_ef(&mut b, true);
 
@@ -3360,7 +3918,22 @@ pub fn build_l0b_l1_plonk_trace(
     for c in 1..N_COLS {
         sigma_loc = b.ef_fma(col_g[c], col_eval[c], sigma_loc);
     }
-    let mut whir_claim = b.ef_fma(eta, sigma_shift, sigma_loc);
+    let mut whir_claim = if is_zk {
+        let mut terms = Vec::with_capacity(2 + 4 + 2 * gkr_layers);
+        terms.push(sigma_loc);
+        terms.push(sigma_shift);
+        terms.push(h_zc_w);
+        terms.push(v_g_zc_w);
+        terms.push(h_sh_w);
+        terms.push(v_g_sh_w);
+        for l_idx in 0..gkr_layers {
+            terms.push(gkr_h_ws[l_idx]);
+            terms.push(gkr_v_ws[l_idx]);
+        }
+        c_eval_poly_horner(&mut b, &terms, eta)
+    } else {
+        b.ef_fma(eta, sigma_shift, sigma_loc)
+    };
 
     // 5. 2-Round WHIR Transcript Replay (`ood = [1]`, `fin_batch_t2 = true`!)
     let mut alphas: Vec<Vec<Wire3>> = Vec::with_capacity(2);
@@ -3438,7 +4011,7 @@ pub fn build_l0b_l1_plonk_trace(
     gp_lu[2] = b.ef_mul(gamma_lu, gamma_lu);
     gp_lu[3] = b.ef_mul(gp_lu[2], gamma_lu);
 
-    let rc = c_eval_row_coords_boot(&mut b, &r_zc, &k, use_p2);
+    let rc = c_eval_row_coords_boot(&mut b, &r_zc, &k, use_p2, is_zk);
     let is_elf_init = rc.eq_row32;
     let elf_init_addr = elf_max_addr_w;
     let is_extra_ram = b.ef_sub(rc.is_ge32_exec, rc.eq_row32);
@@ -3519,6 +4092,7 @@ pub fn build_l0b_l1_plonk_trace(
         alpha_air,
         &k,
         use_p2,
+        is_zk,
     );
     let leaf_eval = c_eval_rv32im_leaf_l0b_boot(
         &mut b,
@@ -3532,10 +4106,16 @@ pub fn build_l0b_l1_plonk_trace(
         lambda_lu,
         &k,
         use_p2,
+        is_zk,
     );
     let t_air = b.ef_mul(eq_tau_val, air_eval);
     let t_leaf = b.ef_mul(eq_lu_val, leaf_eval);
-    b.assert_ef_fma_eq(kappa, t_leaf, t_air, zc_claim);
+    if let Some(rho_zc) = rho_zc_opt {
+        let t_al = b.ef_fma(kappa, t_leaf, t_air);
+        b.assert_ef_fma_eq(rho_zc, v_g_zc_w, t_al, zc_claim);
+    } else {
+        b.assert_ef_fma_eq(kappa, t_leaf, t_air, zc_claim);
+    }
     let after_air_zc = b.used_rows();
 
     // ==================== PHASE 4: 2-Round WHIR Trees + `fin_sc`-Batched Tree 1 + `eval_w0_l0b_boot` ====================
@@ -3548,15 +4128,16 @@ pub fn build_l0b_l1_plonk_trace(
     let cap0_bp: Vec<Wire3> = (0..6).map(|i| b.ef_add(cap0_b[i], k.y_cap0[i])).collect();
     let cap1_bp: Vec<Wire3> = (0..8).map(|i| b.ef_add(cap1_b[i], k.y_cap1[i])).collect();
 
-    // Pre-witness `u_j = (w_t^{leaf_idx})^{2^k}` for all `22 + 16 = 38` queries!
+    // Pre-witness `u_j = (coset_r * w_t^{leaf_idx})^{2^k}` for all `22 + 16 = 38` queries!
     let mut uj_vals = Vec::with_capacity(geoms[0].q + geoms[1].q);
     for r in 0..2 {
         let g = geoms[r];
         let w_t = F::two_adic_generator(g.log_n);
         let shift_k = 1u64 << g.k;
+        let u_shift = whir_coset_shift(profile, r).pow(shift_k);
         for &lw in &q_lane_ws[r] {
             let idx = b.val_f(lw).0 & ((1u64 << g.tree_h) - 1);
-            uj_vals.push(EF::from_base(w_t.pow(idx * shift_k)));
+            uj_vals.push(EF::from_base(u_shift.mul(w_t.pow(idx * shift_k))));
         }
     }
     let uj_ws = witness_efs_promoted(&mut b, &uj_vals);
@@ -3719,7 +4300,23 @@ pub fn build_l0b_l1_plonk_trace(
     for s in 0..profile.m_final() {
         whir_claim = c_sc_step(&mut b, whir_claim, &fin_sc_ws[s], alphas_fin[s], k.neg2);
     }
-    let w0_val = c_eval_w0_l0b_boot(&mut b, &z_full, &r_zc, &r_sh, gamma_col, beta_sh, eta, &k);
+    let w0_val = if is_zk {
+        c_eval_w0_rv32im_zk(
+            &mut b,
+            &z_full,
+            &r_zc,
+            &r_sh,
+            &gkr_r_scs,
+            &gkr_s_ws,
+            &gkr_lambdas,
+            gamma_col,
+            beta_sh,
+            eta,
+            &k,
+        )
+    } else {
+        c_eval_w0_l0b_boot(&mut b, &z_full, &r_zc, &r_sh, gamma_col, beta_sh, eta, &k)
+    };
     let w_ex = b.ef_add(w_extra_0, sum_w1);
     let w_final = b.ef_add(w0_val, w_ex);
     let f_fin = c_eval_mono_mle(&mut b, &a_final_ws, &alphas_fin);
@@ -4301,5 +4898,207 @@ mod tests {
         }
 
         eprintln!("[L0b-P2->L1_32K] 2 Rust ELFs share universal RT_PRE_3B_P2; 34/34 circuit tampers rejected!");
+    }
+
+    #[test]
+    fn test_l0b_m19_zk_p2_stage5_direct_into_unchanged_l1_plonk_32k_and_tampers() {
+        let profile = InnerProfile::L0B_M19_ZK_P2;
+        let cfg_l0 = InnerWhirConfig::dev_pow8_l0b_m19_zk_p2();
+        let cfg_l1 = OuterPlonkConfig::uniform_pow(8);
+
+        let mut first_p_rows: Option<Vec<[F; L1P_N_COLS_P]>> = None;
+        let mut first_rt_pre: Option<[u8; 32]> = None;
+        let mut saved_pool: Option<(InnerRv32Proof, PublicStatement, Vec<[F; N_COLS]>)> = None;
+        let mut saved_rollup_stmt: Option<PublicStatement> = None;
+
+        for prog in ["private_pool", "private_rollup"] {
+            let (_elf, exec, stmt, rv_trace) = load_guest_instance(prog, Some(profile));
+            let tp0 = Instant::now();
+            let proof_l0 = prove_inner_rv32(&rv_trace, &stmt, 0x5741_4745_3500_0001, &cfg_l0, ProofDefect::None);
+            let l0_ms = tp0.elapsed().as_secs_f64() * 1000.0;
+            verify_inner_rv32(&proof_l0, &stmt, &cfg_l0)
+                .unwrap_or_else(|e| panic!("native L0B_M19_ZK_P2 verify failed for {prog}: {e}"));
+
+            let tb = Instant::now();
+            let (trace_l1, bd) = build_l0b_l1_plonk_trace(&proof_l0, &stmt, &cfg_l0)
+                .unwrap_or_else(|e| panic!("{prog} build_l0b_l1_plonk_trace failed: {e}"));
+            let build_ms = tb.elapsed().as_secs_f64() * 1000.0;
+            assert!(
+                bd.total_used <= L1P_N_ROWS,
+                "{prog} exceeded Stage 5 L1_PLONK_32K row budget: {} > {}",
+                bd.total_used,
+                L1P_N_ROWS
+            );
+            verify_l1_plonk_trace_direct(&trace_l1)
+                .unwrap_or_else(|e| panic!("{prog} direct L1_PLONK_32K trace failed: {e}"));
+
+            if let Some(ref p0) = first_p_rows {
+                assert_eq!(
+                    &trace_l1.p_rows, p0,
+                    "p_rows (universal RT_PRE_5_DEV8) MUST be 100% bit-identical for {}!",
+                    prog
+                );
+            } else {
+                first_p_rows = Some(trace_l1.p_rows.clone());
+            }
+
+            let tp1 = Instant::now();
+            let (outer_proof, stats) =
+                prove_outer_plonk(&trace_l1, cfg_l1).expect("prove_outer_plonk failed");
+            let l1_ms = tp1.elapsed().as_secs_f64() * 1000.0;
+            let rt_pre = stats.rt_pre;
+            if let Some(r0) = first_rt_pre {
+                assert_eq!(rt_pre, r0, "RT_PRE_5_DEV8 mismatch for {}", prog);
+            } else {
+                first_rt_pre = Some(rt_pre);
+            }
+            let pub_bytes = pub_stmt_16_to_bytes(&trace_l1.pub_words);
+            verify_outer_plonk(&outer_proof, &rt_pre, &pub_bytes, &cfg_l1)
+                .unwrap_or_else(|e| panic!("{prog} verify_outer_plonk failed: {e}"));
+
+            eprintln!(
+                "[Stage5 L0b-m19-zk-p2->L1_32K {} dev8] rom={}/512 init={}/512 cyc={}/2048 p2={}/64 | used={}/32768 (spare={}) | c={} pub={} tr={} air={} wh={} p5={} | L0={:.0}ms build={:.0}ms L1={:.0}ms | RT_PRE_5_DEV8={}",
+                prog, stmt.rom.len(), stmt.elf_init.len(), exec.steps.len(), exec.p2_calls.len(),
+                bd.total_used, bd.spare_rows,
+                bd.after_consts, bd.after_pub_io - bd.after_consts,
+                bd.after_transcript - bd.after_pub_io, bd.after_air_zc - bd.after_transcript,
+                bd.after_whir - bd.after_air_zc, bd.after_phase5 - bd.after_whir,
+                l0_ms, build_ms, l1_ms,
+                rt_pre.iter().map(|b| format!("{:02x}", b)).collect::<String>(),
+            );
+
+            if prog == "private_pool" {
+                // Full-ZK Unlinkability: second independent proof of the SAME trace has completely different
+                // rt0_in, GKR4 4-ary root, Libra masks, and salts, yet shares bit-identical p_rows / RT_PRE_5_DEV8!
+                let proof_l0_b =
+                    prove_inner_rv32(&rv_trace, &stmt, 0x5741_4745_3500_0099, &cfg_l0, ProofDefect::None);
+                assert_ne!(proof_l0.rt0_in, proof_l0_b.rt0_in);
+                assert_ne!(proof_l0.gkr4.pl0, proof_l0_b.gkr4.pl0);
+                assert_ne!(proof_l0.gkr4.root4, proof_l0_b.gkr4.root4);
+                assert_ne!(proof_l0.h_zc, proof_l0_b.h_zc);
+                assert_ne!(proof_l0.tree0_openings[0].salt, proof_l0_b.tree0_openings[0].salt);
+                let (trace_l1_b, _) =
+                    build_l0b_l1_plonk_trace(&proof_l0_b, &stmt, &cfg_l0).expect("seed2 build failed");
+                assert_eq!(&trace_l1_b.p_rows, first_p_rows.as_ref().unwrap());
+                verify_l1_plonk_trace_direct(&trace_l1_b).expect("seed2 L1 direct verify failed");
+                saved_pool = Some((proof_l0, stmt, rv_trace));
+            } else {
+                saved_rollup_stmt = Some(stmt);
+            }
+        }
+
+        // Circuit-constraint tamper suite (`with_record_only`, >= 24 cases!)
+        let (good_p, good_s, good_rv_trace) = saved_pool.unwrap();
+        let rollup_stmt = saved_rollup_stmt.unwrap();
+        let good_p_rows = first_p_rows.as_ref().unwrap();
+        let must_fail = |name: &str, p: InnerRv32Proof, s: PublicStatement| {
+            let (tr, bd) = with_record_only(|| build_l0b_l1_plonk_trace(&p, &s, &cfg_l0))
+                .unwrap_or_else(|e| panic!("{name}: builder stopped before circuit check: {e}"));
+            assert_eq!(&tr.p_rows, good_p_rows, "{name}: circuit layout changed");
+            assert!(
+                verify_l1_plonk_trace_direct(&tr).is_err(),
+                "STAGE 5 ADVERSARIAL TAMPER '{name}' UNEXPECTEDLY ACCEPTED BY CIRCUIT!"
+            );
+            let rows = failing_rows(&tr);
+            let ends = [bd.after_consts, bd.after_pub_io, bd.after_transcript, bd.after_air_zc, bd.after_whir, bd.after_phase5];
+            let per_phase: Vec<usize> = (0..6)
+                .map(|i| rows.iter().filter(|&&r| r < ends[i] && (i == 0 || r >= ends[i - 1])).count())
+                .collect();
+            eprintln!("[Stage5 circuit] {name:<22} rejected, failing rows [const pub transcript air whir pow/query] = {per_phase:?}");
+        };
+
+        // 1..7: Statement, CTX, nullifier/cm_out, and cross-ELF witness swap tampers
+        let mut s_ph = good_s.clone();
+        s_ph.prog_hash_gl16[0] = s_ph.prog_hash_gl16[0].add(F::ONE);
+        must_fail("prog_hash_gl16", good_p.clone(), s_ph);
+
+        let mut s_pc = good_s.clone();
+        s_pc.pc_init ^= 4;
+        must_fail("pc_init", good_p.clone(), s_pc);
+
+        let mut s_ec = good_s.clone();
+        s_ec.exit_code ^= 1;
+        must_fail("exit_code", good_p.clone(), s_ec);
+
+        let mut s_ctx = good_s.clone();
+        s_ctx.ctx[0] = s_ctx.ctx[0].add(F::ONE);
+        must_fail("ctx_limb", good_p.clone(), s_ctx);
+
+        let mut s_out0 = good_s.clone();
+        s_out0.pub_outputs[0].1 ^= 1; // tx_out_hash[0]
+        must_fail("tx_out_hash_w0", good_p.clone(), s_out0);
+
+        let mut s_out7 = good_s.clone();
+        s_out7.pub_outputs[7].1 ^= 1; // tx_out_hash[7]
+        must_fail("tx_out_hash_w7", good_p.clone(), s_out7);
+
+        must_fail("cross_elf_swap", good_p.clone(), rollup_stmt);
+
+        // 8..25: Libra masks, Libra §4.3 masked-children (deg-9 r0, h_pad, children'), GKR4 4-ary root & zero-denom guard, salts, and WHIR proof tampers
+        let ef1 = |x: &mut EF| *x = x.add(EF::ONE);
+        type Change<'a> = (&'a str, Box<dyn Fn(&mut InnerRv32Proof) + 'a>);
+        let proof_tampers: Vec<Change> = vec![
+            ("libra_h_zc", Box::new(|p| ef1(&mut p.h_zc))),
+            ("libra_v_g_zc", Box::new(|p| ef1(&mut p.v_g_zc))),
+            ("libra_h_sh", Box::new(|p| ef1(&mut p.h_sh))),
+            ("libra_v_g_sh", Box::new(|p| ef1(&mut p.v_g_sh))),
+            ("libra_gkr_h_mask0", Box::new(|p| ef1(p.gkr4.layers[0].h_mask.as_mut().unwrap()))),
+            ("libra_gkr_h_pad1", Box::new(|p| ef1(p.gkr4.layers[1].h_mask.as_mut().unwrap()))),
+            ("libra_gkr_v_mask0", Box::new(|p| ef1(p.gkr4.layers[0].v_mask.as_mut().unwrap()))),
+            ("libra_gkr_r0_deg9", Box::new(|p| ef1(&mut p.gkr4.layers[0].sc_r0_deg9_hi.as_mut().unwrap()[0]))),
+            ("libra_gkr_child0", Box::new(|p| ef1(&mut p.gkr4.layers[0].children[0]))),
+            ("gkr4_root4_sum_p0", Box::new(|p| ef1(&mut p.gkr4.pl0))),
+            ("gkr4_root4_sum_p2", Box::new(|p| ef1(&mut p.gkr4.root4.as_mut().unwrap()[0]))),
+            ("gkr4_root4_q3_zero", Box::new(|p| { p.gkr4.root4.as_mut().unwrap()[3] = EF::ZERO; })),
+            ("gkr4_root4_inv_den0", Box::new(|p| ef1(&mut p.gkr4.inv_den0))),
+            ("tree0_salt_flip", Box::new(|p| p.tree0_openings[0].salt[0] = p.tree0_openings[0].salt[0].add(F::ONE))),
+            ("tree1_salt_flip", Box::new(|p| p.tree_ef_openings[0][0].salt[1] = p.tree_ef_openings[0][0].salt[1].add(F::ONE))),
+            ("n_elf_init_over_512", Box::new(|p| p.n_elf_init = 513)),
+            ("cap0", Box::new(|p| p.cap0[0][0] = p.cap0[0][0].add(F::ONE))),
+            ("a_final", Box::new(|p| ef1(&mut p.a_final[0]))),
+        ];
+        for (name, change) in &proof_tampers {
+            let mut p = good_p.clone();
+            change(&mut p);
+            must_fail(name, p, good_s.clone());
+        }
+
+        // 26..32: P2, BOOT, and Fix 1 GKR-balanced B2-BLIND Pair A/B/C malicious trace tampers proven & fed into L1_PLONK_32K!
+        let p2_s0_row = profile.p2_start_row();       // 2,048
+        let p2_io0_row = profile.p2_start_row() + 4;  // 2,052
+        let boot_row0 = profile.boot_start_row();     // 3,072
+        let boot_unused_blk = (good_s.rom.len() + 1) / 2;
+        let boot_unused_row = boot_row0 + 4 * boot_unused_blk;
+        for (name, row_idx, col_idx) in [
+            ("trace_p2_S_out", p2_io0_row, 4usize),
+            ("trace_p2_S_in", p2_s0_row, 0usize),
+            ("trace_boot_iv", boot_row0, 13usize),
+            ("trace_boot_m_rom0", boot_unused_row, 46usize),
+        ] {
+            let mut bad_tr = good_rv_trace.clone();
+            bad_tr[row_idx][col_idx] = bad_tr[row_idx][col_idx].add(F::ONE);
+            let bad_p = prove_inner_rv32(&bad_tr, &good_s, 0x5741_4745_3500_0055, &cfg_l0, ProofDefect::None);
+            assert!(
+                verify_inner_rv32(&bad_p, &good_s, &cfg_l0).is_err(),
+                "native Stage 5 verifier unexpectedly accepted trace tamper {name}"
+            );
+            must_fail(name, bad_p, good_s.clone());
+        }
+        // Fix 1 GKR-LogUp-balanced cross-row swaps on is_blind_gkr rows 2,560 <-> 2,561:
+        // GKR4 passes 100%, proving the 9 linear Pair A/B/C AIR constraints independently reject forgery!
+        for (name, defect) in [
+            ("trace_blind_pairA_rom", ProofDefect::BlindPairASwap),
+            ("trace_blind_pairB_ram", ProofDefect::BlindPairBSwap),
+            ("trace_blind_pairC_ram", ProofDefect::BlindPairCSwap),
+        ] {
+            let bad_p = prove_inner_rv32(&good_rv_trace, &good_s, 0x5741_4745_3500_0055, &cfg_l0, defect);
+            assert!(
+                verify_inner_rv32(&bad_p, &good_s, &cfg_l0).is_err(),
+                "native Stage 5 verifier unexpectedly accepted Fix 1 swap tamper {name}"
+            );
+            must_fail(name, bad_p, good_s.clone());
+        }
+
+        eprintln!("[Stage5 L0b-m19-zk-p2->L1_32K] 2 Rust Full-ZK ELFs share universal RT_PRE_5_DEV8; 32/32 circuit tampers rejected!");
     }
 }

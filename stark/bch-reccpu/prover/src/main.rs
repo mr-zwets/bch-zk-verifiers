@@ -4,8 +4,9 @@ use std::time::Instant;
 use bch_reccpu_prover::dm_gl16::{has_avx512f, permute, permute_8x, Gl16Transcript, T};
 use bch_reccpu_prover::field::F;
 use bch_reccpu_prover::inner_rv32im::{
-    load_guest_instance, load_guest_instance_with_ctx, prove_inner_rv32, verify_inner_rv32,
-    InnerRv32Proof, InnerWhirConfig, ProofDefect, PUB_STMT_BYTES,
+    expand_zk_seed_u64, load_guest_instance, load_guest_instance_with_ctx, os_random_seed32,
+    prove_inner_rv32_with_seed32, verify_inner_rv32, InnerRv32Proof, InnerWhirConfig, ProofDefect,
+    PUB_STMT_BYTES,
 };
 use bch_reccpu_prover::l1_plonk::{pub_stmt_16_to_bytes, verify_l1_plonk_trace_direct, L1P_N_ROWS};
 use bch_reccpu_prover::l1_plonk_l0a::build_l0a_plonk_trace;
@@ -24,7 +25,8 @@ fn parse_profile(val: &str) -> Option<InnerProfile> {
         "m20" | "l0b" | "L0b" => Some(InnerProfile::L0B_M20),
         "l0b-1tree" | "3b" => Some(InnerProfile::L0B_1TREE_LB9_2R),
         "l0b-p2" | "3b-p2" => Some(InnerProfile::L0B_1TREE_P2),
-        other => panic!("invalid --profile '{}': expected 'auto', 'm16', 'm20', '3b', or '3b-p2'", other),
+        "l0b-zk-p2" | "5" | "stage5" => Some(InnerProfile::L0B_M19_ZK_P2),
+        other => panic!("invalid --profile '{}': expected 'auto', 'm16', 'm20', '3b', '3b-p2', or '5'", other),
     }
 }
 
@@ -167,7 +169,7 @@ fn bench_avx512_pow(bits: u32) {
     );
 }
 
-fn cmd_prove_1hop(program: &str, pow_str: &str, out_dir: &str, ctx_hex: Option<&str>, seed: u64) {
+fn cmd_prove_1hop(program: &str, pow_str: &str, out_dir: &str, ctx_hex: Option<&str>, seed32: [u8; 32]) {
     let t_e2e = Instant::now();
 
     // 1. Inner L0a (`RV32IM M16`, `130.96 b` Full-ZK)
@@ -178,7 +180,7 @@ fn cmd_prove_1hop(program: &str, pow_str: &str, out_dir: &str, ctx_hex: Option<&
 
     let inner_cfg = parse_inner_pow(pow_str, InnerProfile::L0A_M16);
     let t_in = Instant::now();
-    let inner_proof = prove_inner_rv32(&inner_tr, &stmt, seed, &inner_cfg, ProofDefect::None);
+    let inner_proof = prove_inner_rv32_with_seed32(&inner_tr, &stmt, seed32, &inner_cfg, ProofDefect::None);
     let ms_in = t_in.elapsed().as_secs_f64() * 1000.0;
     let vt_in = verify_inner_rv32(&inner_proof, &stmt, &inner_cfg).expect("inner L0a verify failed");
 
@@ -305,12 +307,16 @@ fn cmd_prove_1hop(program: &str, pow_str: &str, out_dir: &str, ctx_hex: Option<&
     );
 }
 
-fn cmd_prove_3b(program: &str, pow_str: &str, out_dir: &str, ctx_hex: Option<&str>, seed: u64) {
-    cmd_prove_3b_profile(program, pow_str, out_dir, ctx_hex, seed, InnerProfile::L0B_1TREE_LB9_2R, "3b");
+fn cmd_prove_3b(program: &str, pow_str: &str, out_dir: &str, ctx_hex: Option<&str>, seed32: [u8; 32]) {
+    cmd_prove_3b_profile(program, pow_str, out_dir, ctx_hex, seed32, InnerProfile::L0B_1TREE_LB9_2R, "3b");
 }
 
-fn cmd_prove_3b_p2(program: &str, pow_str: &str, out_dir: &str, ctx_hex: Option<&str>, seed: u64) {
-    cmd_prove_3b_profile(program, pow_str, out_dir, ctx_hex, seed, InnerProfile::L0B_1TREE_P2, "3b-p2");
+fn cmd_prove_3b_p2(program: &str, pow_str: &str, out_dir: &str, ctx_hex: Option<&str>, seed32: [u8; 32]) {
+    cmd_prove_3b_profile(program, pow_str, out_dir, ctx_hex, seed32, InnerProfile::L0B_1TREE_P2, "3b-p2");
+}
+
+fn cmd_prove_5(program: &str, pow_str: &str, out_dir: &str, ctx_hex: Option<&str>, seed32: [u8; 32]) {
+    cmd_prove_3b_profile(program, pow_str, out_dir, ctx_hex, seed32, InnerProfile::L0B_M19_ZK_P2, "5");
 }
 
 fn cmd_prove_3b_profile(
@@ -318,13 +324,13 @@ fn cmd_prove_3b_profile(
     pow_str: &str,
     out_dir: &str,
     ctx_hex: Option<&str>,
-    seed: u64,
+    seed32: [u8; 32],
     profile: InnerProfile,
     stage_label: &str,
 ) {
     let t_e2e = Instant::now();
 
-    // 1. Inner L0b (`L0B_1TREE_LB9_2R` or `L0B_1TREE_P2`: `8,192 × 64` RV32IM, `m0 = 19`, `130.98 b` Non-ZK Verifiable Compute)
+    // 1. Inner L0b (`L0B_1TREE_LB9_2R`, `L0B_1TREE_P2`, or Stage 5 Full-ZK `L0B_M19_ZK_P2`)
     let ctx_ovr = ctx_hex.map(parse_ctx_hex);
     let (_elf, exec, stmt, inner_tr) =
         load_guest_instance_with_ctx(program, Some(profile), ctx_ovr);
@@ -332,7 +338,7 @@ fn cmd_prove_3b_profile(
 
     let inner_cfg = parse_inner_pow(pow_str, profile);
     let t_in = Instant::now();
-    let inner_proof = prove_inner_rv32(&inner_tr, &stmt, seed, &inner_cfg, ProofDefect::None);
+    let inner_proof = prove_inner_rv32_with_seed32(&inner_tr, &stmt, seed32, &inner_cfg, ProofDefect::None);
     let ms_in = t_in.elapsed().as_secs_f64() * 1000.0;
     let vt_in =
         verify_inner_rv32(&inner_proof, &stmt, &inner_cfg).expect("inner L0b 1-tree verify failed");
@@ -514,7 +520,7 @@ fn main() {
     let mut out_path: Option<String> = None;
     let mut dir_path: Option<String> = None;
     let mut ctx_hex: Option<String> = None;
-    let mut seed = 146965675547963u64;
+    let mut seed_opt: Option<u64> = None;
     let mut pow_bench_bits = 24u32;
 
     let mut i = 1usize;
@@ -544,9 +550,17 @@ fn main() {
                 i += 1;
                 ctx_hex = Some(args[i].clone());
             }
+            "--stage" => {
+                i += 1;
+                if args[i] == "5" {
+                    profile_str = "5".to_string();
+                } else {
+                    profile_str = args[i].clone();
+                }
+            }
             "--seed" => {
                 i += 1;
-                seed = args[i].parse().expect("invalid --seed");
+                seed_opt = Some(args[i].parse().expect("invalid --seed"));
             }
             "--bits" => {
                 i += 1;
@@ -557,6 +571,13 @@ fn main() {
         i += 1;
     }
 
+    let resolve_seed32 = || -> [u8; 32] {
+        match seed_opt {
+            Some(s) => expand_zk_seed_u64(s),
+            None => os_random_seed32().expect("failed to obtain 256-bit CSPRNG entropy from /dev/urandom"),
+        }
+    };
+
     match cmd {
         "bench-pow" => {
             bench_avx512_pow(pow_bench_bits);
@@ -564,24 +585,29 @@ fn main() {
         "prove-1hop" => {
             let p_str = pow_str.as_deref().unwrap_or("dev8");
             let out_dir = out_path.as_deref().expect("prove-1hop requires --out <dir>");
-            cmd_prove_1hop(&program, p_str, out_dir, ctx_hex.as_deref(), seed);
+            cmd_prove_1hop(&program, p_str, out_dir, ctx_hex.as_deref(), resolve_seed32());
         }
-        "verify-1hop" | "verify-3b" | "verify-3b-p2" => {
+        "verify-1hop" | "verify-3b" | "verify-3b-p2" | "verify-5" => {
             let in_dir = dir_path
                 .as_deref()
                 .or(out_path.as_deref())
-                .expect("verify-1hop/verify-3b/verify-3b-p2 requires --dir <dir>");
+                .expect("verify-1hop/verify-3b/verify-3b-p2/verify-5 requires --dir <dir>");
             cmd_verify_1hop(in_dir, pow_str.as_deref());
         }
         "prove-3b" => {
             let p_str = pow_str.as_deref().unwrap_or("dev8");
             let out_dir = out_path.as_deref().expect("prove-3b requires --out <dir>");
-            cmd_prove_3b(&program, p_str, out_dir, ctx_hex.as_deref(), seed);
+            cmd_prove_3b(&program, p_str, out_dir, ctx_hex.as_deref(), resolve_seed32());
         }
         "prove-3b-p2" => {
             let p_str = pow_str.as_deref().unwrap_or("dev8");
             let out_dir = out_path.as_deref().expect("prove-3b-p2 requires --out <dir>");
-            cmd_prove_3b_p2(&program, p_str, out_dir, ctx_hex.as_deref(), seed);
+            cmd_prove_3b_p2(&program, p_str, out_dir, ctx_hex.as_deref(), resolve_seed32());
+        }
+        "prove-5" => {
+            let p_str = pow_str.as_deref().unwrap_or("dev8");
+            let out_dir = out_path.as_deref().expect("prove-5 requires --out <dir>");
+            cmd_prove_5(&program, p_str, out_dir, ctx_hex.as_deref(), resolve_seed32());
         }
         "bench" | "prove" => {
             let p_str = pow_str.as_deref().unwrap_or("dev8");
@@ -597,7 +623,7 @@ fn main() {
                 let cfg = parse_inner_pow(p_str, stmt.profile);
 
                 let tp = Instant::now();
-                let proof = prove_inner_rv32(&trace, &stmt, seed, &cfg, ProofDefect::None);
+                let proof = prove_inner_rv32_with_seed32(&trace, &stmt, resolve_seed32(), &cfg, ProofDefect::None);
                 let prove_ms = tp.elapsed().as_secs_f64() * 1000.0;
 
                 let raw = proof.to_bytes();
@@ -636,7 +662,7 @@ fn main() {
             }
         }
         other => {
-            eprintln!("Usage: bch-reccpu-prover [prove-1hop|verify-1hop|prove-3b|verify-3b|prove-3b-p2|verify-3b-p2|bench|prove|bench-pow] [--program fib|rollup|sha256|rust_sha256|rust_rollup_compact|rust_rollup_p2|rust_rollup_pq_signed|all] [--pow dev8|prod|<bits>] [--out <dir>] [--dir <dir>] [--ctx <hex32>]");
+            eprintln!("Usage: bch-reccpu-prover [prove-1hop|verify-1hop|prove-3b|verify-3b|prove-3b-p2|verify-3b-p2|prove-5|verify-5|bench|prove|bench-pow] [--program fib|rollup|sha256|rust_sha256|rust_rollup_compact|rust_rollup_p2|rust_rollup_pq_signed|private_pool|private_rollup|all] [--pow dev8|prod|<bits>] [--out <dir>] [--dir <dir>] [--ctx <hex32>] [--seed <u64>]");
             panic!("unknown subcommand '{}'", other);
         }
     }

@@ -208,3 +208,37 @@ Two internal audit passes reviewed `dm_gl16.rs`, `emu.rs`, `rv32im_air.rs`, `inn
 1. **Unchanged Stage 3B `RT_PRE` parity:** Restored exact `HEAD` gate emission order in the `!use_p2` path of `l1_plonk_l0b.rs`, pinned `RT_PRE_3B_DEV8_HEX` in unit tests, and re-verified `node-smoke.mjs --stage 3b --program sha256 --dev8` live on BCHN `v29.2.0` (`19.15 ms`).
 2. **`WOTS+C` `EUF-CMA` hardening:** Added 64-bit secret-keyed randomizing salt `(salt0, salt1)` into `msg_hdr[6..8]` (0 extra Poseidon2 calls) and independent `next_pk_seed` for key rotation.
 3. **Circuit-constraint tamper suite (`with_record_only`):** Expanded to **`34/34`** tampered traces/proofs rejected directly by `verify_l1_plonk_trace_direct`, plus `Δ^{10} == 0` verified across all 13 variables on disjoint + exact-overlap + partial-overlap + inactive P2 traces, `30/30` Rust tests (`0` warnings), and `24/24` `test-tx.mjs` runs + `55/55` tampers PASS. *(No independent external review yet.)*
+
+---
+
+## 8. Stage 5: Full B1–B3 Zero-Knowledge Private Rust + Native Poseidon2 (`L0B_M19_ZK_P2`, `95,985 B`)
+
+Stage 5 upgrades the `m0 = 19` 1-hop architecture to **Full B1–B3 Zero-Knowledge** (`InnerProfile::L0B_M19_ZK_P2`, `4,096 × 64 + X_0`, `LOG_ROWS = 12`, `zk = true`) **while keeping Track 1's native `SYSCALL_POSEIDON2_COMPRESS` precompile** — settling real private `#![no_std]` Rust applications (a 16-level / 65,536-note shielded transfer pool and a 128-bit salted private rollup) directly on unmodified **Bitcoin Cash Node `v29.2.0`** inside the **100%-unchanged `95,985 B` 1-tx CashVM verifier** (`0 B` changed in `l1_plonk.rs`, `outer_whir_plonk.rs`, or `onchain/tx.mjs`).
+
+### Architecture & Full B1–B3 Zero-Knowledge Design
+- **Binary-aligned `4,096`-row trace (`m0 = 19`, `DEG_ZC_BOOT = 9`, `whir_bits.py` `zk_ok = True`):**
+  - `rows 0..2,047` (`2,048` private RV32IM exec cycles, **4.5×** Stage 3a's `448` cycles) + `rows 2,048..2,559` (`64 × 8` private `SYSCALL_POSEIDON2_COMPRESS` precompile rows) + `rows 2,560..3,071` (`512` B2 blinding rows: `256` 4-quadrant `is_blind_gkr` + `256` independent random `is_blind_scale`) + `rows 3,072..4,095` (`256 × 4` in-trace `DM-GL16` boot-hash rows, `MAX_ROM = 512`, `MAX_INIT = 512`).
+  - **B1 (`X_0 = 1` companion half + `4+4+4` block-aligned factored Libra):** `262,144` base-`F` randomizer slots (`73×` hiding margin over `2 × (22×64 + 256 + 64)`), using only `1,479` base-`F` slots for all `9` sumcheck Libra masks (`ZC`, `SH`, `7` GKR4 layers) + `blk = 9` GKR4 child masks.
+  - **B2 (4-Quadrant spanning-tree GKR root blinding + 9 AIR equality constraints):** Even `LOG_LEAVES = 16` (`4`-ary GKR4 root, `7` layers, `56` rounds) blinded across all 4 quadrants (`Q1 - Q0 - Q3 - Q2`) via 9 linear `is_blind_gkr` AIR equality constraints (`deg <= 3 << 9`) plus `256 × 64` independent random `is_blind_scale` columns.
+  - **B3 (Libra §4.3 Masked-Children ZK-GKR on all 6 internal layers `k = 1..=6`):** Masks `V'_{k+1,c}(x) = V_{k+1,c}(x) + x_0(1 - x_0)m_k[c]` (`deg-9` Round 0, `deg-5` Rounds `1..2k-1`), hands off combined `h_pad_{k+1} = H(g_{k+1}) - M_lin_k` without revealing `M_lin_k`, and blinds Leaf Layer 7 across 64 disjoint B2 rows per `r mod 4` residue — leaving zero unblinded values anywhere in `proof.gkr4`.
+  - **Coset-shifted WHIR (`g = 7` on Tree 0, `g_1 = 7^{64}` on Tree 1) + 128-bit per-leaf salts + 256-bit OS CSPRNG (`/dev/urandom`):** Eliminates subgroup `Y^{2^{17}} = ±1` B2 annihilation (`0%` probability) and defaults all CLI proving commands to 256-bit OS entropy (`--seed` optional for deterministic testing).
+  - Compiles directly into **`32,260 / 32,768` prod rows (`98.4%`, `+508` spare rows)** of unchanged `L1_PLONK_32K`, at **`128.212 bits`** calculated E2E conservative `[BCIKS20]` Johnson (`130.98 b` inner + `128.441 b` outer, `pow <= 28`, `zk_ok = True`).
+- **Universal Stage 5 On-Chain Artifacts (Bit-Identical Across Both Private Rust ELFs):**
+  - Universal `RT_PRE_5`: `4497ee0bd1c914e8d8802022bca10144870c3a1299806875450740d97132fae7`
+  - Universal `blob1` (`6,816 B`, `h0 = SHA256(blob1)`): `10503565ddf6d4597ad95a55284cde2e7518cdcae4aa0c3d38573d2357d6670f`
+
+### Live Unmodified Bitcoin Cash Node `v29.2.0-07576013c` Results (`--stage 5 --prod --token --reps 5`)
+
+| Guest ELF (`guests-rs/build/`) | Private Workload & Witness Hidden (100% Full B1–B3 ZK) | Prod Prove (`pow=28`) | Pinned `PROG_HASH_GL16` (in `120 B` `R`) | Tx Size (`11` in) | `bchStdPatched` Max Op | BCHN `par=1` Block Connect (`5/5` median) | Live Tampers (Policy + Consensus) | Regtest Spending `txid` |
+|---|---|---:|---|---:|---:|---:|---|---|
+| **`rust_private_pool.elf`** | 16-level (`65,536`-note) Shielded Transfer (`305` ROM, `1,653` cyc, `23` P2): hides `in_val`, `out_val`, `256b` `sk`/`pk`, `128b` blinds, `leaf_idx`, all 16 Merkle siblings; publishes `256b` `merkle_root` + `tx_out_hash(nullifier, cm_out, fee, ctx)` | `68.41 s` | `9d3625caf92245c8...` | **`95,985 B`** | `91.55%` | **`19.57 ms`** (`18.98–20.14 ms`) | **`11/11` REJECTED** (incl. `private_rollup` cross-ELF) | `ef2ebeea651c7f40...` |
+| **`rust_private_rollup.elf`** | 128-bit salted Private 4-Acct/4-Tx Poseidon2 Merkle Rollup (`316` ROM, `1,334` cyc, `16` P2): hides all balances, salts, senders, receivers, amounts; publishes `256b` `old_root` + `out_commit(new_root, ctx)` | `74.55 s` | `036b40a9acdad038...` | **`95,985 B`** | `90.98%` | **`19.10 ms`** (`18.71–19.85 ms`) | **`11/11` REJECTED** (incl. `private_pool` cross-ELF) | `d3ddbb90a8345f36...` |
+
+### Internal 2-Critic Adversarial Code Review & Re-Audit Sign-Off (Stage 5)
+Two independent internal audit passes reviewed `rv32im_air.rs`, `gkr4_logup.rs`, `inner_rv32im.rs`, `l1_plonk_l0b.rs`, `main.rs`, `guests-rs/src/private_zk.rs`, and `onchain/{test-tx,node-smoke}.mjs`. Round 1 caught and Round 2 signed off on 6 critical/high fixes:
+1. Added the 9 linear `is_blind_gkr` Pair A/B/C AIR equality constraints (eliminating ROM/RAM forgery on live buses, verified via GKR-balanced cross-row swap defects `BlindPair{A,B,C}Swap`).
+2. Upgraded GKR4 to full **Libra §4.3 masked-children ZK-GKR** across all 6 internal layers (`k = 1..=6`), eliminating Layer 2/3 unblinded `children`.
+3. Replaced the hardcoded default seed with 256-bit OS CSPRNG (`/dev/urandom`) via `os_random_seed32()`.
+4. Coset-shifted Tree 0 (`g = 7`) and Tree 1 (`g_1 = 7^{64}`), eliminating the `0.54%` subgroup B2 annihilation case with 0 extra PLONK rows.
+5. Hardened `rust_private_pool.elf` to full 256-bit `sk`/`pk`/`cm`/`nullifier`/`merkle_root`/`tx_out_hash` + 128-bit blinds (eliminating `2^{32}` truncation attacks) and `rust_private_rollup.elf` with 128-bit per-account blinding salts.
+6. **Full suite:** `33/33` Rust tests (`0` warnings), `Δ^{10} == 0` across all 12 row variables, `32/32` Stage 5 `with_record_only` circuit tampers, `24/24` default + Stage 5 `test-tx.mjs` runs, `0 B` diff on frozen `onchain/tx.mjs` / `l1_plonk.rs` / `outer_whir_plonk.rs`, and `22/22` live BCHN `v29.2.0` tampers PASS. *(No independent external review yet.)*
