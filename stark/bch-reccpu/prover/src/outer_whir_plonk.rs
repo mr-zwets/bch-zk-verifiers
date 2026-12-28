@@ -32,7 +32,7 @@ use crate::outer_gkr4::{
     bridge_gkr4_to_reccpu_chals, outer_gkr4_geom, peek_outer_gkr4_chals, prove_outer_gkr4,
     verify_outer_gkr4, OUTER_PUB_STMT_BYTES,
 };
-use crate::outer_whir::interpolate_deg9;
+use crate::fft::interpolate_deg9;
 use crate::rv32im_air::{build_shift_t_table, eval_shift_t, shift_row};
 use crate::sha256::{hex_encode, Transcript};
 

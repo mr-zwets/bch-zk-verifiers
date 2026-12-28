@@ -19,9 +19,21 @@ Three inner guest modes use the same on-chain source and script template (`oncha
 - The `55/55` named offline tampers use Stage 3a proofs; for Stage 3B every pushed item (`37`) is changed once offline, plus the 11 node cases per program. Tampers edit finished transactions; the encoder verifies a proof before encoding, so defective proofs do not reach the scripts in these tests.
 - Circuit tests: 29 changed proofs or statements for Stage 3B and 24 for Stage 3a are rejected by the compiled constraints themselves, with the trace builder's own checks switched off. They cover most kinds of proof field the circuit reads, not every field and not every constraint.
 - `rust_rollup_compact.elf` is a small demo: 4 accounts, a non-cryptographic state root and no signatures.
-- The `wcpu128` files are not used by this verifier.
 - The Stage 3a circuit has no constraint for `EBREAK`/`UNIMP`, so `from_elf_and_io` refuses programs that contain them in that mode. Someone who computes a Stage 3a program hash with other software must apply the same rule. Stage 3B forbids them in the circuit.
 - 24 Dec 2026 changes: `sigma_shift_pre` is now range-checked on chain (`-1 B`, new `blob1` hashes), and the Stage 3B `RT_PRE` and program hashes are fixed in `onchain/tx.mjs`.
+
+## Architecture File Map (`RV32IM -> L0B / IVC_PLONK_128K -> L1_PLONK_{32K,64K} -> BCH CashVM`)
+
+| Layer | Canonical Files | Role |
+|---|---|---|
+| **Guest ELFs** | `guests-rs/src/{abi,sha256,rollup,rollup_p2,private_zk,ivc_demos}.rs` | `#![no_std]` Rust `RV32IM` guests (`guests-rs/build/*.elf`) |
+| **Inner `RV32IM` (`L0a`/`L0b`/Chunk)** | `prover/src/{elf,emu,rv32im_air,inner_rv32im}.rs` | ELF loader, emulator, 64-col `RV32IM` + `DM-GL16` AIR, `3-ary DM-GL16` WHIR + Libra ZK GKR4 |
+| **Core Primitives** | `prover/src/{field,fft,dm_gl16,gkr4_logup,merkle,sha256}.rs` | Goldilocks `F`/`EF`, NTT/Newton, AVX-512F `DM-GL16` (`R_P=26`), 4-ary GKR-LogUp, SHA-256 Merkle |
+| **1-Tx Recursive `L1_PLONK_32K`** | `prover/src/{l1_plonk,l1_plonk_l0a,l1_plonk_l0b}.rs` | Shared `32w+8p` `160`-constraint Plonkish AIR + `L0a` (Stage 3a) & `L0b` (3B / 3B-P2 / Stage 5) compilers |
+| **Outer SHA256-WHIR (`32K`/`64K`)** | `prover/src/{outer_gkr4,outer_whir_plonk,outer_whir_plonk_64k}.rs` | 2-tree SHA-256 WHIR + `4-ary GKR-LogUp` prover/verifier + CLI (`prover/src/main.rs`) |
+| **Multi-Chunk Binary-Tree IVC** | `prover/src/{ivc_stmt,ivc_plonk,ivc_plonk_ver,ivc_tree,ivc_demos}.rs` | Pure 3-tier `L0B_CHUNK_P2 -> IVC_PLONK_128K -> L1_PLONK_64K` binary tree (`K <= 64`) |
+| **On-Chain CashVM Kernels** | `onchain/lib/{compact_v2,outer_kernels_m21,gkr4_cashvm,l1_plonk_air_cashvm,l1_plonk_air_64k_cashvm}.mjs` | Hierarchical CashVM compactor, WHIR/Merkle kernels, `GKR4`, `L1_PLONK` `32K`/`64K` AIR |
+| **On-Chain Verifiers & Tests** | `onchain/{tx,tx-ivc,encode,test-tx,test-tx-ivc,node-smoke,node-smoke-ivc}.mjs` | 1-tx `94,266 B` (10-in) & 2-tx IVC `80,088+39,115 B` builders, 4-VM tamper suites & live BCHN smokes |
 
 ---
 

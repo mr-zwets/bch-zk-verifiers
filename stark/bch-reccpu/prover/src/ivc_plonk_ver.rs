@@ -24,7 +24,8 @@ use crate::fft::bitrev;
 use crate::field::{EF, F, P};
 use crate::gkr4_logup::GKR4_DEG;
 use crate::ivc_plonk::{
-    fold_cap_to_root, ivc_plonk_round_geoms, IvcPlonkProfile, IvcPlonkProof, IvcPlonkWhirConfig,
+    absorb_cap_ef2, absorb_digest_ef2, fold_cap_to_root, ivc_plonk_round_geoms, IvcPlonkProfile,
+    IvcPlonkProof, IvcPlonkWhirConfig, WcpuRoundGeom,
 };
 use crate::ivc_stmt::{NodeStatement, DOMAIN_IVC_NODE, NODE_STMT_EFS};
 use crate::l1_plonk::{
@@ -32,7 +33,6 @@ use crate::l1_plonk::{
     L1P_LOG_NEXT_W, L1P_N_COLS_P, L1P_N_COLS_W, L1P_N_NEXT_W, L1P_N_ROWS, L1P_TAG_PUB,
 };
 use crate::rv32im_air::init_chunk_state_hash;
-use crate::wcpu128_prover::{absorb_cap_ef2, absorb_digest_ef2, WcpuRoundGeom};
 
 // ========================================================================= Shared Pre-allocated Constants
 

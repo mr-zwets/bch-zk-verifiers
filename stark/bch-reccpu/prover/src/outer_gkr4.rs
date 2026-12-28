@@ -605,12 +605,11 @@ pub fn verify_outer_gkr4(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::reccpu_air::build_reccpu_gkr_leaves;
-    use crate::reccpu_isa::{execute_reccpu, Instr, Op, RecCpuProfile, WitnessAdvice};
+    use crate::l1_plonk::{build_l1p_gkr_leaves, L1PlonkBuilder};
 
     #[test]
-    fn test_outer_gkr4_15_and_reccpu_bridge() {
-        // Build a 32K RecCpu trace that consumes 16 public words!
+    fn test_outer_gkr4_15_and_l1_plonk_bridge() {
+        // Build a 32K L1_PLONK trace that consumes all 16 public words!
         let mut pub_words = [F::ZERO; OUTER_PUB_WORDS];
         for i in 0..OUTER_PUB_WORDS {
             pub_words[i] = F(0x1000_0000 + (i as u64) * 997 + 7);
@@ -620,22 +619,17 @@ mod tests {
             pub_bytes[8 * i..8 * i + 8].copy_from_slice(&pub_words[i].to_le_bytes());
         }
 
-        let mut prog = vec![Instr::set_idx(0)];
+        let mut b = L1PlonkBuilder::new(pub_words);
         for i in 0..OUTER_PUB_WORDS {
-            prog.push(Instr::set_r0(pub_words[i]));
-            prog.push(Instr::new(Op::PubConsume));
+            let _ = b.pub_consume(i);
         }
-        prog.push(Instr::set_lc(1));
-        prog.push(Instr::loop_dec(0));
-
-        let trace = execute_reccpu(RecCpuProfile::L2_32K, &prog, &WitnessAdvice::default())
-            .expect("32K pub trace failed");
+        let trace = b.finish();
         let rt0 = [0x42u8; 32];
         let st_init = gkr4_domain_init(15, &rt0);
         let (gamma_lu, beta_lu) = peek_outer_gkr4_chals(&st_init, &pub_bytes);
         let (gamma_air, beta_air) = bridge_gkr4_to_reccpu_chals(gamma_lu, beta_lu);
 
-        let (p_raw, q_raw) = build_reccpu_gkr_leaves(&trace, gamma_air, beta_air);
+        let (p_raw, q_raw) = build_l1p_gkr_leaves(&trace.w_rows, &trace.p_rows, beta_air, gamma_air);
         let p_gkr: Vec<EF> = p_raw.iter().map(|v| v.neg()).collect();
 
         let res = prove_outer_gkr4(15, &p_gkr, &q_raw, &pub_bytes, &st_init)

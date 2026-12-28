@@ -126,6 +126,34 @@ pub fn eval_coset_ef(coeffs: &[EF], m: usize, shift: F, twiddles: &[F], buf: &mu
     fft_ef_in_place(buf, m, twiddles);
 }
 
+/// Exact degree-9 Newton interpolation on `t = 0..=9` -> monomial coeffs `[c0..=c9]`.
+pub fn interpolate_deg9(ys: &[EF; 10]) -> [EF; 10] {
+    const N: usize = 10;
+    let mut dd = *ys;
+    for j in 1..N {
+        let inv_j = F(j as u64).inv();
+        for i in (j..N).rev() {
+            dd[i] = dd[i].sub(dd[i - 1]).scale(inv_j);
+        }
+    }
+    let mut coeffs = [EF::ZERO; N];
+    let mut basis = [F::ZERO; N];
+    basis[0] = F::ONE;
+    for k in 0..N {
+        for d in 0..=k {
+            coeffs[d] = coeffs[d].add(dd[k].scale(basis[d]));
+        }
+        if k + 1 < N {
+            let neg_k = F::ZERO.sub(F(k as u64));
+            for d in (1..=(k + 1)).rev() {
+                basis[d] = basis[d - 1].add(basis[d].mul(neg_k));
+            }
+            basis[0] = basis[0].mul(neg_k);
+        }
+    }
+    coeffs
+}
+
 pub fn self_test() {
     // Check Mobius + FFT agreement with direct MLE evaluation at pow(y)
     let m = 4;

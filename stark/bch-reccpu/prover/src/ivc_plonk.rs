@@ -29,23 +29,210 @@ use crate::dm_gl16::{
 };
 use crate::fft::{
     bitrev, eval_coset_base, eval_coset_ef, evals_to_monomials_base, evals_to_monomials_ef,
-    precompute_twiddles,
+    interpolate_deg9, precompute_twiddles,
 };
-use crate::field::{EF, F};
-use crate::gkr4_logup::{build_eq_table, eval_eq};
+use crate::field::{EF, F, INV_2};
+use crate::gkr4_logup::{build_eq_table, eval_eq, GKR4_DEG};
 use crate::inner_rv32im::{eval_mono_mle, eval_poly_ef, pow_vec_base, pow_vec_ef};
 use crate::l1_plonk::{
     build_l1p_gkr_leaves, eval_l1p_air, eval_l1p_leaf, eval_l1p_pub_pq, eval_row_lo9, L1PlonkTrace,
     L1P_DEG_ZC, L1P_LOG_COLS_P, L1P_LOG_COLS_W, L1P_LOG_NEXT_W, L1P_N_COLS_P, L1P_N_COLS_W,
     L1P_N_NEXT_W,
 };
-use crate::outer_whir::interpolate_deg9;
 use crate::rv32im_air::{build_shift_t_table, eval_shift_t};
-use crate::wcpu128_prover::{
-    absorb_cap_ef2, absorb_digest_ef2, fold_leaf_base, fold_leaf_ef, merkle3_extract_cap,
-    merkle3_open_to_cap, merkle3_verify_to_cap, WcpuGkrLayerProof, WcpuGkrOut, WcpuGkrProof,
-    WcpuRoundGeom, WcpuTree0Opening, WcpuTreeEfOpening,
-};
+
+// ========================================================================= Capped 3-ary WHIR & GKR Helpers
+
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub struct WcpuRoundGeom {
+    pub round: usize,
+    pub m: usize,
+    pub ell: usize,
+    pub log_n: usize,
+    pub k: usize,
+    pub leaf_elems: usize,
+    pub tree_h: usize,
+    pub d3: usize,
+    pub cap_d3: usize,
+    pub path_depth: usize,
+    pub cap_len: usize,
+    pub q: usize,
+    pub m_next: usize,
+}
+
+/// Absorb a 5-F `Digest5` as 2 EF-aligned chunks `[d0, d1, d2]` and `[d3, d4, 0]` (`RATE_EF = 9` aligned!).
+#[inline]
+pub fn absorb_digest_ef2(tr: &mut Gl16Transcript, d: &Digest5) {
+    tr.absorb_ef(EF([d[0], d[1], d[2]]));
+    tr.absorb_ef(EF([d[3], d[4], F::ZERO]));
+}
+
+/// Absorb an entire `3^{cap_d3}` Merkle cap cleanly (`2 * 3^{cap_d3}` aligned EFs!).
+pub fn absorb_cap_ef2(tr: &mut Gl16Transcript, cap: &[Digest5]) {
+    for d in cap {
+        absorb_digest_ef2(tr, d);
+    }
+}
+
+pub fn merkle3_extract_cap(tree: &Merkle3Tree, cap_d3: usize, cap_len: usize) -> Vec<Digest5> {
+    assert!(tree.depth > cap_d3);
+    let path_depth = tree.depth - cap_d3;
+    let layer = &tree.layers[path_depth];
+    let pad = tree.empty[path_depth];
+    debug_assert!(layer.len() <= cap_len);
+    let mut out = Vec::with_capacity(cap_len);
+    for i in 0..cap_len {
+        out.push(if i < layer.len() { layer[i] } else { pad });
+    }
+    out
+}
+
+pub fn merkle3_open_to_cap(tree: &Merkle3Tree, leaf_idx: usize, cap_d3: usize) -> Vec<[Digest5; 2]> {
+    assert!(leaf_idx < tree.n_leaves);
+    let path_depth = tree.depth - cap_d3;
+    let mut sibs = Vec::with_capacity(path_depth);
+    let mut idx = leaf_idx;
+    for lvl in 0..path_depth {
+        let trit = idx % 3;
+        let group_base = idx - trit;
+        let layer = &tree.layers[lvl];
+        let pad = tree.empty[lvl];
+        let mut s2 = [[F::ZERO; 5]; 2];
+        let mut k = 0;
+        for c in 0..3 {
+            if c != trit {
+                let pos = group_base + c;
+                s2[k] = if pos < layer.len() { layer[pos] } else { pad };
+                k += 1;
+            }
+        }
+        sibs.push(s2);
+        idx /= 3;
+    }
+    sibs
+}
+
+/// Verify a capped 3-ary `DM-GL16` Merkle path with FULL top-trit enforcement!
+pub fn merkle3_verify_to_cap(
+    cap: &[Digest5],
+    cap_d3: usize,
+    cap_len: usize,
+    d3: usize,
+    leaf_idx: usize,
+    leaf_digest: Digest5,
+    sibs: &[[Digest5; 2]],
+) -> bool {
+    if cap.len() != cap_len || d3 <= cap_d3 || sibs.len() != d3 - cap_d3 {
+        return false;
+    }
+    let mut cur = leaf_digest;
+    let mut idx = leaf_idx;
+    for s2 in sibs {
+        let trit = idx % 3;
+        let ch = match trit {
+            0 => [cur, s2[0], s2[1]],
+            1 => [s2[0], cur, s2[1]],
+            _ => [s2[0], s2[1], cur],
+        };
+        cur = compress3(ch);
+        idx /= 3;
+    }
+    if idx >= cap_len {
+        return false;
+    }
+    cur == cap[idx]
+}
+
+pub fn fold_leaf_base(leaf: &[F], leaf_idx: usize, log_n: usize, alphas: &[EF]) -> EF {
+    let k = alphas.len();
+    assert_eq!(leaf.len(), 1usize << k);
+    let w_n_inv = F::two_adic_generator(log_n).inv();
+    let mut y_base_inv = w_n_inv.pow(leaf_idx as u64);
+    let w_k_inv = F::two_adic_generator(k).inv();
+    let half_a0 = alphas[0].scale(F(INV_2).mul(y_base_inv));
+    let mut cur = vec![EF::ZERO; 1usize << (k - 1)];
+    for m in 0..(1usize << (k - 1)) {
+        let v0 = leaf[2 * m];
+        let v1 = leaf[2 * m + 1];
+        let sum_h = v0.add(v1).mul(F(INV_2));
+        let diff = v0.sub(v1);
+        let rot = w_k_inv.pow(bitrev(m, k - 1) as u64);
+        cur[m] = half_a0.scale(diff.mul(rot)).add_base(sum_h);
+    }
+    y_base_inv = y_base_inv.square();
+    for s in 1..k {
+        let pairs = 1usize << (k - 1 - s);
+        let w_inv = F::two_adic_generator(k - s).inv();
+        let half_as = alphas[s].scale(F(INV_2).mul(y_base_inv));
+        for m in 0..pairs {
+            let v0 = cur[2 * m];
+            let v1 = cur[2 * m + 1];
+            let sum_h = v0.add(v1).scale(F(INV_2));
+            let diff = v0.sub(v1);
+            let rot = w_inv.pow(bitrev(m, k - 1 - s) as u64);
+            cur[m] = sum_h.add(half_as.mul(diff.scale(rot)));
+        }
+        y_base_inv = y_base_inv.square();
+    }
+    cur[0]
+}
+
+pub fn fold_leaf_ef(leaf: &[EF], leaf_idx: usize, log_n: usize, alphas: &[EF]) -> EF {
+    let k = alphas.len();
+    assert_eq!(leaf.len(), 1usize << k);
+    let w_inv_n = F::two_adic_generator(log_n).inv();
+    let mut y_base_inv = w_inv_n.pow(leaf_idx as u64);
+    let mut cur = leaf.to_vec();
+    for s in 0..k {
+        let pairs = 1usize << (k - 1 - s);
+        let w_inv = F::two_adic_generator(k - s).inv();
+        let half_as = alphas[s].scale(F(INV_2).mul(y_base_inv));
+        for m in 0..pairs {
+            let v0 = cur[2 * m];
+            let v1 = cur[2 * m + 1];
+            let sum_h = v0.add(v1).scale(F(INV_2));
+            let diff = v0.sub(v1);
+            let rot = w_inv.pow(bitrev(m, k - 1 - s) as u64);
+            cur[m] = sum_h.add(half_as.mul(diff.scale(rot)));
+        }
+        y_base_inv = y_base_inv.square();
+    }
+    cur[0]
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct WcpuGkrLayerProof {
+    pub sc_polys: Vec<[EF; GKR4_DEG]>,
+    pub children: [EF; 8],
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct WcpuGkrProof {
+    pub root_ch: Vec<EF>,
+    pub inv_den0: EF,
+    pub layers: Vec<WcpuGkrLayerProof>,
+}
+
+#[derive(Clone, Debug)]
+pub struct WcpuGkrOut {
+    pub r_leaf: Vec<EF>,
+    pub p_leaf: EF,
+    pub q_leaf: EF,
+    pub lam_final: EF,
+    pub final_claim: EF,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct WcpuTree0Opening {
+    pub leaf: Vec<F>,
+    pub sibs: Vec<[Digest5; 2]>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct WcpuTreeEfOpening {
+    pub leaf: Vec<EF>,
+    pub sibs: Vec<[Digest5; 2]>,
+}
 
 // ========================================================================= Profiles & Geometry
 

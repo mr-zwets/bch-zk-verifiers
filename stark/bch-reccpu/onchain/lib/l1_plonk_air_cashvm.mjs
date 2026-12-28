@@ -21,12 +21,29 @@ import {
   MULE_PK as IR_MULE_PK, CANON17 as IR_CANON17,
 } from '../../../cashir/kernels/whir_kernels.mjs';
 import {
-  RC_INIT, RC_FINAL, RC_INT, DOMAIN_NODE_3,
-} from './reccpu_air_spec.mjs';
-import {
   GLOBAL_ONE_BYTE_IDS, LOCAL_ONE_BYTE_POOL, compactProgramV2,
 } from './compact_v2.mjs';
 import {verifyGkr4JS, gkr4Geometry} from './gkr4_cashvm.mjs';
+
+const DOMAIN_NODE_3 = 0x524543334e4f4433n; // "REC3NOD3"
+const _DM_RC = (() => {
+  const T = 16, R_P = 26, total = 4 * T + R_P + 4 * T;
+  const rcs = [];
+  const prefix = Buffer.from('rec3-dm-gl16-rc-v1', 'ascii');
+  let idx = 0;
+  while (rcs.length < total) {
+    const v = readU64le(sha256(prefix, u32le(idx++)), 0);
+    if (v < P) rcs.push(v);
+  }
+  return {
+    rcInit: Array.from({length: 4}, (_, r) => rcs.slice(r * T, (r + 1) * T)),
+    rcInt: rcs.slice(4 * T, 4 * T + R_P),
+    rcFinal: Array.from({length: 4}, (_, r) => rcs.slice(4 * T + R_P + r * T, 4 * T + R_P + (r + 1) * T)),
+  };
+})();
+const RC_INIT = _DM_RC.rcInit;
+const RC_INT = _DM_RC.rcInt;
+const RC_FINAL = _DM_RC.rcFinal;
 
 const B0 = Uint8Array.of(0);
 
