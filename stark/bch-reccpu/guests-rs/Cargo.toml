@@ -49,6 +49,18 @@ path = "src/bin/rust_private_rollup.rs"
 test = false
 bench = false
 
+[[bin]]
+name = "rust_rollup_pq_32tx"
+path = "src/bin/rust_rollup_pq_32tx.rs"
+test = false
+bench = false
+
+[[bin]]
+name = "rust_spv_header_chain"
+path = "src/bin/rust_spv_header_chain.rs"
+test = false
+bench = false
+
 [profile.release]
 opt-level = "z"
 lto = "fat"

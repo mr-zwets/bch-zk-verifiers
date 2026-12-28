@@ -32,11 +32,12 @@ use crate::gkr4_logup::{
 use crate::rv32im_air::{
     apply_b2_blinding, build_elf_tree_3ary, build_gkr_leaves, build_shift_t_table,
     compute_prog_hash_gl16_rt_elf_traced, eval_pub_elf_at_point,
-    eval_row_coords_full, eval_rv32im_air_full, eval_rv32im_leaf_combined_full,
-    eval_shift_t, open_elf_tree_leaf, pub_row_eval_boot_io, pub_row_eval_from_elf_and_io,
-    pub_row_eval_from_elf_evals_and_io, shift_row, InnerProfile, PubRowEval, PublicRowTables,
-    PublicStatement, DEG_ZC, DEG_ZC_BOOT, DOMAIN_ELF_META, ELF_COL_MAP, LOG_COLS, LOG_ELF_COLS,
-    LOG_GROUPS, N_COLS, N_ELF_COLS, N_NEXT, N_NEXT_BOOT, NEXT_COLS, NEXT_COLS_BOOT,
+    eval_row_coords_ext, eval_rv32im_air_ext, eval_rv32im_leaf_combined_ext,
+    eval_shift_t, open_elf_tree_leaf, pub_row_eval_boot_io_ext,
+    pub_row_eval_from_elf_and_io, pub_row_eval_from_elf_evals_and_io, shift_row, InnerProfile,
+    PubRowEval, PublicRowTables, PublicStatement, DEG_ZC, DEG_ZC_BOOT, DOMAIN_ELF_META,
+    ELF_COL_MAP, LOG_COLS, LOG_ELF_COLS, LOG_GROUPS, N_COLS, N_ELF_COLS, N_NEXT, N_NEXT_BOOT,
+    NEXT_COLS, NEXT_COLS_BOOT,
 };
 use crate::sha256::sha256;
 
@@ -343,6 +344,16 @@ impl InnerWhirConfig {
         Self::dev_pow8(InnerProfile::L0B_M19_ZK_P2)
     }
 
+    /// Multi-Chunk IVC Tier-0 Leaf PRODUCTION config (`L0B_CHUNK_P2`, `m0=19, lb0=7, K=[5,5], ds=[2], Q=[36,24], pow=28` -> `142.6600 b`).
+    pub fn prod_l0b_chunk_p2() -> Self {
+        Self::prod(InnerProfile::L0B_CHUNK_P2)
+    }
+
+    /// Fast development / test config for `L0B_CHUNK_P2` (`--pow dev8`).
+    pub fn dev_pow8_l0b_chunk_p2() -> Self {
+        Self::dev_pow8(InnerProfile::L0B_CHUNK_P2)
+    }
+
     /// Fast development / test config (`--pow dev8`).
     pub fn dev_pow8(profile: InnerProfile) -> Self {
         Self::uniform_pow(profile, 8)
@@ -394,7 +405,9 @@ impl InnerWhirConfig {
                 out.push(F(p.n_ood as u64));
             }
             if p.use_boot_hash {
-                out.push(F(if p.use_p2 {
+                out.push(F(if p.use_chunk {
+                    4
+                } else if p.use_p2 {
                     if p.is_zk() { 3 } else { 2 }
                 } else {
                     1
@@ -1375,6 +1388,8 @@ pub fn profile_to_id(p: InnerProfile) -> u8 {
         9
     } else if p == InnerProfile::L0B_M19_ZK_P2 {
         10
+    } else if p == InnerProfile::L0B_CHUNK_P2 {
+        11
     } else {
         panic!("unsupported InnerProfile '{}'", p.name);
     }
@@ -1393,6 +1408,7 @@ pub fn profile_from_id(id: u8) -> Result<InnerProfile, String> {
         8 => Ok(InnerProfile::L0B_1TREE_LB10_2R),
         9 => Ok(InnerProfile::L0B_1TREE_P2),
         10 => Ok(InnerProfile::L0B_M19_ZK_P2),
+        11 => Ok(InnerProfile::L0B_CHUNK_P2),
         other => Err(format!("unknown InnerProfile id {}", other)),
     }
 }
@@ -2334,8 +2350,8 @@ pub fn prove_inner_rv32_with_seed32(
     };
     let rt_elf = elf_bundle.as_ref().map(|b| b.4);
     let cap_elf = elf_bundle.as_ref().map(|b| b.5.clone()).unwrap_or_default();
-    let elf_max_addr = if use_rt_elf || use_boot_hash { stmt.elf_max_addr } else { 0 };
-    let n_elf_init = if use_rt_elf || use_boot_hash { stmt.elf_init.len() as u32 } else { 0 };
+    let elf_max_addr = if (use_rt_elf || use_boot_hash) && !profile.use_chunk { stmt.elf_max_addr } else { 0 };
+    let n_elf_init = if (use_rt_elf || use_boot_hash) && !profile.use_chunk { stmt.elf_init.len() as u32 } else { 0 };
 
     // 1. Apply Critic 1's Dual-Half B2 row blinding (when is_zk)
     let mut trace = trace_raw.to_vec();
@@ -2508,7 +2524,10 @@ pub fn prove_inner_rv32_with_seed32(
     tr.absorb(&cfg.header_elems());
     tr.absorb(&pub_stmt.to_transcript_elems());
     tr.absorb_digest(&rt0_in);
-    if use_boot_hash {
+    if profile.use_chunk {
+        let cb = stmt.chunk.as_ref().expect("L0B_CHUNK_P2 statement missing ChunkBoundary");
+        tr.absorb(&cb.to_transcript_elems());
+    } else if use_boot_hash {
         tr.absorb(&[F(elf_max_addr as u64), F(n_elf_init as u64)]);
     }
 
@@ -2656,9 +2675,9 @@ pub fn prove_inner_rv32_with_seed32(
 
                 for t in 0..n_eval_pts {
                     x_pt[round] = EF::from_base(F(t as u64));
-                    let rc = eval_row_coords_full(&x_pt, use_boot_hash, profile.use_p2);
+                    let rc = eval_row_coords_ext(&x_pt, use_boot_hash, profile.use_p2, profile.use_chunk);
                     let cur_n4 = [cur_n[0], cur_n[1], cur_n[16], cur_n[17]];
-                    let air_v = eval_rv32im_air_full(
+                    let air_v = eval_rv32im_air_ext(
                         &rc,
                         &cur_c,
                         &cur_n,
@@ -2672,8 +2691,9 @@ pub fn prove_inner_rv32_with_seed32(
                         profile.forbid_trap(),
                         use_boot_hash,
                         profile.use_p2,
+                        stmt.chunk.as_ref(),
                     );
-                    let leaf_v = eval_rv32im_leaf_combined_full(
+                    let leaf_v = eval_rv32im_leaf_combined_ext(
                         &rc,
                         &cur_c,
                         &cur_n4,
@@ -2685,6 +2705,7 @@ pub fn prove_inner_rv32_with_seed32(
                         use_rt_elf,
                         use_boot_hash,
                         profile.use_p2,
+                        profile.use_chunk,
                     );
                     ys[t] = ys[t].add(cur_et.mul(air_v).add(kappa.mul(cur_el.mul(leaf_v))));
                     if t + 1 < n_eval_pts {
@@ -3477,6 +3498,7 @@ pub fn prove_inner_rv32_with_seed32(
                     | InnerProfile::L0B_1TREE_LB10_2R
                     | InnerProfile::L0B_1TREE_P2
                     | InnerProfile::L0B_M19_ZK_P2
+                    | InnerProfile::L0B_CHUNK_P2
             );
             let (fin_sc, q_pow, ops) = if fin_batch_t2 {
                 // `fin_sc`-batched Tree-2 verification (`> 188 b` SZ soundness):
@@ -3735,7 +3757,13 @@ pub fn verify_inner_rv32(
     tr.absorb(&cfg.header_elems());
     tr.absorb(&pub_stmt.to_transcript_elems());
     tr.absorb_digest(&proof.rt0_in);
-    if use_boot_hash {
+    if profile.use_chunk {
+        let cb = stmt
+            .chunk
+            .as_ref()
+            .ok_or_else(|| "missing ChunkBoundary for use_chunk proof".to_string())?;
+        tr.absorb(&cb.to_transcript_elems());
+    } else if use_boot_hash {
         tr.absorb(&[F(proof.elf_max_addr as u64), F(proof.n_elf_init as u64)]);
     }
 
@@ -3843,9 +3871,9 @@ pub fn verify_inner_rv32(
     }
     tr.absorb_efs(&all_out);
 
-    let rc = eval_row_coords_full(&r_zc, use_boot_hash, profile.use_p2);
+    let rc = eval_row_coords_ext(&r_zc, use_boot_hash, profile.use_p2, profile.use_chunk);
     let (pub_elf, pub_row_eval) = if use_boot_hash {
-        let pr = pub_row_eval_boot_io(
+        let pr = pub_row_eval_boot_io_ext(
             &rc,
             proof.elf_max_addr,
             pub_stmt.active_pub_in(),
@@ -3853,6 +3881,7 @@ pub fn verify_inner_rv32(
             &pub_stmt.ctx,
             &r_zc,
             gamma_lu,
+            profile.use_chunk,
         );
         let pe6 = [
             EF::ZERO,
@@ -3897,7 +3926,7 @@ pub fn verify_inner_rv32(
     };
     let eq_tau_val = eval_eq(&tau, &r_zc);
     let eq_lu_val = eval_eq(r_row_lu, &r_zc);
-    let air_eval = eval_rv32im_air_full(
+    let air_eval = eval_rv32im_air_ext(
         &rc,
         &proof.col_eval,
         &next_full,
@@ -3911,8 +3940,9 @@ pub fn verify_inner_rv32(
         profile.forbid_trap(),
         use_boot_hash,
         profile.use_p2,
+        stmt.chunk.as_ref(),
     );
-    let leaf_eval = eval_rv32im_leaf_combined_full(
+    let leaf_eval = eval_rv32im_leaf_combined_ext(
         &rc,
         &proof.col_eval,
         &proof.next_eval,
@@ -3924,6 +3954,7 @@ pub fn verify_inner_rv32(
         use_rt_elf,
         use_boot_hash,
         profile.use_p2,
+        profile.use_chunk,
     );
     let mut expected_zc = eq_tau_val
         .mul(air_eval)
@@ -4106,6 +4137,7 @@ pub fn verify_inner_rv32(
             | InnerProfile::L0B_1TREE_LB10_2R
             | InnerProfile::L0B_1TREE_P2
             | InnerProfile::L0B_M19_ZK_P2
+            | InnerProfile::L0B_CHUNK_P2
     );
     let last_r = n_rounds - 1;
     let mut alphas_fin = Vec::with_capacity(profile.m_final());

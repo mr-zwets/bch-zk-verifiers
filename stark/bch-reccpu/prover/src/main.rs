@@ -8,12 +8,17 @@ use bch_reccpu_prover::inner_rv32im::{
     prove_inner_rv32_with_seed32, verify_inner_rv32, InnerRv32Proof, InnerWhirConfig, ProofDefect,
     PUB_STMT_BYTES,
 };
+use bch_reccpu_prover::ivc_demos::load_ivc_guest;
+use bch_reccpu_prover::ivc_tree::{prove_ivc_tree, IvcMode};
 use bch_reccpu_prover::l1_plonk::{pub_stmt_16_to_bytes, verify_l1_plonk_trace_direct, L1P_N_ROWS};
 use bch_reccpu_prover::l1_plonk_l0a::build_l0a_plonk_trace;
 use bch_reccpu_prover::l1_plonk_l0b::build_l0b_l1_plonk_trace;
 use bch_reccpu_prover::outer_gkr4::OUTER_PUB_STMT_BYTES;
 use bch_reccpu_prover::outer_whir_plonk::{
     prove_outer_plonk, verify_outer_plonk, OuterPlonkConfig, OuterPlonkProof,
+};
+use bch_reccpu_prover::outer_whir_plonk_64k::{
+    verify_outer_plonk_64k, OuterPlonk64KConfig, OuterPlonk64KProof, L1P64_N_ROWS,
 };
 use bch_reccpu_prover::rv32im_air::{verify_trace_direct, InnerProfile};
 use bch_reccpu_prover::sha256::hex_encode;
@@ -469,6 +474,179 @@ fn cmd_prove_3b_profile(
     );
 }
 
+fn cmd_prove_ivc(
+    program: &str,
+    pow_str: &str,
+    out_dir: &str,
+    ctx_hex: Option<&str>,
+    forced_k: Option<usize>,
+) {
+    let mode = match pow_str {
+        "prod" | "prod128" => IvcMode::Prod128,
+        "dev8" | "dev" => IvcMode::Dev8,
+        other => panic!("prove-ivc --pow expects 'dev8' or 'prod', got '{}'", other),
+    };
+    let ctx_f = ctx_hex.map(parse_ctx_hex).unwrap_or([F::ZERO; 4]);
+    let ctx_u64 = ctx_f.map(|x| x.0);
+
+    let (elf, pub_in, wit, exp_out, _default_k) =
+        load_ivc_guest(program, ctx_u64).expect("load_ivc_guest failed");
+    let out = prove_ivc_tree(&elf, &pub_in, &wit, ctx_u64, forced_k, mode)
+        .expect("prove_ivc_tree failed");
+
+    // Cross-check expected public outputs
+    assert_eq!(out.pub_stmt.n_pub_out as usize, 8, "IVC guest must emit 8 pub_out words");
+    for k in 0..8 {
+        assert_eq!(out.pub_stmt.pub_out[k], (k as u32, exp_out[k]), "pub_out[{}] mismatch", k);
+    }
+
+    let outer_cfg = mode.outer_cfg();
+    let outer_bin = out.proof.to_bytes(&outer_cfg);
+    let decoded = OuterPlonk64KProof::from_bytes(&outer_bin, &out.rt_pre, &out.pub_stmt_bytes, &outer_cfg)
+        .expect("OuterPlonk64KProof::from_bytes roundtrip failed");
+    assert_eq!(decoded, out.proof);
+
+    let tv = Instant::now();
+    let _vtr = verify_outer_plonk_64k(&decoded, &out.rt_pre, &out.pub_stmt_bytes, &outer_cfg)
+        .expect("verify_outer_plonk_64k failed");
+    let ms_verify = tv.elapsed().as_secs_f64() * 1000.0;
+
+    let dir = Path::new(out_dir);
+    std::fs::create_dir_all(dir).unwrap_or_else(|e| panic!("mkdir {}: {}", out_dir, e));
+    std::fs::write(dir.join("outer_proof.bin"), &outer_bin).expect("write outer_proof.bin");
+    std::fs::write(dir.join("pub_stmt.bin"), &out.pub_stmt_bytes).expect("write pub_stmt.bin");
+
+    let prog_hash_hex = hex_encode(&out.pub_stmt_bytes[0..40]);
+    let rt_pre_hex = hex_encode(&out.rt_pre);
+    let st = &out.stats;
+    let bd = &st.outer_stats.breakdown;
+    let rss_str = read_peak_rss_mb()
+        .map(|m| format!("{:.1} MB", m))
+        .unwrap_or_else(|| "n/a".to_string());
+
+    let rt_pre_json = format!(
+        concat!(
+            "{{\n",
+            "  \"schema\": \"bch-l1plonk-64k-ivc-rtpre-v1\",\n",
+            "  \"stage\": \"ivc\",\n",
+            "  \"program\": \"{}\",\n",
+            "  \"prog_hash_gl16\": \"{}\",\n",
+            "  \"pow\": \"{}\",\n",
+            "  \"k_chunks\": {},\n",
+            "  \"active_chunks\": {},\n",
+            "  \"total_cycles\": {},\n",
+            "  \"total_p2_calls\": {},\n",
+            "  \"tree_levels\": {},\n",
+            "  \"fold_pow\": [{}, {}, {}],\n",
+            "  \"query_pow\": [{}, {}, {}],\n",
+            "  \"domain_header_hex\": \"{}\",\n",
+            "  \"rt_pre\": \"{}\",\n",
+            "  \"rt_w\": \"{}\",\n",
+            "  \"used_rows\": {},\n",
+            "  \"total_rows\": {},\n",
+            "  \"proof_bytes\": {},\n",
+            "  \"ms_chunks\": {:.1},\n",
+            "  \"ms_leaf2\": {:.1},\n",
+            "  \"ms_node2\": {:.1},\n",
+            "  \"ms_root64_build\": {:.1},\n",
+            "  \"ms_outer_64k\": {:.1},\n",
+            "  \"ms_total\": {:.1}\n",
+            "}}\n"
+        ),
+        program,
+        prog_hash_hex,
+        pow_str,
+        st.k_chunks,
+        st.active_chunks,
+        st.total_cycles,
+        st.total_p2_calls,
+        st.tree_levels,
+        outer_cfg.fold_pow[0], outer_cfg.fold_pow[1], outer_cfg.fold_pow[2],
+        outer_cfg.query_pow[0], outer_cfg.query_pow[1], outer_cfg.query_pow[2],
+        hex_encode(&outer_cfg.domain_header()),
+        rt_pre_hex,
+        hex_encode(&out.proof.rt_w),
+        st.root64_used_rows,
+        L1P64_N_ROWS,
+        outer_bin.len(),
+        st.ms_chunks,
+        st.ms_leaf2,
+        st.ms_node2,
+        st.ms_root64_build,
+        st.ms_outer_64k,
+        st.ms_total,
+    );
+    std::fs::write(dir.join("rt_pre.json"), rt_pre_json).expect("write rt_pre.json");
+
+    println!(
+        "[PROVE-IVC {} pow={} K={}] PASS! out={} | cycles={} p2={} active_chunks={} | ROOT64={}/{} | proof={} B ({:.2} KB) | chunks={:.2}s leaf2={:.2}s node2={:.2}s outer64={:.2}s total={:.2}s | verify={:.2}ms | peak_rss={}",
+        program,
+        pow_str,
+        st.k_chunks,
+        out_dir,
+        st.total_cycles,
+        st.total_p2_calls,
+        st.active_chunks,
+        st.root64_used_rows,
+        L1P64_N_ROWS,
+        bd.total_bytes,
+        bd.total_bytes as f64 / 1024.0,
+        st.ms_chunks / 1000.0,
+        st.ms_leaf2 / 1000.0,
+        st.ms_node2 / 1000.0,
+        st.ms_outer_64k / 1000.0,
+        st.ms_total / 1000.0,
+        ms_verify,
+        rss_str,
+    );
+    println!(
+        "  prog_hash={} | rt_pre={} | sibs={:?}",
+        prog_hash_hex,
+        rt_pre_hex,
+        bd.sib_counts,
+    );
+}
+
+fn cmd_verify_ivc(in_dir: &str, pow_override: Option<&str>) {
+    let dir = Path::new(in_dir);
+    let outer_bin = std::fs::read(dir.join("outer_proof.bin"))
+        .unwrap_or_else(|e| panic!("read outer_proof.bin: {}", e));
+    let pub_vec = std::fs::read(dir.join("pub_stmt.bin"))
+        .unwrap_or_else(|e| panic!("read pub_stmt.bin: {}", e));
+    assert_eq!(pub_vec.len(), OUTER_PUB_STMT_BYTES, "pub_stmt.bin must be 128 B");
+    let mut pub_stmt_bytes = [0u8; OUTER_PUB_STMT_BYTES];
+    pub_stmt_bytes.copy_from_slice(&pub_vec);
+
+    let rt_json = std::fs::read_to_string(dir.join("rt_pre.json"))
+        .unwrap_or_else(|e| panic!("read rt_pre.json: {}", e));
+    let rt_pre_hex = json_extract_str(&rt_json, "rt_pre").expect("missing rt_pre in rt_pre.json");
+    let rt_pre_vec = hex_decode(rt_pre_hex).expect("bad rt_pre hex");
+    let rt_pre: [u8; 32] = rt_pre_vec.try_into().expect("rt_pre must be 32 bytes");
+    let pow_str = pow_override
+        .or_else(|| json_extract_str(&rt_json, "pow"))
+        .unwrap_or("dev8");
+    let outer_cfg = match pow_str {
+        "prod" | "prod128" => OuterPlonk64KConfig::PROD_128,
+        "dev8" | "dev" => OuterPlonk64KConfig::DEV_POW8,
+        other => panic!("verify-ivc --pow expects 'dev8' or 'prod', got '{}'", other),
+    };
+
+    let t0 = Instant::now();
+    let proof = OuterPlonk64KProof::from_bytes(&outer_bin, &rt_pre, &pub_stmt_bytes, &outer_cfg)
+        .expect("OuterPlonk64KProof::from_bytes failed");
+    let _vtr = verify_outer_plonk_64k(&proof, &rt_pre, &pub_stmt_bytes, &outer_cfg)
+        .expect("verify_outer_plonk_64k failed");
+    let ms = t0.elapsed().as_secs_f64() * 1000.0;
+    println!(
+        "[VERIFY-IVC PASS] dir={} pow={} | proof={} B | verify={:.2}ms | rt_pre={}",
+        in_dir,
+        pow_str,
+        outer_bin.len(),
+        ms,
+        hex_encode(&rt_pre),
+    );
+}
+
 fn cmd_verify_1hop(in_dir: &str, pow_override: Option<&str>) {
     let dir = Path::new(in_dir);
     let outer_bin = std::fs::read(dir.join("outer_proof.bin"))
@@ -521,6 +699,7 @@ fn main() {
     let mut dir_path: Option<String> = None;
     let mut ctx_hex: Option<String> = None;
     let mut seed_opt: Option<u64> = None;
+    let mut forced_k: Option<usize> = None;
     let mut pow_bench_bits = 24u32;
 
     let mut i = 1usize;
@@ -561,6 +740,10 @@ fn main() {
             "--seed" => {
                 i += 1;
                 seed_opt = Some(args[i].parse().expect("invalid --seed"));
+            }
+            "--k" => {
+                i += 1;
+                forced_k = Some(args[i].parse().expect("invalid --k"));
             }
             "--bits" => {
                 i += 1;
@@ -608,6 +791,18 @@ fn main() {
             let p_str = pow_str.as_deref().unwrap_or("dev8");
             let out_dir = out_path.as_deref().expect("prove-5 requires --out <dir>");
             cmd_prove_5(&program, p_str, out_dir, ctx_hex.as_deref(), resolve_seed32());
+        }
+        "prove-ivc" => {
+            let p_str = pow_str.as_deref().unwrap_or("dev8");
+            let out_dir = out_path.as_deref().expect("prove-ivc requires --out <dir>");
+            cmd_prove_ivc(&program, p_str, out_dir, ctx_hex.as_deref(), forced_k);
+        }
+        "verify-ivc" => {
+            let in_dir = dir_path
+                .as_deref()
+                .or(out_path.as_deref())
+                .expect("verify-ivc requires --dir <dir>");
+            cmd_verify_ivc(in_dir, pow_str.as_deref());
         }
         "bench" | "prove" => {
             let p_str = pow_str.as_deref().unwrap_or("dev8");

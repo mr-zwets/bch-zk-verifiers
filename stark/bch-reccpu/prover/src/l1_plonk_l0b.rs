@@ -29,25 +29,49 @@ use crate::dm_gl16::{
     empty_hashes_3ary, Digest5, DOMAIN_FS_IN, DOMAIN_GUEST_P2, DOMAIN_LEAF, RATE, RATE_EF,
     RC_FINAL, RC_INIT, RC_INT, T, TAG_POW,
 };
+use crate::emu::{CHUNK_PC_INIT, CHUNK_RW_BASE};
 use crate::fft::bitrev;
 use crate::field::{EF, F, INV_2, P};
 use crate::gkr4_logup::{GKR4_DEG, GKR4_DEG_MASKED_R0};
 use crate::inner_rv32im::{
     whir_coset_shift, InnerRv32Proof, InnerWhirConfig, PubStmtBytes, MAX_PUB_IN, MAX_PUB_OUT,
 };
+use crate::ivc_plonk::IvcPlonkProfile;
+use crate::ivc_plonk_ver::c_hash_node_statement;
+use crate::ivc_stmt::{NodeStatement, DOMAIN_IVC_NODE, NODE_STMT_ELEMS};
 use crate::l1_plonk::{host_checks, L1PlonkBuilder, L1PlonkTrace, Wire3, L1P_N_ROWS};
 use crate::l1_plonk_l0a::{pack_pub_stmt_16, DOMAIN_IO_PUB};
 use crate::rv32im_air::{
     InnerProfile, PublicStatement, C_A0, C_B0, C_DT1_HI, C_DT2_HI, C_DTD_HI, C_FIN_TS, C_FIN_VAL,
     C_F_ARITH, C_F_BIT, C_F_CTRL, C_F_DIV, C_F_MEM, C_F_MUL, C_F_SHIFT, C_HALTED, C_IMM,
-    C_M_SHAMT, C_M_U8, C_M_XOR4, C_NEW_RD, C_OLD_RD, C_PC, C_R0, C_RAM_ACTIVE, C_RAM_ADDR,
-    C_RAM_STEP_HI, C_RD, C_RD_NZ, C_RS1, C_RS1_VAL, C_RS2, C_S0, C_S1, C_S2, C_TS1, C_TS2, C_TSD,
-    C_U0, C_USE_IMM, C_V0, C_W0, C_X0, DEG_ZC_BOOT, DOMAIN_ELF_META, INV_16, INV_4, LOG_GROUPS,
-    N_COLS, N_GROUPS, N_NEXT_BOOT, POW2_31, POW2_32, TAG_BLIND, TAG_P2_CALL, TAG_P2_IN,
-    TAG_PUB_IN, TAG_PUB_OUT, TAG_RAM, TAG_REG, TAG_ROM, TAG_SHAMT, TAG_U8, TAG_XOR4,
+    C_M_SHAMT, C_M_U8, C_M_XOR4, C_NEW_RD, C_OLD_RD, C_PAUSED, C_PC, C_R0, C_RAM_ACTIVE,
+    C_RAM_ADDR, C_RAM_STEP_HI, C_RD, C_RD_NZ, C_RS1, C_RS1_VAL, C_RS2, C_S0, C_S1, C_S2, C_TS1,
+    C_TS2, C_TSD, C_U0, C_USE_IMM, C_V0, C_W0, C_X0, DEG_ZC_BOOT, DOMAIN_CONT_STATE,
+    DOMAIN_ELF_META, INV_16, INV_4, LOG_GROUPS, N_COLS, N_GROUPS, N_NEXT_BOOT, POW2_31, POW2_32,
+    STATE_VAL_COLS, TAG_BLIND, TAG_P2_CALL, TAG_P2_IN, TAG_PUB_IN, TAG_PUB_OUT, TAG_RAM, TAG_REG,
+    TAG_ROM, TAG_SHAMT, TAG_U8, TAG_XOR4,
 };
 
 // ========================================================================= Pre-allocated Constants
+
+struct ChunkConsts {
+    dom_cont_state: Wire3,
+    dom_ivc_node: Wire3,
+    dom_leaf_34: Wire3, // [DOMAIN_LEAF, 34, 0] (Tree 0: 32 F + 2 salt = 4 RATE=11 perms)
+    dom_leaf_42: Wire3, // [DOMAIN_LEAF, 42, 0] (NodeStatement: 14 EF = 5 RATE_EF=9 perms)
+    chunk_pc_init: Wire3,
+    rw_base_m128: Wire3, // 0x0002_0000 - 128
+    tag_reg_m_ram: Wire3, // TAG_REG - TAG_RAM (mod P)
+    neg_f24: Wire3,
+    neg_f3: Wire3,
+    pow2_19: Wire3,
+    pow2_21: Wire3,
+    max_hi32: Wire3, // 2^32 - 1
+    emp13_a: Wire3,
+    emp13_b: Wire3,
+    y_cap0_4: [Wire3; 4],
+    y_cap1_9: [Wire3; 9],
+}
 
 struct Consts {
     f2: Wire3,
@@ -136,6 +160,7 @@ struct Consts {
     // Phase 5 PoW & query bounds: (bits, 2^bits, max_hi, max_hi_w, limb_scales, opt_top_max_w_for_6limbs)
     pow_scales: Vec<(u32, Wire3, u64, Wire3, Vec<Wire3>, Option<Wire3>)>,
     max_hi_q: [Wire3; 2], // tree_h=23 (hi30: 2^30-1), tree_h=22 (hi31: 2^31-1)
+    chunk_c: Option<ChunkConsts>,
 }
 
 impl Consts {
@@ -144,13 +169,15 @@ impl Consts {
         assert!(
             profile == InnerProfile::L0B_1TREE_LB9_2R
                 || profile == InnerProfile::L0B_1TREE_P2
-                || profile == InnerProfile::L0B_M19_ZK_P2,
+                || profile == InnerProfile::L0B_M19_ZK_P2
+                || profile == InnerProfile::L0B_CHUNK_P2,
             "unsupported L0b 1-tree profile {}",
             profile.name
         );
         assert_eq!(cfg.cap_d3, 2);
         assert!(!cfg.use_rt_elf);
         let use_p2 = profile.use_p2;
+        let use_chunk = profile.use_chunk;
         let geoms = profile.round_geoms();
 
         let mk_bf_rots = |stage_k: usize| -> Vec<F> {
@@ -201,10 +228,12 @@ impl Consts {
 
         let coset0_inv = whir_coset_shift(profile, 0).inv();
         let coset1_inv = whir_coset_shift(profile, 1).inv();
+        let cap0_len = if use_chunk { 4 } else { 6 };
+        let cap1_len = if use_chunk { 9 } else { 8 };
         let (m0_w, m0_c, m0_o, p3_0, yc0) =
-            mk_m3(b, geoms[0].log_n, geoms[0].merkle3_depth - 2, 6, coset0_inv);
+            mk_m3(b, geoms[0].log_n, geoms[0].merkle3_depth - 2, cap0_len, coset0_inv);
         let (m1_w, m1_c, m1_o, p3_1, yc1) =
-            mk_m3(b, geoms[1].log_n, geoms[1].merkle3_depth - 2, 8, coset1_inv);
+            mk_m3(b, geoms[1].log_n, geoms[1].merkle3_depth - 2, cap1_len, coset1_inv);
 
         let emps = empty_hashes_3ary(15);
         let mk_dig = |b: &mut L1PlonkBuilder, d: Digest5| -> (Wire3, Wire3) {
@@ -292,6 +321,30 @@ impl Consts {
 
         let f2048 = pow2_small[11];
         let pow2_22 = b.const_f(F(1u64 << 22));
+        let (y_cap0_6, y_cap1_8, chunk_c) = if use_chunk {
+            let (emp13_a, emp13_b) = mk_dig(b, emps[13]);
+            let cc = ChunkConsts {
+                dom_cont_state: b.const_f(DOMAIN_CONT_STATE),
+                dom_ivc_node: b.const_f(DOMAIN_IVC_NODE),
+                dom_leaf_34: b.const3([DOMAIN_LEAF, F(34), F::ZERO]),
+                dom_leaf_42: b.const3([DOMAIN_LEAF, F(NODE_STMT_ELEMS as u64), F::ZERO]),
+                chunk_pc_init: b.const_f(F(CHUNK_PC_INIT as u64)),
+                rw_base_m128: b.const_f(F((CHUNK_RW_BASE - 128) as u64)),
+                tag_reg_m_ram: b.const_f(F(TAG_REG).sub(F(TAG_RAM))),
+                neg_f24: b.const_f(F(24).neg()),
+                neg_f3: b.const_f(F(3).neg()),
+                pow2_19: b.const_f(F(1u64 << 19)),
+                pow2_21: b.const_f(F(1u64 << 21)),
+                max_hi32: b.const_f(F(0xFFFF_FFFF)),
+                emp13_a,
+                emp13_b,
+                y_cap0_4: yc0.try_into().unwrap(),
+                y_cap1_9: yc1.try_into().unwrap(),
+            };
+            ([b.zero; 6], [b.zero; 8], Some(cc))
+        } else {
+            (yc0.try_into().unwrap(), yc1.try_into().unwrap(), None)
+        };
 
         Self {
             f2: small_f[2],
@@ -369,8 +422,8 @@ impl Consts {
             t_idx_c: [m0_c, m1_c],
             t_idx_off: [m0_o, m1_o],
             t_p3_top: [p3_0, p3_1],
-            y_cap0: yc0.try_into().unwrap(),
-            y_cap1: yc1.try_into().unwrap(),
+            y_cap0: y_cap0_6,
+            y_cap1: y_cap1_8,
             emp12_a,
             emp12_b,
             emp14_a,
@@ -380,6 +433,7 @@ impl Consts {
                 b.const_f(F((1u64 << 30) - 1)),
                 b.const_f(F((1u64 << 31) - 1)),
             ],
+            chunk_c,
         }
     }
 }
@@ -724,6 +778,24 @@ fn c_compress3(
     (oa, ob)
 }
 
+/// Fold `4` non-empty cap digests + `5` constant `empty[12]` (`9 -> 3 -> 1`, `3` `compress3` calls!).
+fn c_fold_cap4_to_root(b: &mut L1PlonkBuilder, ca: &[Wire3], cb: &[Wire3], k: &Consts) -> (Wire3, Wire3) {
+    debug_assert_eq!(ca.len(), 4);
+    let cc = k.chunk_c.as_ref().unwrap();
+    let g0 = c_compress3(b, ca[0], cb[0], ca[1], cb[1], ca[2], cb[2]);
+    let g1 = c_compress3(b, ca[3], cb[3], k.emp12_a, k.emp12_b, k.emp12_a, k.emp12_b);
+    c_compress3(b, g0.0, g0.1, g1.0, g1.1, cc.emp13_a, cc.emp13_b)
+}
+
+/// Fold `9` non-empty cap digests (`9 -> 3 -> 1`, `4` `compress3` calls!).
+fn c_fold_cap9_to_root(b: &mut L1PlonkBuilder, ca: &[Wire3], cb: &[Wire3]) -> (Wire3, Wire3) {
+    debug_assert_eq!(ca.len(), 9);
+    let g0 = c_compress3(b, ca[0], cb[0], ca[1], cb[1], ca[2], cb[2]);
+    let g1 = c_compress3(b, ca[3], cb[3], ca[4], cb[4], ca[5], cb[5]);
+    let g2 = c_compress3(b, ca[6], cb[6], ca[7], cb[7], ca[8], cb[8]);
+    c_compress3(b, g0.0, g0.1, g1.0, g1.1, g2.0, g2.1)
+}
+
 /// Fold `6` non-empty cap digests + `3` constant `empty[13]` (`9 -> 3 -> 1`, `3` `compress3` calls!).
 fn c_fold_cap6_to_root(b: &mut L1PlonkBuilder, ca: &[Wire3], cb: &[Wire3], k: &Consts) -> (Wire3, Wire3) {
     debug_assert_eq!(ca.len(), 6);
@@ -957,6 +1029,17 @@ struct CircuitRowCoords {
     p2_s3: Wire3,
     p2_io_0: Wire3,
     is_p2_io_trans: Wire3,
+    // Multi-chunk `L0B_CHUNK_P2` selectors (all `b.zero` when `!use_chunk`, ZERO extra gates!)
+    state_s0: Wire3,
+    state_in_s0: Wire3,
+    state_out_s0: Wire3,
+    eq_first_state_in: Wire3,
+    eq_last_state_in: Wire3,
+    eq_first_state_out: Wire3,
+    eq_last_state_out: Wire3,
+    is_reg_blk: Wire3,
+    blk_lo: Wire3,
+    blk_hi: Wire3,
     dm_act: Wire3,
     dm_s0: Wire3,
     dm_s1: Wire3,
@@ -981,6 +1064,7 @@ fn c_eval_row_coords_boot(
     k: &Consts,
     use_p2: bool,
     is_zk: bool,
+    use_chunk: bool,
 ) -> CircuitRowCoords {
     let l = x.len();
     debug_assert_eq!(l, if is_zk { 12 } else { 13 });
@@ -1117,6 +1201,16 @@ fn c_eval_row_coords_boot(
             p2_s3,
             p2_io_0,
             is_p2_io_trans,
+            state_s0: b.zero,
+            state_in_s0: b.zero,
+            state_out_s0: b.zero,
+            eq_first_state_in: b.zero,
+            eq_last_state_in: b.zero,
+            eq_first_state_out: b.zero,
+            eq_last_state_out: b.zero,
+            is_reg_blk: b.zero,
+            blk_lo: b.zero,
+            blk_hi: b.zero,
             dm_act,
             dm_s0,
             dm_s1,
@@ -1175,7 +1269,125 @@ fn c_eval_row_coords_boot(
         dm_s2,
         block_base,
         io_pair_base,
-    ) = if use_p2 {
+        state_s0,
+        state_in_s0,
+        state_out_s0,
+        eq_first_state_in,
+        eq_last_state_in,
+        eq_first_state_out,
+        eq_last_state_out,
+        is_reg_blk,
+        blk_lo,
+        blk_hi,
+    ) = if use_chunk {
+        let t_b1 = b.ef_mul(x[12], om_x[11]);
+        let t_b2 = b.ef_mul(x[10], x[9]);
+        let mut x_lo7 = x[0];
+        for bit in 1..7 {
+            x_lo7 = b.ef_mul(x_lo7, x[bit]);
+        }
+        let x_78 = b.ef_mul(x[7], x[8]);
+        let x_lo9 = b.ef_mul(x_lo7, x_78);
+        let x_lo11 = b.ef_mul(x_lo9, t_b2);
+
+        let eq_lo6 = b.ef_mul(eq_lo5, om_x[5]);
+        let eq_lo11 = b.ef_mul(eq_lo6, eq_hi6);
+        let eq_first_boot = b.ef_mul(is_boot, eq_lo11);
+        let eq_last_boot = b.ef_mul(is_boot, x_lo11);
+
+        let nx10 = b.ef_mul(om_x[1], om_x[0]);
+        let b_s0 = b.ef_mul(is_boot, nx10);
+        let is_boot_nx1 = b.ef_mul(is_boot, om_x[1]);
+        let is_boot_x1 = b.ef_mul(is_boot, x[1]);
+        let b_s1 = b.ef_mul(is_boot_nx1, x[0]);
+        let b_s2 = b.ef_mul(is_boot_x1, om_x[0]);
+
+        let is_exec = om_x[12];
+        let om12_x11 = b.ef_mul(om_x[12], x[11]);
+        let eq_last_exec = b.ef_mul(om12_x11, x_lo11); // eq(x, 4095)
+        let is_exec_trans = b.ef_sub(is_exec, eq_last_exec);
+
+        let is_p2 = b.ef_mul(t_b1, om_x[10]);
+        let is_p2_perm = b.ef_mul(is_p2, om_x[2]);
+        let is_p2_io = b.ef_mul(is_p2, x[2]);
+        let p2p_x1 = b.ef_mul(is_p2_perm, x[1]);
+        let p2_s0 = b.ef_mul(is_p2_perm, nx10);
+        let p2_s3 = b.ef_mul(p2p_x1, x[0]);
+        let p2io_x1 = b.ef_mul(is_p2_io, x[1]);
+        let p2_io_0 = b.ef_mul(is_p2_io, nx10);
+        let p2_s7 = b.ef_mul(p2io_x1, x[0]);
+        let is_p2_io_trans = b.ef_sub(is_p2_io, p2_s7);
+
+        let is_state = b.ef_mul(t_b1, x[10]);
+        let is_state_in = b.ef_mul(is_state, om_x[9]);
+        let is_state_out = b.ef_mul(is_state, x[9]);
+        let state_s0 = b.ef_mul(is_state, nx10);
+        let state_in_s0 = b.ef_mul(is_state_in, nx10);
+        let state_out_s0 = b.ef_mul(is_state_out, nx10);
+
+        let mut eq_lo9 = om_x[6];
+        for bit in 7..9 {
+            eq_lo9 = b.ef_mul(eq_lo9, om_x[bit]);
+        }
+        let prod_zero_9 = b.ef_mul(eq_lo6, eq_lo9);
+        let eq_first_state_in = b.ef_mul(is_state_in, prod_zero_9);
+        let eq_last_state_in = b.ef_mul(is_state_in, x_lo9);
+        let eq_first_state_out = b.ef_mul(is_state_out, prod_zero_9);
+        let eq_last_state_out = b.ef_mul(is_state_out, x_lo9);
+
+        let blk_lo = b.ef_fma(x[3], k.f2, x[2]);
+        let bh1 = b.ef_fma(x[5], k.f2, x[4]);
+        let bh2 = b.ef_fma(x[6], k.f4, bh1);
+        let bh3 = b.ef_fma(x[7], k.f8, bh2);
+        let blk_hi = b.ef_fma(x[8], k.f16, bh3);
+        let om45 = b.ef_mul(om_x[4], om_x[5]);
+        let is_reg_blk = b.ef_mul(om45, eq_lo9);
+
+        // dm_act = x12 * (1 - (1 - x11) * (1 - x10) * x2) = x12 - is_p2_io!
+        let dm_act = b.ef_sub(x[12], is_p2_io);
+        let dm_nx1 = b.ef_mul(dm_act, om_x[1]);
+        let dm_x1 = b.ef_mul(dm_act, x[1]);
+        let dm_s0 = b.ef_mul(dm_nx1, om_x[0]);
+        let dm_s1 = b.ef_mul(dm_nx1, x[0]);
+        let dm_s2 = b.ef_mul(dm_x1, om_x[0]);
+
+        let low_g = b.ef_fma(x[1], k.f2, x[0]);
+        let x2_4 = b.ef_mul(x[2], k.f4);
+        let rv_m_x2 = b.ef_sub(row_val, x2_4);
+        let block_base = b.ef_sub(rv_m_x2, low_g);
+        let io_pair_base = b.ef_add(rv_m_x2, low_g);
+        (
+            is_exec,
+            eq_last_exec,
+            is_exec_trans,
+            eq_first_boot,
+            eq_last_boot,
+            b_s0,
+            b_s1,
+            b_s2,
+            is_p2_io,
+            p2_s0,
+            p2_s3,
+            p2_io_0,
+            is_p2_io_trans,
+            dm_act,
+            dm_s0,
+            dm_s1,
+            dm_s2,
+            block_base,
+            io_pair_base,
+            state_s0,
+            state_in_s0,
+            state_out_s0,
+            eq_first_state_in,
+            eq_last_state_in,
+            eq_first_state_out,
+            eq_last_state_out,
+            is_reg_blk,
+            blk_lo,
+            blk_hi,
+        )
+    } else if use_p2 {
         let t_b1 = b.ef_mul(x[12], om_x[11]);
         let t_b2 = b.ef_mul(x[10], x[9]);
         let mut x_lo7 = x[0];
@@ -1248,6 +1460,16 @@ fn c_eval_row_coords_boot(
             dm_s2,
             block_base,
             io_pair_base,
+            b.zero,
+            b.zero,
+            b.zero,
+            b.zero,
+            b.zero,
+            b.zero,
+            b.zero,
+            b.zero,
+            b.zero,
+            b.zero,
         )
     } else {
         // Exact HEAD gate emission order for bit-identical published `RT_PRE_3B_{PROD,DEV8}_HEX`!
@@ -1292,6 +1514,16 @@ fn c_eval_row_coords_boot(
             b_s0,
             b_s1,
             b_s2,
+            b.zero,
+            b.zero,
+            b.zero,
+            b.zero,
+            b.zero,
+            b.zero,
+            b.zero,
+            b.zero,
+            b.zero,
+            b.zero,
             b.zero,
             b.zero,
         )
@@ -1352,6 +1584,16 @@ fn c_eval_row_coords_boot(
         p2_s3,
         p2_io_0,
         is_p2_io_trans,
+        state_s0,
+        state_in_s0,
+        state_out_s0,
+        eq_first_state_in,
+        eq_last_state_in,
+        eq_first_state_out,
+        eq_last_state_out,
+        is_reg_blk,
+        blk_lo,
+        blk_hi,
         dm_act,
         dm_s0,
         dm_s1,
@@ -1393,8 +1635,19 @@ fn c_bool_chk(b: &mut L1PlonkBuilder, v: Wire3) -> Wire3 {
     b.ef_mul(v, vm1)
 }
 
+struct CircuitChunkBoundary {
+    pc_in: Wire3,
+    pc_out: Wire3,
+    halted_in: Wire3,
+    halted_out: Wire3,
+    exit_code_in: Wire3,
+    exit_code_out: Wire3,
+    state_in_hash: [Wire3; 5],
+    state_out_hash: [Wire3; 5],
+}
+
 /// Complete `RV32IM` AIR (`forbid_trap = true`) + In-Trace `DM-GL16` Boot-Hash AIR (Section 11),
-/// exact parity with `eval_rv32im_air_full(..., forbid_trap = true, use_boot_hash = true)`!
+/// exact parity with `eval_rv32im_air_ext(..., forbid_trap = true, use_boot_hash = true)`!
 fn c_eval_rv32im_air_l0b_boot(
     b: &mut L1PlonkBuilder,
     rc: &CircuitRowCoords,
@@ -1410,10 +1663,12 @@ fn c_eval_rv32im_air_l0b_boot(
     k: &Consts,
     use_p2: bool,
     is_zk: bool,
+    chunk_opt: Option<&CircuitChunkBoundary>,
 ) -> Wire3 {
     let one = b.one;
     let pc = col[C_PC];
     let halted = col[C_HALTED];
+    let paused = if chunk_opt.is_some() { col[C_PAUSED] } else { b.zero };
     let f_arith = col[C_F_ARITH];
     let f_ctrl = col[C_F_CTRL];
     let f_bit = col[C_F_BIT];
@@ -1429,7 +1684,8 @@ fn c_eval_rv32im_air_l0b_boot(
     sum_f7 = b.ef_add(sum_f7, f_div);
     sum_f7 = b.ef_add(sum_f7, f_mem);
     let om_halted = b.ef_sub(one, halted);
-    let f_sys = b.ef_sub(om_halted, sum_f7);
+    let om_hp = if chunk_opt.is_some() { b.ef_sub(om_halted, paused) } else { om_halted };
+    let f_sys = b.ef_sub(om_hp, sum_f7);
 
     let s0 = col[C_S0];
     let s1 = col[C_S1];
@@ -1461,18 +1717,55 @@ fn c_eval_rv32im_air_l0b_boot(
     let next_pc = next_full[0];
     let next_halted = next_full[1];
     let next_ram_active = next_full[16];
+    let next_paused = next_full[17];
 
     let ie = rc.is_exec;
     let iet = rc.is_exec_trans;
-    let act = b.ef_mul(ie, om_halted);
+    let act = b.ef_mul(ie, om_hp);
 
-    let mut c: Vec<Wire3> = Vec::with_capacity(256);
+    let mut c: Vec<Wire3> = Vec::with_capacity(280);
 
-    // 1. Boundaries, Booleanity, HALT Freeze
-    let pc_m_init = b.ef_sub(pc, pc_init);
-    c.push(b.ef_mul(rc.eq_zero, pc_m_init));
-    c.push(b.ef_mul(rc.eq_zero, halted));
-    c.push(b.ef_mul(rc.eq_last_exec, om_halted));
+    // 1. Boundaries, Booleanity, HALT/PAUSE Freeze
+    if let Some(cb) = chunk_opt {
+        let pc_m_in = b.ef_sub(pc, cb.pc_in);
+        let h_m_hi = b.ef_sub(halted, cb.halted_in);
+        let bc_hi = c_bool_chk(b, cb.halted_in);
+        let bc_ho = c_bool_chk(b, cb.halted_out);
+        let eco_m_eci = b.ef_sub(cb.exit_code_out, cb.exit_code_in);
+        let eq0_hi = b.ef_mul(rc.eq_zero, cb.halted_in);
+        let om_ho = b.ef_sub(one, cb.halted_out);
+        let eq0_omho = b.ef_mul(rc.eq_zero, om_ho);
+        let pc_m_out = b.ef_sub(pc, cb.pc_out);
+        let h_m_ho = b.ef_sub(halted, cb.halted_out);
+        let bc_p = c_bool_chk(b, paused);
+        let ie_p = b.ef_mul(ie, paused);
+        let iet_p = b.ef_mul(iet, paused);
+        let om_np = b.ef_sub(one, next_paused);
+        let npc_m_pc_p = b.ef_sub(next_pc, pc);
+        let iet_h_p = b.ef_mul(iet, halted);
+
+        c.push(b.ef_mul(rc.eq_zero, pc_m_in));
+        c.push(b.ef_mul(rc.eq_zero, h_m_hi));
+        c.push(b.ef_mul(rc.eq_zero, paused));
+        c.push(b.ef_mul(rc.eq_zero, bc_hi));
+        c.push(b.ef_mul(rc.eq_zero, bc_ho));
+        c.push(b.ef_mul(eq0_hi, eco_m_eci));
+        c.push(b.ef_mul(eq0_omho, cb.exit_code_out));
+        c.push(b.ef_mul(rc.eq_last_exec, om_hp));
+        c.push(b.ef_mul(rc.eq_last_exec, pc_m_out));
+        c.push(b.ef_mul(rc.eq_last_exec, h_m_ho));
+        c.push(b.ef_mul(ie, bc_p));
+        c.push(b.ef_mul(ie_p, halted));
+        c.push(b.ef_mul(ie_p, sum_f7));
+        c.push(b.ef_mul(iet_p, om_np));
+        c.push(b.ef_mul(iet_p, npc_m_pc_p));
+        c.push(b.ef_mul(iet_h_p, next_paused));
+    } else {
+        let pc_m_init = b.ef_sub(pc, pc_init);
+        c.push(b.ef_mul(rc.eq_zero, pc_m_init));
+        c.push(b.ef_mul(rc.eq_zero, halted));
+        c.push(b.ef_mul(rc.eq_last_exec, om_halted));
+    }
 
     for &bv in &[
         halted, f_arith, f_ctrl, f_bit, f_shift, f_mul, f_div, f_mem, f_sys, s0, s1, s2, use_imm,
@@ -1516,9 +1809,9 @@ fn c_eval_rv32im_air_l0b_boot(
     } else {
         b.ef_mul(is_ecall, om_u01)
     };
-    let t_seq = b.ef_sub(om_halted, f_ctrl);
+    let t_seq = b.ef_sub(om_hp, f_ctrl);
     let is_normal_seq = b.ef_sub(t_seq, is_halt_ecall);
-    let iet_nh = b.ef_mul(iet, om_halted);
+    let iet_nh = b.ef_mul(iet, om_hp);
     let nh_m_he = b.ef_sub(next_halted, is_halt_ecall);
     c.push(b.ef_mul(iet_nh, nh_m_he));
     let pc_p4 = b.ef_add(pc, k.f4);
@@ -1922,6 +2215,11 @@ fn c_eval_rv32im_air_l0b_boot(
         let r_m_u = b.ef_sub(col[C_R0 + i], upd);
         c.push(b.ef_mul(fm_sh, r_m_u));
     }
+    if chunk_opt.is_some() {
+        c.push(b.ef_mul(fmem_st, col[C_X0 + 3]));
+        let x2_m2 = b.ef_sub(col[C_X0 + 2], k.f2);
+        c.push(b.ef_mul(fmem_st, x2_m2));
+    }
 
     // 9. Class 7: f_sys (`forbid_trap = true`: `fsys * s1 == 0`)
     let fsys = b.ef_mul(ie, f_sys);
@@ -1975,6 +2273,11 @@ fn c_eval_rv32im_air_l0b_boot(
         c.push(b.ef_mul(ec_p2, eq_al_out));
         c.push(b.ef_mul(ec_p2, eq_bnd_in));
         c.push(b.ef_mul(ec_p2, eq_bnd_out));
+        if chunk_opt.is_some() {
+            c.push(b.ef_mul(ec_p2, col[C_B0 + 3]));
+            let b2_m2 = b.ef_sub(col[C_B0 + 2], k.f2);
+            c.push(b.ef_mul(ec_p2, b2_m2));
+        }
         nrd_m_ord
     } else {
         // Exact HEAD gate emission order for bit-identical published `RT_PRE_3B_{PROD,DEV8}_HEX`!
@@ -1990,6 +2293,11 @@ fn c_eval_rv32im_air_l0b_boot(
     };
     let fec_u3 = b.ef_mul(fec, u3);
     c.push(b.ef_mul(fec_u3, nrd_m_ord));
+    if let Some(cb) = chunk_opt {
+        c.push(b.ef_mul(fec_u3, cb.halted_in));
+        let om_ho = b.ef_sub(one, cb.halted_out);
+        c.push(b.ef_mul(fec_u3, om_ho));
+    }
     let om_u0_u1 = b.ef_mul(om_u0, u1);
     let ec_wit = b.ef_mul(fec, om_u0_u1);
     c.push(b.ef_mul(ec_wit, nrd_m_rw));
@@ -2035,19 +2343,31 @@ fn c_eval_rv32im_air_l0b_boot(
     let nx1 = b.ef_sub(one, rc.x1);
 
     // 11a. Initial sponge state on row 6,144 (eq_first_boot) — Critic 1 Fix #1:
-    // Rate lanes S[0..11] == 0; Capacity lanes S[11..16] == [DOMAIN_ELF_META, pc_init, elf_max_addr, n_elf_init, 0]!
+    // Rate lanes S[0..11] == 0; Capacity lanes S[11..16] == [DOMAIN_ELF_META, pc_init, elf_max_addr, n_elf_init, 0]
+    // (or `[DOMAIN_ELF_META, CHUNK_PC_INIT, 0, 0, 1]` in chunk mode)!
     for j in 0..11 {
         c.push(b.ef_mul(rc.eq_first_boot, col[j]));
     }
     let d11 = b.ef_sub(col[11], k.dom_elf_meta);
-    let d12 = b.ef_sub(col[12], pc_init);
-    let d13 = b.ef_sub(col[13], elf_max_addr);
-    let d14 = b.ef_sub(col[14], n_elf_init);
-    c.push(b.ef_mul(rc.eq_first_boot, d11));
-    c.push(b.ef_mul(rc.eq_first_boot, d12));
-    c.push(b.ef_mul(rc.eq_first_boot, d13));
-    c.push(b.ef_mul(rc.eq_first_boot, d14));
-    c.push(b.ef_mul(rc.eq_first_boot, col[15]));
+    if chunk_opt.is_some() {
+        c.push(b.ef_mul(rc.eq_first_boot, d11));
+        let cc = k.chunk_c.as_ref().unwrap();
+        let d12 = b.ef_sub(col[12], cc.chunk_pc_init);
+        let d15 = b.ef_sub(col[15], one);
+        c.push(b.ef_mul(rc.eq_first_boot, d12));
+        c.push(b.ef_mul(rc.eq_first_boot, col[13]));
+        c.push(b.ef_mul(rc.eq_first_boot, col[14]));
+        c.push(b.ef_mul(rc.eq_first_boot, d15));
+    } else {
+        let d12 = b.ef_sub(col[12], pc_init);
+        let d13 = b.ef_sub(col[13], elf_max_addr);
+        let d14 = b.ef_sub(col[14], n_elf_init);
+        c.push(b.ef_mul(rc.eq_first_boot, d11));
+        c.push(b.ef_mul(rc.eq_first_boot, d12));
+        c.push(b.ef_mul(rc.eq_first_boot, d13));
+        c.push(b.ef_mul(rc.eq_first_boot, d14));
+        c.push(b.ef_mul(rc.eq_first_boot, col[15]));
+    }
 
     // 11b. Sub-row 0 boolean flags + inactive m_rom == 0 guards (STRICTLY on b_s0!)
     for &idx in &[32usize, 36, 40, 43] {
@@ -2060,6 +2380,46 @@ fn c_eval_rv32im_air_l0b_boot(
     let om_r1a = b.ef_sub(one, col[36]);
     let bs0_nr1 = b.ef_mul(b_s0, om_r1a);
     c.push(b.ef_mul(bs0_nr1, col[47]));
+
+    if let Some(cb) = chunk_opt {
+        let cc = k.chunk_c.as_ref().unwrap();
+        let d_ro0 = b.ef_sub(col[48], col[42]);
+        let d_ro1 = b.ef_sub(col[50], col[45]);
+        c.push(b.ef_mul(b_s0, d_ro0));
+        c.push(b.ef_mul(b_s0, d_ro1));
+
+        for j in 0..11 {
+            c.push(b.ef_mul(rc.eq_first_state_in, col[j]));
+            c.push(b.ef_mul(rc.eq_first_state_out, col[j]));
+        }
+        let d_dom = b.ef_sub(col[11], cc.dom_cont_state);
+        let d_pci = b.ef_sub(col[12], cb.pc_in);
+        let d_hi = b.ef_sub(col[13], cb.halted_in);
+        let d_eci = b.ef_sub(col[14], cb.exit_code_in);
+        c.push(b.ef_mul(rc.eq_first_state_in, d_dom));
+        c.push(b.ef_mul(rc.eq_first_state_in, d_pci));
+        c.push(b.ef_mul(rc.eq_first_state_in, d_hi));
+        c.push(b.ef_mul(rc.eq_first_state_in, d_eci));
+        c.push(b.ef_mul(rc.eq_first_state_in, col[15]));
+        c.push(b.ef_mul(rc.eq_first_state_in, col[32]));
+
+        let d_pco = b.ef_sub(col[12], cb.pc_out);
+        let d_ho = b.ef_sub(col[13], cb.halted_out);
+        let d_eco = b.ef_sub(col[14], cb.exit_code_out);
+        c.push(b.ef_mul(rc.eq_first_state_out, d_dom));
+        c.push(b.ef_mul(rc.eq_first_state_out, d_pco));
+        c.push(b.ef_mul(rc.eq_first_state_out, d_ho));
+        c.push(b.ef_mul(rc.eq_first_state_out, d_eco));
+        c.push(b.ef_mul(rc.eq_first_state_out, col[15]));
+        c.push(b.ef_mul(rc.eq_first_state_out, col[32]));
+
+        for &zc in &[36usize, 40, 42, 43, 44, 45] {
+            c.push(b.ef_mul(rc.state_s0, col[zc]));
+        }
+        for j in 0..8 {
+            c.push(b.ef_mul(rc.state_in_s0, col[48 + j]));
+        }
+    }
 
     if use_p2 {
         let dom_p2 = k.dom_guest_p2.unwrap();
@@ -2146,7 +2506,13 @@ fn c_eval_rv32im_air_l0b_boot(
     }
     c_apply_me(b, &mut t_b, k);
 
-    let dm_no_last = b.ef_sub(dm_act, rc.eq_last_boot);
+    let eq_dm_end = if chunk_opt.is_some() {
+        let t = b.ef_add(rc.eq_last_boot, rc.eq_last_state_in);
+        b.ef_add(t, rc.eq_last_state_out)
+    } else {
+        rc.eq_last_boot
+    };
+    let dm_no_last = b.ef_sub(dm_act, eq_dm_end);
     let dm_to_nxt = b.ef_sub(dm_no_last, dm_s1);
     if use_p2 {
         let dm_to_nxt_hi = b.ef_sub(dm_to_nxt, rc.p2_s3);
@@ -2156,12 +2522,20 @@ fn c_eval_rv32im_air_l0b_boot(
             let p0 = b.ef_mul(dm_s1, col[32 + j]);
             if j < 4 {
                 let p1 = b.ef_fma(dm_to_nxt, next_full[j], p0);
-                let p2 = b.ef_fma(rc.eq_last_boot, prog_hash[j], p1);
+                let mut p2 = b.ef_fma(rc.eq_last_boot, prog_hash[j], p1);
+                if let Some(cb) = chunk_opt {
+                    p2 = b.ef_fma(rc.eq_last_state_in, cb.state_in_hash[j], p2);
+                    p2 = b.ef_fma(rc.eq_last_state_out, cb.state_out_hash[j], p2);
+                }
                 let rhs = b.ef_mul(dm_act, t_b[j]);
                 c.push(b.ef_sub(p2, rhs));
             } else if j == 4 {
                 let p1 = b.ef_fma(dm_to_nxt_hi, next_full[4], p0);
-                let p2 = b.ef_fma(rc.eq_last_boot, prog_hash[4], p1);
+                let mut p2 = b.ef_fma(rc.eq_last_boot, prog_hash[4], p1);
+                if let Some(cb) = chunk_opt {
+                    p2 = b.ef_fma(rc.eq_last_state_in, cb.state_in_hash[4], p2);
+                    p2 = b.ef_fma(rc.eq_last_state_out, cb.state_out_hash[4], p2);
+                }
                 let rhs = b.ef_mul(dm_act_no_p2s3, t_b[4]);
                 c.push(b.ef_sub(p2, rhs));
             } else {
@@ -2286,12 +2660,15 @@ fn c_eval_rv32im_leaf_l0b_boot(
     k: &Consts,
     use_p2: bool,
     is_zk: bool,
+    use_chunk: bool,
 ) -> Wire3 {
     let one = b.one;
     let ie = rc.is_exec;
     let halted = col[C_HALTED];
+    let paused = if use_chunk { col[C_PAUSED] } else { b.zero };
     let om_halted = b.ef_sub(one, halted);
-    let act = b.ef_mul(ie, om_halted);
+    let om_hp = if use_chunk { b.ef_sub(om_halted, paused) } else { om_halted };
+    let act = b.ef_mul(ie, om_hp);
     let neg_act = b.ef_neg(act);
     let not_boot = b.ef_sub(one, rc.is_boot);
     let (is_boot_or_blind, not_boot_or_blind) = if is_zk {
@@ -2315,7 +2692,7 @@ fn c_eval_rv32im_leaf_l0b_boot(
     sum_f7 = b.ef_add(sum_f7, f_mul);
     sum_f7 = b.ef_add(sum_f7, f_div);
     sum_f7 = b.ef_add(sum_f7, f_mem);
-    let f_sys = b.ef_sub(om_halted, sum_f7);
+    let f_sys = b.ef_sub(om_hp, sum_f7);
 
     let mut ctl = b.ef_fma(f_ctrl, k.f2, f_arith);
     ctl = b.ef_fma(f_bit, k.f4, ctl);
@@ -2485,6 +2862,29 @@ fn c_eval_rv32im_leaf_l0b_boot(
         b.ef_fma(x12, diff, v_exec)
     };
 
+    let (state_num, d_state) = if use_chunk {
+        let cc = k.chunk_c.as_ref().unwrap();
+        let sn = b.ef_sub(rc.state_in_s0, rc.state_out_s0);
+        let om_reg = b.ef_sub(one, rc.is_reg_blk);
+        let tag_st = b.ef_fma(rc.is_reg_blk, cc.tag_reg_m_ram, k.tag_ram);
+        let b0 = b.ef_mul(om_reg, cc.rw_base_m128);
+        let b1 = b.ef_fma(rc.blk_hi, k.f128, b0);
+        let blo_scale = b.ef_fma(rc.is_reg_blk, cc.neg_f24, k.f32);
+        let base_addr = b.ef_fma(rc.blk_lo, blo_scale, b1);
+        let step_addr = b.ef_fma(rc.is_reg_blk, cc.neg_f3, k.f4);
+        let ds: [Wire3; 8] = std::array::from_fn(|j| {
+            let addr_j = if j == 0 {
+                base_addr
+            } else {
+                b.ef_fma(step_addr, k.small_f[j], base_addr)
+            };
+            d_fp4(b, tag_st, addr_j, col[STATE_VAL_COLS[j]], col[48 + j])
+        });
+        (sn, ds)
+    } else {
+        (b.zero, [b.zero; 8])
+    };
+
     // G0: ROM fetch + boot ROM0 supply (+ Pair A Q0 `+is_blind_gkr`) + Reg P1 read/write
     let d_g0_0 = d_fp4(b, k.tag_rom, col[C_PC], ctl_reg, col[C_IMM]);
     let d_g0_1 = d_fp4(b, k.tag_rom, col[33], col[34], col[35]);
@@ -2497,48 +2897,73 @@ fn c_eval_rv32im_leaf_l0b_boot(
     };
     (ps[0], qs[0]) = c_combine4(b, [neg_act, n_g0_1, neg_act, act], [d_g0_0, d_g0_1, d_g0_2, d_g0_3]);
 
-    // G1 (+ Pair C Q0 `+is_blind_gkr` on slot 3)
+    // G1 (+ Pair C Q0 `+is_blind_gkr` on slot 3, OR chunk `d_state[6]`)
     let d_g1_0 = d_fp4(b, k.tag_reg, col[C_RS2], rs2_val_eff, col[C_TS2]);
     let d_g1_1 = d_fp4(b, k.tag_reg, col[C_RD], col[C_OLD_RD], col[C_TSD]);
     let d_g1_2 = d_fp4(b, k.tag_reg, col[C_RD], col[C_NEW_RD], ts2);
-    let d_g1_3 = d_fp4(b, k.tag_ram, col[C_V0], a_word, col[C_V0 + 1]);
-    let n_g1_3 = if is_zk {
-        b.ef_add(neg_act_mem, rc.is_blind_gkr)
+    let d_g1_3_ram = d_fp4(b, k.tag_ram, col[C_V0], a_word, col[C_V0 + 1]);
+    let (n_g1_3, d_g1_3) = if use_chunk {
+        (b.ef_add(neg_act_mem, state_num), mux12(b, d_g1_3_ram, d_state[6]))
+    } else if is_zk {
+        (b.ef_add(neg_act_mem, rc.is_blind_gkr), d_g1_3_ram)
     } else {
-        neg_act_mem
+        (neg_act_mem, d_g1_3_ram)
     };
     (ps[1], qs[1]) = c_combine4(b, [neg_act, neg_act, act, n_g1_3], [d_g1_0, d_g1_1, d_g1_2, d_g1_3]);
 
     // G2
     let d_g2_0 = d_fp4(b, k.tag_reg, col[C_RS2], rs2_val_eff, ts1);
     let d_g2_1 = d_fp4(b, k.tag_ram, col[C_V0], r_word, ts3);
-    let d_g2_2 = d_fp2(b, k.tag_reg, rc.row_val);
-    let d_g2_3 = d_fp4(b, k.tag_reg, rc.row_val, col[C_FIN_VAL], col[C_FIN_TS]);
-    let neg_lo32 = b.ef_neg(rc.is_lo32);
-    (ps[2], qs[2]) = c_combine4(b, [act, act_mem, rc.is_lo32, neg_lo32], [d_g2_0, d_g2_1, d_g2_2, d_g2_3]);
-
-    // G3: Extra RAM Init (init_val == 0) + Extra RAM Final + (P2: TAG_P2_CALL) + T_SHAMT
-    let ram_slot_num = b.ef_mul(pr.is_extra_ram, col[C_RAM_ACTIVE]);
-    let neg_ram_slot = b.ef_neg(ram_slot_num);
-    let d_g3_0 = d_fp2(b, k.tag_ram, col[C_RAM_ADDR]);
-    let d_g3_1 = d_fp4(b, k.tag_ram, col[C_RAM_ADDR], col[C_FIN_VAL], col[C_FIN_TS]);
-    let (n_g3_2, d_g3_2) = if use_p2 {
-        let n2 = b.ef_sub(ec_p2, p2_io_0_act);
-        let d_ex = d_fp4(b, k.tag_p2_call, col[C_OLD_RD], b_word, ts0);
-        let d_p2 = d_fp4(b, k.tag_p2_call, col[8], col[9], col[10]);
-        (n2, mux12(b, d_ex, d_p2))
+    if use_chunk {
+        (ps[2], qs[2]) = c_combine4(
+            b,
+            [act, act_mem, state_num, state_num],
+            [d_g2_0, d_g2_1, d_state[0], d_state[1]],
+        );
     } else {
-        (
-            rc.is_blind_gkr,
-            d_fp4(b, k.tag_blind, col[C_A0], col[C_A0 + 1], col[C_A0 + 2]),
-        )
-    };
-    let d_g3_3 = d_fp3(b, k.tag_shamt, col[C_B0], col[C_V0]);
-    (ps[3], qs[3]) = c_combine4(
-        b,
-        [ram_slot_num, neg_ram_slot, n_g3_2, neg_act_shift],
-        [d_g3_0, d_g3_1, d_g3_2, d_g3_3],
-    );
+        let d_g2_2 = d_fp2(b, k.tag_reg, rc.row_val);
+        let d_g2_3 = d_fp4(b, k.tag_reg, rc.row_val, col[C_FIN_VAL], col[C_FIN_TS]);
+        let neg_lo32 = b.ef_neg(rc.is_lo32);
+        (ps[2], qs[2]) = c_combine4(b, [act, act_mem, rc.is_lo32, neg_lo32], [d_g2_0, d_g2_1, d_g2_2, d_g2_3]);
+    }
+
+    // G3: Extra RAM Init (init_val == 0) + Extra RAM Final (OR chunk `d_state[2..4]`) + (P2: TAG_P2_CALL) + T_SHAMT
+    if use_chunk {
+        let (n_g3_2, d_g3_2) = {
+            let n2 = b.ef_sub(ec_p2, p2_io_0_act);
+            let d_ex = d_fp4(b, k.tag_p2_call, col[C_OLD_RD], b_word, ts0);
+            let d_p2 = d_fp4(b, k.tag_p2_call, col[8], col[9], col[10]);
+            (n2, mux12(b, d_ex, d_p2))
+        };
+        let d_g3_3 = d_fp3(b, k.tag_shamt, col[C_B0], col[C_V0]);
+        (ps[3], qs[3]) = c_combine4(
+            b,
+            [state_num, state_num, n_g3_2, neg_act_shift],
+            [d_state[2], d_state[3], d_g3_2, d_g3_3],
+        );
+    } else {
+        let ram_slot_num = b.ef_mul(pr.is_extra_ram, col[C_RAM_ACTIVE]);
+        let neg_ram_slot = b.ef_neg(ram_slot_num);
+        let d_g3_0 = d_fp2(b, k.tag_ram, col[C_RAM_ADDR]);
+        let d_g3_1 = d_fp4(b, k.tag_ram, col[C_RAM_ADDR], col[C_FIN_VAL], col[C_FIN_TS]);
+        let (n_g3_2, d_g3_2) = if use_p2 {
+            let n2 = b.ef_sub(ec_p2, p2_io_0_act);
+            let d_ex = d_fp4(b, k.tag_p2_call, col[C_OLD_RD], b_word, ts0);
+            let d_p2 = d_fp4(b, k.tag_p2_call, col[8], col[9], col[10]);
+            (n2, mux12(b, d_ex, d_p2))
+        } else {
+            (
+                rc.is_blind_gkr,
+                d_fp4(b, k.tag_blind, col[C_A0], col[C_A0 + 1], col[C_A0 + 2]),
+            )
+        };
+        let d_g3_3 = d_fp3(b, k.tag_shamt, col[C_B0], col[C_V0]);
+        (ps[3], qs[3]) = c_combine4(
+            b,
+            [ram_slot_num, neg_ram_slot, n_g3_2, neg_act_shift],
+            [d_g3_0, d_g3_1, d_g3_2, d_g3_3],
+        );
+    }
 
     // G4
     let ie_fsys = b.ef_mul(ie, f_sys);
@@ -2560,8 +2985,13 @@ fn c_eval_rv32im_leaf_l0b_boot(
     let d_g5_0 = d_u8(b, rc.row_val);
     let d_g5_1 = d_fp4(b, k.tag_xor4, rc.a4_val, rc.b4_val, rc.xor4_val);
     let d_g5_2 = d_fp3(b, k.tag_shamt, rc.row_val, rc.pow2_sh_val);
-    let d_g5_3 = d_u8(b, dt1_lo);
-    (ps[5], qs[5]) = c_combine4(b, [n_g5_0, n_g5_1, n_g5_2, neg_act], [d_g5_0, d_g5_1, d_g5_2, d_g5_3]);
+    let d_g5_3_dt1 = d_u8(b, dt1_lo);
+    let (n_g5_3, d_g5_3) = if use_chunk {
+        (b.ef_add(neg_act, state_num), mux12(b, d_g5_3_dt1, d_state[7]))
+    } else {
+        (neg_act, d_g5_3_dt1)
+    };
+    (ps[5], qs[5]) = c_combine4(b, [n_g5_0, n_g5_1, n_g5_2, n_g5_3], [d_g5_0, d_g5_1, d_g5_2, d_g5_3]);
 
     // G6: slot 0 muxed with boot ROM1 supply (+b_s0 * col[47] - is_blind_gkr for Pair A Q1)
     let g6_n0_base = b.ef_fma(rc.b_s0, col[47], neg_act);
@@ -2633,8 +3063,21 @@ fn c_eval_rv32im_leaf_l0b_boot(
     } else {
         mux_boot_d(b, d_g10_exec, d_g10_boot)
     };
-    let d10 = [g10_d0, d_u8(b, col[C_R0 + 1]), d_u8(b, col[C_R0 + 2]), d_u8(b, col[C_R0 + 3])];
-    (ps[10], qs[10]) = c_combine4(b, [g10_n0, neg_act, neg_act, neg_act], d10);
+    if use_chunk {
+        let g10_n12 = b.ef_add(neg_act, state_num);
+        let d_r1 = d_u8(b, col[C_R0 + 1]);
+        let d_r2 = d_u8(b, col[C_R0 + 2]);
+        let d10 = [
+            g10_d0,
+            mux12(b, d_r1, d_state[4]),
+            mux12(b, d_r2, d_state[5]),
+            d_u8(b, col[C_R0 + 3]),
+        ];
+        (ps[10], qs[10]) = c_combine4(b, [g10_n0, g10_n12, g10_n12, neg_act], d10);
+    } else {
+        let d10 = [g10_d0, d_u8(b, col[C_R0 + 1]), d_u8(b, col[C_R0 + 2]), d_u8(b, col[C_R0 + 3])];
+        (ps[10], qs[10]) = c_combine4(b, [g10_n0, neg_act, neg_act, neg_act], d10);
+    }
 
     // G11: x0..x3 in T_U8 (+ P2 r_dt_hi[0..4])
     let d11 = [
@@ -2906,6 +3349,165 @@ fn c_mux3(b: &mut L1PlonkBuilder, v0: Wire3, v1: Wire3, v2: Wire3, t1: Wire3, t2
     let d2 = b.ef_sub(v2, v0);
     let m1 = b.ef_fma(t1, d1, v0);
     b.ef_fma(t2, d2, m1)
+}
+
+/// Verify `12`-step Merkle3 path + exact `Cap4` mux (`top_idx = b0 + 2*b1 ∈ 0..4`), returning `(idx_wire, y_base_inv)`.
+fn c_verify_merkle3_to_cap4(
+    b: &mut L1PlonkBuilder,
+    leaf_digest_a: Wire3,
+    leaf_digest_b: Wire3,
+    cap_a: &[Wire3],
+    cap_bp: &[Wire3],
+    leaf_idx_val: usize,
+    sibs: &[[Digest5; 2]],
+    wm1_consts: &[Wire3],
+    idx_c_consts: &[Wire3],
+    idx_off_const: Wire3,
+    p3_top: Wire3,
+    k: &Consts,
+) -> (Wire3, Wire3) {
+    let (cur_a, cur_b, idx_acc, y12) = c_merkle3_bottom_path(
+        b,
+        leaf_digest_a,
+        leaf_digest_b,
+        leaf_idx_val,
+        sibs,
+        wm1_consts,
+        idx_c_consts,
+        k,
+    );
+
+    let p3_u = 531_441usize; // 3^12
+    let top_idx = leaf_idx_val / p3_u;
+    debug_assert!(top_idx < 4);
+    let b0_v = top_idx & 1;
+    let b1_v = (top_idx >> 1) & 1;
+    let [w_lo_r, _, _, _] = b.witness3_batch4([
+        [
+            if b0_v == 1 { F::ONE } else { F::ZERO },
+            if b1_v == 1 { F::ONE } else { F::ZERO },
+            F::ZERO,
+        ],
+        [F::ZERO; 3],
+        [F::ZERO; 3],
+        [F::ZERO; 3],
+    ]);
+    let w_lo = b.promote(w_lo_r);
+    b.assert_bool3(w_lo);
+    let [b0_r, b1_r, _] = b.unpack3(w_lo);
+    let b0 = b.promote(b0_r);
+    let b1 = b.promote(b1_r);
+
+    let top_val = b.ef_fma(b1, k.f2, b0);
+    let [_, ia1, ia2] = b.unpack3(idx_acc);
+    let ia12 = b.ef_add(ia1, ia2);
+    let idx_lo = b.ef_add(ia12, idx_off_const);
+    let idx_wire = b.ef_fma(top_val, p3_top, idx_lo);
+
+    let da0 = b.ef_sub(cap_a[1], cap_a[0]);
+    let ga0 = b.ef_fma(b0, da0, cap_a[0]);
+    let da1 = b.ef_sub(cap_a[3], cap_a[2]);
+    let ga1 = b.ef_fma(b0, da1, cap_a[2]);
+    let ga_d = b.ef_sub(ga1, ga0);
+    b.assert_ef_fma_eq(b1, ga_d, ga0, cur_a);
+
+    let db0 = b.ef_sub(cap_bp[1], cap_bp[0]);
+    let gb0 = b.ef_fma(b0, db0, cap_bp[0]);
+    let db1 = b.ef_sub(cap_bp[3], cap_bp[2]);
+    let gb1 = b.ef_fma(b0, db1, cap_bp[2]);
+    let gb_d = b.ef_sub(gb1, gb0);
+    let sel_b = b.ef_fma(b1, gb_d, gb0);
+    let [_, _, y_top] = b.unpack3(sel_b);
+    b.assert_ef_fma_eq(y_top, b.ef_x2, cur_b, sel_b);
+
+    let [_, y1, y2] = b.unpack3(y12);
+    let y_lo = b.ef_mul(y1, y2);
+    let y_base_inv = b.ef_mul(y_lo, y_top);
+    (idx_wire, y_base_inv)
+}
+
+/// Verify `10`-step Merkle3 path + exact `Cap9` mux (`top_idx = t0 + 3*t1 ∈ 0..9`), returning `(idx_wire, y_base_inv)`.
+fn c_verify_merkle3_to_cap9(
+    b: &mut L1PlonkBuilder,
+    leaf_digest_a: Wire3,
+    leaf_digest_b: Wire3,
+    cap_a: &[Wire3],
+    cap_bp: &[Wire3],
+    leaf_idx_val: usize,
+    sibs: &[[Digest5; 2]],
+    wm1_consts: &[Wire3],
+    idx_c_consts: &[Wire3],
+    idx_off_const: Wire3,
+    p3_top: Wire3,
+    k: &Consts,
+) -> (Wire3, Wire3) {
+    let (cur_a, cur_b, idx_acc, y12) = c_merkle3_bottom_path(
+        b,
+        leaf_digest_a,
+        leaf_digest_b,
+        leaf_idx_val,
+        sibs,
+        wm1_consts,
+        idx_c_consts,
+        k,
+    );
+
+    let p3_u = 59_049usize; // 3^10
+    let top_idx = leaf_idx_val / p3_u;
+    debug_assert!(top_idx < 9);
+    let t0 = top_idx % 3;
+    let t1 = top_idx / 3;
+    let [w0_r, w1_r, _, _] = b.witness3_batch4([
+        [
+            if t0 == 1 { F::ONE } else { F::ZERO },
+            if t0 == 2 { F::ONE } else { F::ZERO },
+            if t1 == 1 { F::ONE } else { F::ZERO },
+        ],
+        [
+            if t1 == 2 { F::ONE } else { F::ZERO },
+            F::ZERO,
+            F::ZERO,
+        ],
+        [F::ZERO; 3],
+        [F::ZERO; 3],
+    ]);
+    let w0 = b.promote(w0_r);
+    let w1 = b.promote(w1_r);
+    b.assert_bool3(w0);
+    b.assert_bool3(w1);
+    let [a1_r, a2_r, b1] = b.unpack3(w0);
+    let [b2_r, _, _] = b.unpack3(w1);
+    let a1 = b.promote(a1_r);
+    let a2 = b.promote(a2_r);
+    let b2 = b.promote(b2_r);
+    b.assert_ef_fma_eq(a1, a2, b.zero, b.zero); // t0 ∈ {0,1,2}
+    b.assert_ef_fma_eq(b1, b2, b.zero, b.zero); // t1 ∈ {0,1,2}
+
+    let tv1 = b.ef_fma(a2, k.f2, a1);
+    let tv2 = b.ef_fma(b1, k.f3, tv1);
+    let top_val = b.ef_fma(b2, k.f6, tv2);
+    let [_, ia1, ia2] = b.unpack3(idx_acc);
+    let ia12 = b.ef_add(ia1, ia2);
+    let idx_lo = b.ef_add(ia12, idx_off_const);
+    let idx_wire = b.ef_fma(top_val, p3_top, idx_lo);
+
+    let ga0 = c_mux3(b, cap_a[0], cap_a[1], cap_a[2], a1, a2);
+    let ga1 = c_mux3(b, cap_a[3], cap_a[4], cap_a[5], a1, a2);
+    let ga2 = c_mux3(b, cap_a[6], cap_a[7], cap_a[8], a1, a2);
+    let sel_a = c_mux3(b, ga0, ga1, ga2, b1, b2);
+    b.assert_eq(sel_a, cur_a);
+
+    let gb0 = c_mux3(b, cap_bp[0], cap_bp[1], cap_bp[2], a1, a2);
+    let gb1 = c_mux3(b, cap_bp[3], cap_bp[4], cap_bp[5], a1, a2);
+    let gb2 = c_mux3(b, cap_bp[6], cap_bp[7], cap_bp[8], a1, a2);
+    let sel_b = c_mux3(b, gb0, gb1, gb2, b1, b2);
+    let [_, _, y_top] = b.unpack3(sel_b);
+    b.assert_ef_fma_eq(y_top, b.ef_x2, cur_b, sel_b);
+
+    let [_, y1, y2] = b.unpack3(y12);
+    let y_lo = b.ef_mul(y1, y2);
+    let y_base_inv = b.ef_mul(y_lo, y_top);
+    (idx_wire, y_base_inv)
 }
 
 /// Verify `13`-step Merkle3 path + exact `Cap6` mux (`top_idx = t0 + 3*b0 ∈ 0..6`), returning `(idx_wire, y_base_inv)`.
@@ -4011,7 +4613,7 @@ pub fn build_l0b_l1_plonk_trace(
     gp_lu[2] = b.ef_mul(gamma_lu, gamma_lu);
     gp_lu[3] = b.ef_mul(gp_lu[2], gamma_lu);
 
-    let rc = c_eval_row_coords_boot(&mut b, &r_zc, &k, use_p2, is_zk);
+    let rc = c_eval_row_coords_boot(&mut b, &r_zc, &k, use_p2, is_zk, false);
     let is_elf_init = rc.eq_row32;
     let elf_init_addr = elf_max_addr_w;
     let is_extra_ram = b.ef_sub(rc.is_ge32_exec, rc.eq_row32);
@@ -4093,6 +4695,7 @@ pub fn build_l0b_l1_plonk_trace(
         &k,
         use_p2,
         is_zk,
+        None,
     );
     let leaf_eval = c_eval_rv32im_leaf_l0b_boot(
         &mut b,
@@ -4107,6 +4710,7 @@ pub fn build_l0b_l1_plonk_trace(
         &k,
         use_p2,
         is_zk,
+        false,
     );
     let t_air = b.ef_mul(eq_tau_val, air_eval);
     let t_leaf = b.ef_mul(eq_lu_val, leaf_eval);
@@ -4509,6 +5113,1123 @@ pub fn build_l0b_l1_plonk_trace(
         after_phase5,
     };
     Ok((trace, breakdown))
+}
+
+// ========================================================================= Multi-Chunk `IVC_LEAF2` (`128K` Verifying `2 × L0B_CHUNK_P2`)
+
+/// Shared public program/input context witnessed ONCE across both children of `IVC_LEAF2`.
+struct SharedChunkPub {
+    elf_boot_hash: [Wire3; 5],
+    elf_boot_a: Wire3,
+    elf_boot_b_only: Wire3,
+    ctx_w: [Wire3; 4],
+    ctx_a: Wire3,
+    ctx_words_w: [Wire3; 8],
+    in_act: [Wire3; 8],
+    n_pub_in_w: Wire3,
+    pub_in_w: [Wire3; 8],
+    io_in_a: Wire3,
+    io_in_b_only: Wire3,
+}
+
+/// Verified outputs from a single `L0B_CHUNK_P2` child inside `IVC_LEAF2`.
+struct VerifiedChunkChild {
+    cb: CircuitChunkBoundary,
+    state_in_a: Wire3,
+    state_in_b_only: Wire3,
+    state_out_a: Wire3,
+    state_out_b_only: Wire3,
+    n_pub_out_w: Wire3,
+    io_out_a: Wire3,
+    io_out_b_only: Wire3,
+    is_halt_edge: Wire3,
+}
+
+/// Compute `DM-GL16(DOMAIN_IO_PUB || pub_in[0..8] || pub_out[0..8])` (`25` F = `3` `RATE=11` perms,
+/// trailing 8 zero-pad lanes pinned to `b.zero`!) from already-witnessed base-F wires.
+fn c_hash_io_gl16(
+    b: &mut L1PlonkBuilder,
+    dom_io_pub: Wire3,
+    pub_in: &[Wire3; 8],
+    pub_out: &[(Wire3, Wire3); 8],
+) -> (Wire3, Wire3) {
+    let mut elems = [b.zero; 25];
+    elems[0] = dom_io_pub;
+    for i in 0..8 {
+        elems[1 + i] = pub_in[i];
+    }
+    for i in 0..8 {
+        elems[9 + 2 * i] = pub_out[i].0;
+        elems[9 + 2 * i + 1] = pub_out[i].1;
+    }
+    let z = b.zero;
+    let ex = b.ef_x;
+    let mut chunks = [[z; 4]; 3];
+    for c_i in 0..2 {
+        let off = c_i * 11;
+        chunks[c_i][0] = b.pack3(elems[off], elems[off + 1], elems[off + 2]);
+        chunks[c_i][1] = b.pack3(elems[off + 3], elems[off + 4], elems[off + 5]);
+        chunks[c_i][2] = b.pack3(elems[off + 6], elems[off + 7], elems[off + 8]);
+        chunks[c_i][3] = b.ef_fma(elems[off + 10], ex, elems[off + 9]);
+    }
+    chunks[2][0] = b.pack3(elems[22], elems[23], elems[24]);
+    b.dm_io_hi_reset(z, z);
+    for c_i in 0..3 {
+        b.dm_io_lo(true, chunks[c_i]);
+        b.dm_permute_body();
+    }
+    let (oa_r, ob) = b.dm_add(z, z);
+    b.end_sponge();
+    let oa = b.promote(oa_r);
+    (oa, ob)
+}
+
+fn compile_l0b_chunk_child(
+    b: &mut L1PlonkBuilder,
+    k: &Consts,
+    shared: &SharedChunkPub,
+    proof: &InnerRv32Proof,
+    stmt: &PublicStatement,
+    cfg: &InnerWhirConfig,
+) -> Result<VerifiedChunkChild, String> {
+    let profile = cfg.profile;
+    assert_eq!(profile, InnerProfile::L0B_CHUNK_P2);
+    let cc = k.chunk_c.as_ref().unwrap();
+    if stmt.profile != profile || cfg.use_rt_elf || cfg.cap_d3 != 2 {
+        return Err("L0B_CHUNK_P2 config/stmt mismatch".into());
+    }
+    if proof.fold_pow_bits != cfg.fold_pow || proof.query_pow_bits != cfg.query_pow {
+        return Err("L0B_CHUNK_P2 proof PoW config mismatch".into());
+    }
+    let cb_val = stmt.chunk.as_ref().ok_or("missing ChunkBoundary on chunk stmt")?;
+    let zc_deg9_hi = proof.zc_sc_deg9_hi.as_ref().ok_or("missing zc_sc_deg9_hi")?;
+    let next_boot_hi = proof.next_eval_boot_hi.as_ref().ok_or("missing next_eval_boot_hi")?;
+
+    let pub_stmt = PubStmtBytes::from_statement(stmt);
+    let log_rows = profile.log_rows; // 13
+    let gkr_layers = profile.gkr4_layers(); // 8
+    let geoms = profile.round_geoms();
+
+    // 1. Witness chunk boundary `(pc_in, pc_out, halted_in, halted_out, exit_code_in, exit_code_out, state_in_hash, state_out_hash)`
+    let cb_ws = witness_efs_promoted(
+        b,
+        &[
+            EF([F(cb_val.pc_in as u64), F(cb_val.pc_out as u64), F(cb_val.halted_in as u64)]),
+            EF([F(cb_val.halted_out as u64), F(cb_val.exit_code_in as u64), F(cb_val.exit_code_out as u64)]),
+            EF([cb_val.state_in_hash[0], cb_val.state_in_hash[1], cb_val.state_in_hash[2]]),
+            EF([cb_val.state_in_hash[3], cb_val.state_in_hash[4], F::ZERO]),
+            EF([cb_val.state_out_hash[0], cb_val.state_out_hash[1], cb_val.state_out_hash[2]]),
+            EF([cb_val.state_out_hash[3], cb_val.state_out_hash[4], F::ZERO]),
+        ],
+    );
+    let [pc_in_r, pc_out_r, hi_r] = b.unpack3(cb_ws[0]);
+    let [ho_r, eci_r, eco_r] = b.unpack3(cb_ws[1]);
+    let pc_in = b.promote(pc_in_r);
+    let pc_out = b.promote(pc_out_r);
+    let halted_in = b.promote(hi_r);
+    let halted_out = b.promote(ho_r);
+    let exit_code_in = b.promote(eci_r);
+    let exit_code_out = b.promote(eco_r);
+    b.assert_bool3(halted_in);
+    b.assert_bool3(halted_out);
+
+    let state_in_a = cb_ws[2];
+    let state_in_b_only = b.lane_fma(cb_ws[3], k.mask110, b.zero);
+    let state_out_a = cb_ws[4];
+    let state_out_b_only = b.lane_fma(cb_ws[5], k.mask110, b.zero);
+    let [si0, si1, si2] = b.unpack3(state_in_a);
+    let [si3, si4, _] = b.unpack3(state_in_b_only);
+    let [so0, so1, so2] = b.unpack3(state_out_a);
+    let [so3, so4, _] = b.unpack3(state_out_b_only);
+    let state_in_hash = [b.promote(si0), b.promote(si1), si2, b.promote(si3), b.promote(si4)];
+    let state_out_hash = [b.promote(so0), b.promote(so1), so2, b.promote(so3), b.promote(so4)];
+
+    let cb = CircuitChunkBoundary {
+        pc_in,
+        pc_out,
+        halted_in,
+        halted_out,
+        exit_code_in,
+        exit_code_out,
+        state_in_hash,
+        state_out_hash,
+    };
+
+    // 2. Witness child `out_act[0..8]` (monotone prefix bools) + `pub_out[0..8]` (zeroed when inactive)
+    let mut out_act_f = [F::ZERO; MAX_PUB_OUT];
+    for i in 0..(pub_stmt.n_pub_out as usize) {
+        out_act_f[i] = F::ONE;
+    }
+    let [oa_v0_r, oa_v1_r, oa_v2_r, _] = b.witness3_batch4([
+        [out_act_f[0], out_act_f[1], out_act_f[2]],
+        [out_act_f[3], out_act_f[4], out_act_f[5]],
+        [out_act_f[6], out_act_f[7], F::ZERO],
+        [F::ZERO; 3],
+    ]);
+    let oa_v0 = b.promote(oa_v0_r);
+    let oa_v1 = b.promote(oa_v1_r);
+    let oa_v2 = b.promote(oa_v2_r);
+    for &v in &[oa_v0, oa_v1, oa_v2] {
+        b.assert_bool3(v);
+    }
+    let [oa0, oa1, oa2] = b.unpack3(oa_v0);
+    let [oa3, oa4, oa5] = b.unpack3(oa_v1);
+    let [oa6, oa7, _] = b.unpack3(oa_v2);
+    let out_act: [Wire3; 8] = [
+        b.promote(oa0), b.promote(oa1), oa2, b.promote(oa3),
+        b.promote(oa4), oa5, b.promote(oa6), b.promote(oa7),
+    ];
+    for i in 0..7 {
+        let om_o = b.ef_sub(b.one, out_act[i]);
+        b.assert_ef_fma_eq(out_act[i + 1], om_o, b.zero, b.zero);
+    }
+    let mut n_pub_out_w = out_act[0];
+    for i in 1..8 {
+        n_pub_out_w = b.ef_add(n_pub_out_w, out_act[i]);
+    }
+    // Enforce `WRITE_OUT` emptiness on any non-halting-edge chunk: `(1 - is_halt_edge) * n_pub_out == 0`!
+    let om_hi = b.ef_sub(b.one, halted_in);
+    let is_halt_edge = b.ef_mul(om_hi, halted_out);
+    let om_edge = b.ef_sub(b.one, is_halt_edge);
+    b.assert_ef_fma_eq(om_edge, n_pub_out_w, b.zero, b.zero);
+
+    let mut po_efs = Vec::with_capacity(6);
+    let mut po_flat = [F::ZERO; 18];
+    for i in 0..8 {
+        po_flat[2 * i] = F(pub_stmt.pub_out[i].0 as u64);
+        po_flat[2 * i + 1] = F(pub_stmt.pub_out[i].1 as u64);
+    }
+    for g in 0..6 {
+        po_efs.push(EF([po_flat[3 * g], po_flat[3 * g + 1], po_flat[3 * g + 2]]));
+    }
+    let po_packed = witness_efs_promoted(b, &po_efs);
+    let mut po_wires = Vec::with_capacity(18);
+    for w in po_packed {
+        let [u0, u1, u2] = b.unpack3(w);
+        po_wires.push(b.promote(u0));
+        po_wires.push(b.promote(u1));
+        po_wires.push(u2);
+    }
+    let pub_out_w: [(Wire3, Wire3); 8] = std::array::from_fn(|i| (po_wires[2 * i], po_wires[2 * i + 1]));
+    for i in 0..8 {
+        let om_out = b.ef_sub(b.one, out_act[i]);
+        b.assert_ef_fma_eq(om_out, pub_out_w[i].0, b.zero, b.zero);
+        b.assert_ef_fma_eq(om_out, pub_out_w[i].1, b.zero, b.zero);
+    }
+    let (io_out_a, io_out_b_only) = c_hash_io_gl16(b, k.dom_io_pub, &shared.pub_in_w, &pub_out_w);
+
+    // 3. Witness `cap0[4]` & `cap1[9]` and fold up to `(rt0, rt1)`!
+    let (cap0_a, cap0_b) = witness_cap_slice(b, &proof.cap0, 4, k.mask110);
+    let (cap1_a, cap1_b) = witness_cap_slice(b, &proof.mid_caps[0], 9, k.mask110);
+    let (rt0_a, rt0_b) = c_fold_cap4_to_root(b, &cap0_a, &cap0_b, k);
+    let (rt1_a, rt1_b) = c_fold_cap9_to_root(b, &cap1_a, &cap1_b);
+
+    // 4. Full `Gl16Transcript` replay (exact parity with `verify_inner_rv32(L0B_CHUNK_P2)`)
+    let mut tr = CircuitGl16Transcript::init(b, k);
+    tr.absorb_fs(b, &k.header_elems);
+    tr.absorb_fs(b, &shared.elf_boot_hash);
+    tr.absorb_fs(b, &[cc.chunk_pc_init, exit_code_out, shared.n_pub_in_w, n_pub_out_w]);
+    tr.absorb_fs(b, &shared.pub_in_w);
+    for i in 0..8 {
+        tr.absorb_fs(b, &[pub_out_w[i].0, pub_out_w[i].1]);
+    }
+    tr.absorb_fs(b, &shared.ctx_w);
+    tr.absorb_digest(b, rt0_a, rt0_b);
+    // `cb.to_transcript_elems()` (16 F):
+    tr.absorb_fs(b, &[pc_in, pc_out, halted_in, halted_out, exit_code_in, exit_code_out]);
+    tr.absorb_fs(b, &state_in_hash);
+    tr.absorb_fs(b, &state_out_hash);
+
+    // 4a. 8-layer Non-ZK 4-ary GKR-LogUp (`root_is_4 = false`)
+    let gamma_lu = tr.squeeze_ef(b, true);
+    let beta_lu = tr.squeeze_ef(b, true);
+
+    let gkr_root_ws = witness_efs_promoted(
+        b,
+        &[proof.gkr4.pl0, proof.gkr4.ql0, proof.gkr4.pr0, proof.gkr4.qr0, proof.gkr4.inv_den0],
+    );
+    let (pl0, ql0, pr0, qr0, inv_den0) = (
+        gkr_root_ws[0], gkr_root_ws[1], gkr_root_ws[2], gkr_root_ws[3], gkr_root_ws[4],
+    );
+    let pl0_qr0 = b.ef_mul(pl0, qr0);
+    b.assert_ef_fma_eq(pr0, ql0, pl0_qr0, b.zero);
+    let den0 = b.ef_mul(ql0, qr0);
+    b.assert_ef_fma_eq(den0, inv_den0, b.zero, b.one);
+
+    tr.absorb_efs(b, &[pl0, ql0, pr0, qr0]);
+    let s0_0 = tr.squeeze_ef(b, true);
+    let mut gkr_lambda = tr.squeeze_ef(b, true);
+    let pr_m_pl = b.ef_sub(pr0, pl0);
+    let qr_m_ql = b.ef_sub(qr0, ql0);
+    let mut p_cur = b.ef_fma(s0_0, pr_m_pl, pl0);
+    let mut q_cur = b.ef_fma(s0_0, qr_m_ql, ql0);
+    let mut r_cur = vec![s0_0];
+    let mut gkr_claim = b.ef_fma(gkr_lambda, q_cur, p_cur);
+
+    for layer_idx in 0..gkr_layers {
+        let lp = &proof.gkr4.layers[layer_idx];
+        let n_vars = 2 * (layer_idx + 1) - 1;
+        let mut flat_sc = Vec::with_capacity(n_vars * GKR4_DEG);
+        for round in 0..n_vars {
+            flat_sc.extend_from_slice(&lp.sc_polys[round]);
+        }
+        let sc_all = witness_efs_batch_fan2(b, &flat_sc);
+        let mut r_sc = Vec::with_capacity(n_vars);
+        for round in 0..n_vars {
+            let send_ws = &sc_all[round * GKR4_DEG..(round + 1) * GKR4_DEG];
+            tr.absorb_efs(b, send_ws);
+            let ri = tr.squeeze_ef(b, true);
+            r_sc.push(ri);
+            gkr_claim = c_sc_step(b, gkr_claim, send_ws, ri, k.neg2);
+        }
+        let ch = witness_efs_promoted(b, &lp.children);
+        let (p_out, q_out) = c_combine4(b, [ch[0], ch[2], ch[4], ch[6]], [ch[1], ch[3], ch[5], ch[7]]);
+        let eq_v = c_eval_eq(b, &r_cur, &r_sc, k.f2);
+        let comb_pq = b.ef_fma(gkr_lambda, q_out, p_out);
+        b.assert_ef_fma_eq(eq_v, comb_pq, b.zero, gkr_claim);
+
+        tr.absorb_efs(b, &ch);
+        let s0 = tr.squeeze_ef(b, true);
+        let s1 = tr.squeeze_ef(b, true);
+        let mut r_next = Vec::with_capacity(n_vars + 2);
+        r_next.push(s0);
+        r_next.push(s1);
+        r_next.extend_from_slice(&r_sc);
+        r_cur = r_next;
+
+        let om0 = b.ef_sub(b.one, s0);
+        let om1 = b.ef_sub(b.one, s1);
+        let w00 = b.ef_mul(om0, om1);
+        let w10 = b.ef_mul(s0, om1);
+        let w01 = b.ef_mul(om0, s1);
+        let w11 = b.ef_mul(s0, s1);
+        let p0 = b.ef_mul(w00, ch[0]);
+        let p1 = b.ef_fma(w10, ch[2], p0);
+        let p2 = b.ef_fma(w01, ch[4], p1);
+        p_cur = b.ef_fma(w11, ch[6], p2);
+        let q0 = b.ef_mul(w00, ch[1]);
+        let q1 = b.ef_fma(w10, ch[3], q0);
+        let q2 = b.ef_fma(w01, ch[5], q1);
+        q_cur = b.ef_fma(w11, ch[7], q2);
+
+        if layer_idx + 1 < gkr_layers {
+            gkr_lambda = tr.squeeze_ef(b, true);
+            gkr_claim = b.ef_fma(gkr_lambda, q_cur, p_cur);
+        }
+    }
+    let r_row_lu: Vec<Wire3> = r_cur[0..log_rows].to_vec();
+    let r_group: [Wire3; LOG_GROUPS] = r_cur[log_rows..log_rows + LOG_GROUPS].try_into().unwrap();
+    let p_leaf_gkr = p_cur;
+    let q_leaf_gkr = q_cur;
+
+    // 4b. 13-round Deg-9 Zerocheck
+    let alpha_air = tr.squeeze_ef(b, true);
+    let mut tau = Vec::with_capacity(log_rows);
+    for _ in 0..log_rows {
+        tau.push(tr.squeeze_ef(b, true));
+    }
+    let lambda_lu = tr.squeeze_ef(b, true);
+    let kappa = tr.squeeze_ef(b, true);
+    let leaf_target = b.ef_fma(lambda_lu, q_leaf_gkr, p_leaf_gkr);
+    let mut zc_claim = b.ef_mul(kappa, leaf_target);
+
+    let mut flat_zc = Vec::with_capacity(log_rows * DEG_ZC_BOOT);
+    for round in 0..log_rows {
+        flat_zc.extend_from_slice(&proof.zc_sc[round]);
+        flat_zc.push(zc_deg9_hi[round]);
+    }
+    let zc_sc_all = witness_efs_batch_fan2(b, &flat_zc);
+    let mut r_zc = Vec::with_capacity(log_rows);
+    for round in 0..log_rows {
+        let send_ws = &zc_sc_all[round * DEG_ZC_BOOT..(round + 1) * DEG_ZC_BOOT];
+        tr.absorb_efs(b, send_ws);
+        let ri = tr.squeeze_ef(b, true);
+        r_zc.push(ri);
+        zc_claim = c_sc_step(b, zc_claim, send_ws, ri, k.neg2);
+    }
+
+    let mut next_full_vals = [EF::ZERO; N_NEXT_BOOT];
+    next_full_vals[0] = proof.next_eval[0];
+    next_full_vals[1] = proof.next_eval[1];
+    next_full_vals[2..16].copy_from_slice(next_boot_hi);
+    next_full_vals[16] = proof.next_eval[2];
+    next_full_vals[17] = proof.next_eval[3];
+    let col_eval: [Wire3; N_COLS] = witness_efs_promoted(b, &proof.col_eval).try_into().unwrap();
+    let next_full: [Wire3; N_NEXT_BOOT] = witness_efs_promoted(b, &next_full_vals).try_into().unwrap();
+    tr.absorb_efs(b, &col_eval);
+    tr.absorb_efs(b, &next_full);
+
+    // 4c. 13-round Deg-2 Shift Sumcheck
+    let beta_sh = tr.squeeze_ef(b, true);
+    let mut sigma_next = next_full[0];
+    let mut bp = beta_sh;
+    for j in 1..N_NEXT_BOOT {
+        sigma_next = b.ef_fma(bp, next_full[j], sigma_next);
+        if j + 1 < N_NEXT_BOOT {
+            bp = b.ef_mul(bp, beta_sh);
+        }
+    }
+    let mut sh_claim = sigma_next;
+    let mut flat_sh = Vec::with_capacity(log_rows * 2);
+    for round in 0..log_rows {
+        flat_sh.extend_from_slice(&proof.sh_sc[round]);
+    }
+    let sh_sc_all = witness_efs_batch_fan2(b, &flat_sh);
+    let mut r_sh = Vec::with_capacity(log_rows);
+    for round in 0..log_rows {
+        let send_ws = &sh_sc_all[round * 2..(round + 1) * 2];
+        tr.absorb_efs(b, send_ws);
+        let ri = tr.squeeze_ef(b, true);
+        r_sh.push(ri);
+        sh_claim = c_sc_step(b, sh_claim, send_ws, ri, k.neg2);
+    }
+    let sigma_shift_raw = b.witness_ef(proof.sigma_shift);
+    let sigma_shift = b.promote(sigma_shift_raw);
+    tr.absorb_ef(b, sigma_shift);
+    let t_shift_val = c_eval_shift_t(b, &r_zc, &r_sh, k.f2);
+    b.assert_ef_fma_eq(t_shift_val, sigma_shift, b.zero, sh_claim);
+
+    // 4d. Initial WHIR claim + 2-round WHIR transcript (`K = [5, 5], Q = [36, 24], mf = 9`)
+    let gamma_col = tr.squeeze_ef(b, true);
+    let eta = tr.squeeze_ef(b, true);
+    let mut col_g = [b.one; N_COLS];
+    col_g[1] = gamma_col;
+    for c in 2..N_COLS {
+        col_g[c] = b.ef_mul(col_g[c - 1], gamma_col);
+    }
+    let mut sigma_loc = col_eval[0];
+    for c in 1..N_COLS {
+        sigma_loc = b.ef_fma(col_g[c], col_eval[c], sigma_loc);
+    }
+    let mut whir_claim = b.ef_fma(eta, sigma_shift, sigma_loc);
+
+    let mut alphas: Vec<Vec<Wire3>> = Vec::with_capacity(2);
+    let mut round_sc_ws: Vec<Vec<[Wire3; 2]>> = Vec::with_capacity(2);
+    let mut ood_z_w: Option<Wire3> = None;
+    let mut mid_ood_y_w: Option<Wire3> = None;
+    let mut q_lane_ws: Vec<Vec<Wire3>> = Vec::with_capacity(2);
+    let mut gamma_ws = Vec::with_capacity(2);
+
+    for r in 0..2 {
+        let g = geoms[r];
+        let mut flat_r = Vec::with_capacity(g.k * 2);
+        for s in 0..g.k {
+            flat_r.extend_from_slice(&proof.round_sc[r][s]);
+        }
+        let r_ws = witness_efs_batch_fan2(b, &flat_r);
+        let mut ar = Vec::with_capacity(g.k);
+        let mut scr = Vec::with_capacity(g.k);
+        for s in 0..g.k {
+            let pair = &r_ws[2 * s..2 * s + 2];
+            tr.absorb_efs(b, pair);
+            if s == 0 && cfg.fold_pow[r] > 0 {
+                tr.check_pow(b, k, cfg.fold_pow[r], proof.round_fold_pow[r]);
+            }
+            ar.push(tr.squeeze_ef(b, true));
+            scr.push([pair[0], pair[1]]);
+        }
+        alphas.push(ar);
+        round_sc_ws.push(scr);
+
+        if r == 0 {
+            tr.absorb_digest(b, rt1_a, rt1_b);
+            ood_z_w = Some(tr.squeeze_ef(b, true));
+            let oy_raw = b.witness_ef(proof.mid_ood_y[0]);
+            let oy = b.promote(oy_raw);
+            tr.absorb_ef(b, oy);
+            mid_ood_y_w = Some(oy);
+            if cfg.query_pow[0] > 0 {
+                tr.check_pow(b, k, cfg.query_pow[0], proof.round_query_pow[0]);
+            }
+            q_lane_ws.push(tr.squeeze_indices(b, g.q));
+            gamma_ws.push(tr.squeeze_ef(b, true));
+        }
+    }
+    let ood_z0 = ood_z_w.unwrap();
+    let mid_ood_y0 = mid_ood_y_w.unwrap();
+
+    let a_final_ws = witness_efs_batch_fan2(b, &proof.a_final);
+    tr.absorb_efs(b, &a_final_ws);
+    if cfg.query_pow[1] > 0 {
+        tr.check_pow(b, k, cfg.query_pow[1], proof.round_query_pow[1]);
+    }
+    q_lane_ws.push(tr.squeeze_indices(b, geoms[1].q));
+    gamma_ws.push(tr.squeeze_ef(b, true));
+
+    let mut flat_fin = Vec::with_capacity(profile.m_final() * 2);
+    for s in 0..profile.m_final() {
+        flat_fin.extend_from_slice(&proof.fin_sc[s]);
+    }
+    let fin_ws = witness_efs_batch_fan2(b, &flat_fin);
+    let mut alphas_fin = Vec::with_capacity(profile.m_final());
+    let mut fin_sc_ws = Vec::with_capacity(profile.m_final());
+    for s in 0..profile.m_final() {
+        let pair = &fin_ws[2 * s..2 * s + 2];
+        tr.absorb_efs(b, pair);
+        alphas_fin.push(tr.squeeze_ef(b, true));
+        fin_sc_ws.push([pair[0], pair[1]]);
+    }
+    b.end_sponge();
+
+    // 5. Phase 3: Chunk `PubRow` + RV32IM AIR + Boot/State/P2 AIR + 64-Frac Leaf
+    let mut gp_lu = [b.one; 4];
+    gp_lu[1] = gamma_lu;
+    gp_lu[2] = b.ef_mul(gamma_lu, gamma_lu);
+    gp_lu[3] = b.ef_mul(gp_lu[2], gamma_lu);
+
+    let rc = c_eval_row_coords_boot(b, &r_zc, k, true, false, true);
+    let eq_lo4 = c_build_eq_table(b, &r_zc[0..4], 16);
+    let eq_lo3 = c_build_eq_table(b, &r_zc[0..3], 8);
+    let mut om_r = Vec::with_capacity(log_rows);
+    for i in 0..log_rows {
+        om_r.push(b.ef_sub(b.one, r_zc[i]));
+    }
+    let mut hi_0 = om_r[4];
+    for bit in 5..log_rows {
+        hi_0 = b.ef_mul(hi_0, om_r[bit]);
+    }
+    let h32_a = b.ef_mul(om_r[3], om_r[4]);
+    let mut hi_32 = b.ef_mul(h32_a, r_zc[5]);
+    for bit in 6..log_rows {
+        hi_32 = b.ef_mul(hi_32, om_r[bit]);
+    }
+
+    let mut pub_in_act_lo = b.zero;
+    let mut pub_in_fp_lo = b.zero;
+    for i in 0..8 {
+        let wi_act = b.ef_mul(eq_lo4[i], shared.in_act[i]);
+        pub_in_act_lo = if i == 0 { wi_act } else { b.ef_add(pub_in_act_lo, wi_act) };
+        let fp0 = b.ef_fma(gp_lu[1], k.small_f[i], k.tag_pub_in);
+        let fp = b.ef_fma(gp_lu[2], shared.pub_in_w[i], fp0);
+        pub_in_fp_lo = b.ef_fma(wi_act, fp, pub_in_fp_lo);
+    }
+    for j in 0..8 {
+        let idx = 8 + j;
+        pub_in_act_lo = b.ef_add(pub_in_act_lo, eq_lo4[idx]);
+        let fp0 = b.ef_fma(gp_lu[1], k.small_f[idx], k.tag_pub_in);
+        let fp = b.ef_fma(gp_lu[2], shared.ctx_words_w[j], fp0);
+        pub_in_fp_lo = b.ef_fma(eq_lo4[idx], fp, pub_in_fp_lo);
+    }
+    let mut pub_out_act_lo = b.zero;
+    let mut pub_out_fp_lo = b.zero;
+    for i in 0..8 {
+        let wo_act = b.ef_mul(eq_lo3[i], out_act[i]);
+        pub_out_act_lo = if i == 0 { wo_act } else { b.ef_add(pub_out_act_lo, wo_act) };
+        let fp0 = b.ef_fma(gp_lu[1], pub_out_w[i].0, k.tag_pub_out);
+        let fp = b.ef_fma(gp_lu[2], pub_out_w[i].1, fp0);
+        pub_out_fp_lo = b.ef_fma(wo_act, fp, pub_out_fp_lo);
+    }
+    let pub_row = CircuitPubRow {
+        is_elf_init: b.zero,
+        elf_init_addr: b.zero,
+        is_extra_ram: b.zero,
+        is_ram_step: b.zero,
+        pub_in_active: b.ef_mul(hi_0, pub_in_act_lo),
+        pub_in_fp: b.ef_mul(hi_0, pub_in_fp_lo),
+        pub_out_active: b.ef_mul(hi_32, pub_out_act_lo),
+        pub_out_fp: b.ef_mul(hi_32, pub_out_fp_lo),
+    };
+
+    let two_rzc_m1: Vec<Wire3> = r_zc.iter().map(|&ri| b.ef_fma(ri, k.f2, b.neg_one)).collect();
+    let eq_tau_val = c_eval_eq_precomp(b, &two_rzc_m1, &om_r, &tau);
+    let eq_lu_val = c_eval_eq_precomp(b, &two_rzc_m1, &om_r, &r_row_lu);
+    let air_eval = c_eval_rv32im_air_l0b_boot(
+        b,
+        &rc,
+        &col_eval,
+        &next_full,
+        &pub_row,
+        cc.chunk_pc_init,
+        exit_code_out,
+        b.zero,
+        b.zero,
+        &shared.elf_boot_hash,
+        alpha_air,
+        k,
+        true,
+        false,
+        Some(&cb),
+    );
+    let leaf_eval = c_eval_rv32im_leaf_l0b_boot(
+        b,
+        &rc,
+        &col_eval,
+        &next_full,
+        &pub_row,
+        &gp_lu,
+        beta_lu,
+        &r_group,
+        lambda_lu,
+        k,
+        true,
+        false,
+        true,
+    );
+    let t_air = b.ef_mul(eq_tau_val, air_eval);
+    let t_leaf = b.ef_mul(eq_lu_val, leaf_eval);
+    b.assert_ef_fma_eq(kappa, t_leaf, t_air, zc_claim);
+
+    // 6. Phase 4: 2-Round WHIR Trees (`Cap4` + `Cap9`, `K = [5, 5]`, `Q = [36, 24]`, `mf = 9`)
+    let mut z_full = Vec::with_capacity(19);
+    for ar in &alphas {
+        z_full.extend_from_slice(ar);
+    }
+    z_full.extend_from_slice(&alphas_fin);
+
+    let cap0_bp: Vec<Wire3> = (0..4).map(|i| b.ef_add(cap0_b[i], cc.y_cap0_4[i])).collect();
+    let cap1_bp: Vec<Wire3> = (0..9).map(|i| b.ef_add(cap1_b[i], cc.y_cap1_9[i])).collect();
+
+    let mut uj_vals = Vec::with_capacity(geoms[0].q + geoms[1].q);
+    for r in 0..2 {
+        let g = geoms[r];
+        let w_t = F::two_adic_generator(g.log_n);
+        let shift_k = 1u64 << g.k;
+        let u_shift = whir_coset_shift(profile, r).pow(shift_k);
+        for &lw in &q_lane_ws[r] {
+            let idx = b.val_f(lw).0 & ((1u64 << g.tree_h) - 1);
+            uj_vals.push(EF::from_base(u_shift.mul(w_t.pow(idx * shift_k))));
+        }
+    }
+    let uj_ws = witness_efs_promoted(b, &uj_vals);
+    let t0_uj = &uj_ws[0..geoms[0].q];
+    let t1_uj = &uj_ws[geoms[0].q..];
+
+    let mut idx_merkle_pairs: Vec<(Wire3, Wire3, usize)> = Vec::with_capacity(geoms[0].q + geoms[1].q);
+
+    // Round 0 SC + Tree 0 (`Q0 = 36`, `k = 5`, `32 F + 2 salt = 34 F = 4 RATE=11 perms`, `Cap4`)
+    for s in 0..geoms[0].k {
+        whir_claim = c_sc_step(b, whir_claim, &round_sc_ws[0][s], alphas[0][s], k.neg2);
+    }
+    let z_suf_0 = &z_full[geoms[0].k..]; // 14 vars
+    let two_z0_m1: Vec<Wire3> = z_suf_0.iter().map(|&zi| b.ef_fma(zi, k.f2, b.neg_one)).collect();
+    let om_z0: Vec<Wire3> = z_suf_0.iter().map(|&zi| b.ef_sub(b.one, zi)).collect();
+
+    let mut sum_s0 = b.zero;
+    let mut sum_w0 = b.zero;
+    let mut gp0 = b.ef_mul(gamma_ws[0], gamma_ws[0]);
+
+    for j in 0..geoms[0].q {
+        let op = &proof.tree0_openings[j];
+        let leaf_idx_val = (b.val_f(q_lane_ws[0][j]).0 & ((1u64 << geoms[0].tree_h) - 1)) as usize;
+        // 32 F + 2 salt = 34 F = 3 full RATE=11 chunks + 1 tail chunk [salt[1], 0..0]!
+        let mut buf = [F::ZERO; 33];
+        buf[0..32].copy_from_slice(&op.leaf);
+        buf[32] = op.salt[0];
+        let mut leaf_chunks = Vec::with_capacity(3);
+        for c_i in 0..3 {
+            let off = c_i * RATE;
+            let mut ws = b.witness3_batch4([
+                [buf[off], buf[off + 1], buf[off + 2]],
+                [buf[off + 3], buf[off + 4], buf[off + 5]],
+                [buf[off + 6], buf[off + 7], buf[off + 8]],
+                [buf[off + 9], buf[off + 10], F::ZERO],
+            ]);
+            ws[1] = b.promote(ws[1]);
+            ws[2] = b.promote(ws[2]);
+            leaf_chunks.push(ws);
+        }
+        let [salt1_raw, _, _, _] = b.witness3_batch4([
+            [op.salt[1], F::ZERO, F::ZERO],
+            [F::ZERO; 3],
+            [F::ZERO; 3],
+            [F::ZERO; 3],
+        ]);
+        let salt1_w = b.lane_fma(salt1_raw, k.mask100, b.zero);
+
+        let z = b.zero;
+        b.dm_io_hi_reset(cc.dom_leaf_34, z);
+        for c_i in 0..3 {
+            b.dm_io_lo(true, leaf_chunks[c_i]);
+            b.dm_permute_body();
+        }
+        b.dm_io_lo(true, [salt1_w, z, z, z]);
+        b.dm_permute_body();
+        let (ld_a, ld_b) = b.dm_add(z, z);
+
+        let (idx_w, y_base_inv) = c_verify_merkle3_to_cap4(
+            b,
+            ld_a,
+            ld_b,
+            &cap0_a,
+            &cap0_bp,
+            leaf_idx_val,
+            &op.sibs,
+            &k.t_wm1[0],
+            &k.t_idx_c[0],
+            k.t_idx_off[0],
+            k.t_p3_top[0],
+            k,
+        );
+        idx_merkle_pairs.push((q_lane_ws[0][j], idx_w, 0));
+
+        let mut leaf_ws = Vec::with_capacity(32);
+        for c_i in 0..3 {
+            for slot in 0..4 {
+                let [u0, u1, u2] = b.unpack3(leaf_chunks[c_i][slot]);
+                let take = if slot < 3 { 3 } else { 2 };
+                let arr = [u0, u1, u2];
+                for t in 0..take {
+                    if leaf_ws.len() < 32 {
+                        leaf_ws.push(arr[t]);
+                    }
+                }
+            }
+        }
+        let (fv_unscaled, y_last) = c_fold_leaf_bf_unscaled(b, &leaf_ws, y_base_inv, &alphas[0], k);
+        let u_inv = b.ef_mul(y_last, y_last);
+        b.assert_ef_fma_eq(u_inv, t0_uj[j], b.zero, b.one);
+
+        let u_pows = c_pow_vec(b, t0_uj[j], geoms[0].m_next);
+        let eq_u = c_eval_eq_precomp(b, &two_z0_m1, &om_z0, &u_pows);
+        sum_s0 = b.ef_fma(gp0, fv_unscaled, sum_s0);
+        sum_w0 = b.ef_fma(gp0, eq_u, sum_w0);
+        if j + 1 < geoms[0].q {
+            gp0 = b.ef_mul(gp0, gamma_ws[0]);
+        }
+    }
+    let ood0_pows = c_pow_vec(b, ood_z0, geoms[0].m_next);
+    let eq_ood0 = c_eval_eq_precomp(b, &two_z0_m1, &om_z0, &ood0_pows);
+    let w_extra_0 = b.ef_fma(gamma_ws[0], eq_ood0, sum_w0);
+    let wc_0a = b.ef_fma(gamma_ws[0], mid_ood_y0, whir_claim);
+    whir_claim = b.ef_fma(sum_s0, k.inv32, wc_0a);
+
+    // Round 1 SC + Tree 1 (`Q1 = 24`, `k = 5`, `32 EF + 2 salt = 98 F = 11 RATE_EF=9 perms`, `Cap9`)
+    for s in 0..geoms[1].k {
+        whir_claim = c_sc_step(b, whir_claim, &round_sc_ws[1][s], alphas[1][s], k.neg2);
+    }
+    let two_af_m1: Vec<Wire3> = alphas_fin.iter().map(|&ai| b.ef_fma(ai, k.f2, b.neg_one)).collect();
+    let om_af: Vec<Wire3> = alphas_fin.iter().map(|&ai| b.ef_sub(b.one, ai)).collect();
+
+    let mut sum_s1 = b.zero;
+    let mut sum_w1 = b.zero;
+    let mut gp1 = gamma_ws[1];
+
+    for j in 0..geoms[1].q {
+        let op = &proof.tree_ef_openings[0][j];
+        let leaf_idx_val = (b.val_f(q_lane_ws[1][j]).0 & ((1u64 << geoms[1].tree_h) - 1)) as usize;
+        let leaf_ws = witness_efs_batch_fan2(b, &op.leaf);
+        let [salt_raw, _, _, _] = b.witness3_batch4([
+            [op.salt[0], op.salt[1], F::ZERO],
+            [F::ZERO; 3],
+            [F::ZERO; 3],
+            [F::ZERO; 3],
+        ]);
+        let salt_w = b.lane_fma(salt_raw, k.mask110, b.zero);
+
+        let z = b.zero;
+        b.dm_io_hi_reset(k.dom_leaf_98, z);
+        for c_i in 0..10 {
+            b.dm_io_lo(true, [leaf_ws[3 * c_i], leaf_ws[3 * c_i + 1], leaf_ws[3 * c_i + 2], z]);
+            b.dm_permute_body();
+        }
+        b.dm_io_lo(true, [leaf_ws[30], leaf_ws[31], salt_w, z]);
+        b.dm_permute_body();
+        let (ld_a, ld_b) = b.dm_add(z, z);
+
+        let (idx_w, y_base_inv) = c_verify_merkle3_to_cap9(
+            b,
+            ld_a,
+            ld_b,
+            &cap1_a,
+            &cap1_bp,
+            leaf_idx_val,
+            &op.sibs,
+            &k.t_wm1[1],
+            &k.t_idx_c[1],
+            k.t_idx_off[1],
+            k.t_p3_top[1],
+            k,
+        );
+        idx_merkle_pairs.push((q_lane_ws[1][j], idx_w, 1));
+
+        let (fv_unscaled, y_last) = c_fold_leaf_bf_unscaled(b, &leaf_ws, y_base_inv, &alphas[1], k);
+        let u_inv = b.ef_mul(y_last, y_last);
+        b.assert_ef_fma_eq(u_inv, t1_uj[j], b.zero, b.one);
+
+        let u_pows = c_pow_vec(b, t1_uj[j], profile.m_final());
+        let eq_u = c_eval_eq_precomp(b, &two_af_m1, &om_af, &u_pows);
+        sum_s1 = b.ef_fma(gp1, fv_unscaled, sum_s1);
+        sum_w1 = b.ef_fma(gp1, eq_u, sum_w1);
+        if j + 1 < geoms[1].q {
+            gp1 = b.ef_mul(gp1, gamma_ws[1]);
+        }
+    }
+    b.end_sponge();
+    whir_claim = b.ef_fma(sum_s1, k.inv32, whir_claim);
+
+    for s in 0..profile.m_final() {
+        whir_claim = c_sc_step(b, whir_claim, &fin_sc_ws[s], alphas_fin[s], k.neg2);
+    }
+    let w0_val = c_eval_w0_l0b_boot(b, &z_full, &r_zc, &r_sh, gamma_col, beta_sh, eta, k);
+    let w_ex = b.ef_add(w_extra_0, sum_w1);
+    let w_final = b.ef_add(w0_val, w_ex);
+    let f_fin = c_eval_mono_mle(b, &a_final_ws, &alphas_fin);
+    b.assert_ef_fma_eq(w_final, f_fin, b.zero, whir_claim);
+
+    // 7. Phase 5: Wrap-Free `MODE_U11` PoW + Query-Index Checks (`tree_h = [21, 19]`)
+    struct PowLimbs {
+        st0_w: Wire3,
+        sc_w: Wire3,
+        max_hi_w: Wire3,
+        n_limbs: usize,
+        hi_limbs: Vec<Wire3>,
+        diff_limbs: Vec<Wire3>,
+        pow_idx: usize,
+    }
+    let mut pow_batch = Vec::with_capacity(tr.deferred_pows.len());
+    for (st0_w, bits) in tr.deferred_pows {
+        let st0_val = b.val_f(st0_w).0;
+        if host_checks() && (st0_val & ((1u64 << bits) - 1)) != 0 {
+            return Err(format!("L0B_CHUNK_P2 PoW check failed (bits={})", bits));
+        }
+        let pow_idx = k.pow_scales.iter().position(|(bt, _, _, _, _, _)| *bt == bits).unwrap();
+        let (_, sc_w, max_hi, max_hi_w, ref limb_scales, _) = k.pow_scales[pow_idx];
+        let hi_val = st0_val >> bits;
+        let diff_val = max_hi - hi_val;
+        let n_limbs = limb_scales.len();
+        let hi_limbs = (0..n_limbs).map(|l| b.witness_u11((hi_val >> (11 * l)) & 0x7ff)).collect();
+        let diff_limbs = (0..n_limbs).map(|l| b.witness_u11((diff_val >> (11 * l)) & 0x7ff)).collect();
+        pow_batch.push(PowLimbs { st0_w, sc_w, max_hi_w, n_limbs, hi_limbs, diff_limbs, pow_idx });
+    }
+
+    // Wrap-free query decomposition:
+    //   kind=0 (tree_h=21): idx = l0(11) + 2^11*l1(10), top = q0(11) + 2^11*hi32(q1(11)+2^11*q2(11)+2^22*q3(10)), hi32 != 2^32-1
+    //   kind=1 (tree_h=19): idx = l0(11) + 2^11*l1(8),  top = (q0(11)+2^11*mid2(2)) + 2^13*hi32(h0(11)+2^11*h1(11)+2^22*h2(10)), hi32 != 2^32-1
+    struct ChunkQueryLimbs {
+        lane_w: Wire3,
+        idx_w: Wire3,
+        kind: usize,
+        idx_l0: Wire3,
+        idx_l1: Wire3,
+        lo11: Wire3,
+        mid2: Option<Wire3>,
+        h0: Wire3,
+        h1: Wire3,
+        h2: Wire3,
+    }
+    let mut q_batch = Vec::with_capacity(idx_merkle_pairs.len());
+    for (lane_w, idx_w, kind) in idx_merkle_pairs {
+        let tree_h = if kind == 0 { 21 } else { 19 };
+        let lane_val = b.val_f(lane_w).0;
+        let idx_val = b.val_f(idx_w).0;
+        let mask = (1u64 << tree_h) - 1;
+        if host_checks() && idx_val != (lane_val & mask) {
+            return Err(format!("L0B_CHUNK_P2 query idx mismatch: {} != {}", idx_val, lane_val & mask));
+        }
+        let top_val = lane_val >> tree_h;
+        let (lo11_v, mid2_v, hi32_v) = if kind == 0 {
+            (top_val & 0x7ff, None, top_val >> 11)
+        } else {
+            (top_val & 0x7ff, Some((top_val >> 11) & 3), top_val >> 13)
+        };
+        if host_checks() && hi32_v == 0xFFFF_FFFF {
+            return Err("wrap-free chunk query lane top guard triggered".into());
+        }
+        q_batch.push(ChunkQueryLimbs {
+            lane_w,
+            idx_w,
+            kind,
+            idx_l0: b.witness_u11(idx_val & 0x7ff),
+            idx_l1: b.witness_u11(idx_val >> 11),
+            lo11: b.witness_u11(lo11_v),
+            mid2: mid2_v.map(|v| b.witness_u11(v)),
+            h0: b.witness_u11(hi32_v & 0x7ff),
+            h1: b.witness_u11((hi32_v >> 11) & 0x7ff),
+            h2: b.witness_u11(hi32_v >> 22),
+        });
+    }
+
+    let mut rem_checks = Vec::with_capacity(160);
+    for pb in &pow_batch {
+        let limb_scales = &k.pow_scales[pb.pow_idx].4;
+        let top_max_w = k.pow_scales[pb.pow_idx].5;
+        let mut hi_recon = pb.hi_limbs[0];
+        for l in 1..pb.n_limbs {
+            hi_recon = b.ef_fma(pb.hi_limbs[l], limb_scales[l], hi_recon);
+        }
+        b.assert_ef_fma_eq(hi_recon, pb.sc_w, b.zero, pb.st0_w);
+        let mut acc = b.ef_add(hi_recon, pb.diff_limbs[0]);
+        for l in 1..pb.n_limbs - 1 {
+            acc = b.ef_fma(pb.diff_limbs[l], limb_scales[l], acc);
+        }
+        if pb.n_limbs > 1 {
+            let last = pb.n_limbs - 1;
+            b.assert_ef_fma_eq(pb.diff_limbs[last], limb_scales[last], acc, pb.max_hi_w);
+        } else {
+            b.assert_eq(acc, pb.max_hi_w);
+        }
+        if let Some(tmax) = top_max_w {
+            rem_checks.push(b.ef_sub(tmax, pb.hi_limbs[5]));
+            rem_checks.push(b.ef_sub(tmax, pb.diff_limbs[5]));
+        }
+    }
+
+    let mut hi_prod = b.one;
+    for (qi, qb) in q_batch.iter().enumerate() {
+        b.assert_ef_fma_eq(qb.idx_l1, k.pow2_11, qb.idx_l0, qb.idx_w);
+        let h01 = b.ef_fma(qb.h1, k.pow2_11, qb.h0);
+        let hi32 = b.ef_fma(qb.h2, k.pow2_22, h01);
+        rem_checks.push(b.ef_sub(k.f1023, qb.h2));
+        if qb.kind == 0 {
+            rem_checks.push(b.ef_sub(k.f1023, qb.idx_l1));
+            let top_w = b.ef_fma(hi32, k.pow2_11, qb.lo11);
+            b.assert_ef_fma_eq(top_w, cc.pow2_21, qb.idx_w, qb.lane_w);
+        } else {
+            rem_checks.push(b.ef_sub(k.f255, qb.idx_l1));
+            let mid2 = qb.mid2.unwrap();
+            rem_checks.push(b.ef_sub(k.f3, mid2));
+            let lo13 = b.ef_fma(mid2, k.pow2_11, qb.lo11);
+            let top_w = b.ef_fma(hi32, k.pow2_13, lo13);
+            b.assert_ef_fma_eq(top_w, cc.pow2_19, qb.idx_w, qb.lane_w);
+        }
+        let d_hi = b.ef_sub(hi32, cc.max_hi32);
+        hi_prod = if qi == 0 { d_hi } else { b.ef_mul(hi_prod, d_hi) };
+    }
+    let inv_hi_prod = b.witness_ef(b.val_ef(hi_prod).inv());
+    b.assert_ef_fma_eq(hi_prod, inv_hi_prod, b.zero, b.one);
+    for rem_w in rem_checks {
+        b.range_u11_check_wire(rem_w);
+    }
+
+    Ok(VerifiedChunkChild {
+        cb,
+        state_in_a,
+        state_in_b_only,
+        state_out_a,
+        state_out_b_only,
+        n_pub_out_w,
+        io_out_a,
+        io_out_b_only,
+        is_halt_edge,
+    })
+}
+
+/// Compile **`IVC_LEAF2`** (`log_rows = 17`, `P128K`): verifies `2 × L0B_CHUNK_P2` adjacent chunks
+/// `(left, right)`, enforces state/halted/exit_code/boot/ctx/io_in chaining & `WRITE_OUT` uniqueness,
+/// and emits `parent_stmt.hash()[0..5]` in `pub_words[0..5]` (`pub_words[5..16] = 0`) with `v_self_hash = 0`!
+pub fn build_ivc_leaf2_trace(
+    left_proof: &InnerRv32Proof,
+    left_stmt: &PublicStatement,
+    right_proof: &InnerRv32Proof,
+    right_stmt: &PublicStatement,
+    cfg: &InnerWhirConfig,
+) -> Result<(L1PlonkTrace, NodeStatement), String> {
+    if cfg.profile != InnerProfile::L0B_CHUNK_P2 {
+        return Err(format!("build_ivc_leaf2_trace requires L0B_CHUNK_P2, got {}", cfg.profile.name));
+    }
+    let l_ps = PubStmtBytes::from_statement(left_stmt);
+    let r_ps = PubStmtBytes::from_statement(right_stmt);
+    let l_cb = left_stmt.chunk.as_ref().ok_or("missing left ChunkBoundary")?;
+    let r_cb = right_stmt.chunk.as_ref().ok_or("missing right ChunkBoundary")?;
+    let left_node = NodeStatement::from_chunk(
+        l_cb,
+        left_stmt.prog_hash_gl16,
+        left_stmt.ctx,
+        l_ps.n_pub_in,
+        &l_ps.pub_in,
+        l_ps.n_pub_out,
+        &l_ps.pub_out,
+    );
+    let right_node = NodeStatement::from_chunk(
+        r_cb,
+        right_stmt.prog_hash_gl16,
+        right_stmt.ctx,
+        r_ps.n_pub_in,
+        &r_ps.pub_in,
+        r_ps.n_pub_out,
+        &r_ps.pub_out,
+    );
+    let parent_stmt = NodeStatement::merge(&left_node, &right_node, [F::ZERO; 5])?;
+    let pub_words = parent_stmt.to_node_pub_words();
+
+    let mut b = L1PlonkBuilder::new_with_log_rows(IvcPlonkProfile::P128K.log_rows, pub_words);
+    let k = Consts::new(&mut b, cfg);
+    let cc = k.chunk_c.as_ref().unwrap();
+
+    // Consume `pub_words[0..16]` via `TAG_PUB`
+    let pub_out_w: [Wire3; 16] = std::array::from_fn(|i| b.pub_consume(i));
+
+    // Witness shared `(elf_boot_hash[5], ctx[4], in_act[8], pub_in[8])` ONCE for both children!
+    let eb_ws = witness_efs_promoted(
+        &mut b,
+        &[
+            EF([left_stmt.prog_hash_gl16[0], left_stmt.prog_hash_gl16[1], left_stmt.prog_hash_gl16[2]]),
+            EF([left_stmt.prog_hash_gl16[3], left_stmt.prog_hash_gl16[4], F::ZERO]),
+            EF([left_stmt.ctx[0], left_stmt.ctx[1], left_stmt.ctx[2]]),
+            EF([left_stmt.ctx[3], F::ZERO, F::ZERO]),
+        ],
+    );
+    let elf_boot_a = eb_ws[0];
+    let elf_boot_b_only = b.lane_fma(eb_ws[1], k.mask110, b.zero);
+    let [eb0, eb1, eb2] = b.unpack3(elf_boot_a);
+    let [eb3, eb4, _] = b.unpack3(elf_boot_b_only);
+    let elf_boot_hash = [b.promote(eb0), b.promote(eb1), eb2, b.promote(eb3), b.promote(eb4)];
+
+    let ctx_a = eb_ws[2];
+    let [cx0, cx1, cx2] = b.unpack3(ctx_a);
+    let [cx3_r, _, _] = b.unpack3(eb_ws[3]);
+    let ctx_w = [b.promote(cx0), b.promote(cx1), cx2, b.promote(cx3_r)];
+
+    // Range-check `ctx[0..4] < 2^56` & split into 8 u32 words
+    let mut ctx_u11 = Vec::with_capacity(24);
+    for i in 0..4 {
+        let v = left_stmt.ctx[i].0;
+        if host_checks() && v >= (1u64 << 56) {
+            return Err(format!("ctx[{}] >= 2^56", i));
+        }
+        let lo = v & 0xFFFF_FFFF;
+        let hi = v >> 32;
+        ctx_u11.push(b.witness_u11(lo & 0x7ff));
+        ctx_u11.push(b.witness_u11((lo >> 11) & 0x7ff));
+        ctx_u11.push(b.witness_u11((lo >> 22) & 0x3ff));
+        ctx_u11.push(b.witness_u11(hi & 0x7ff));
+        ctx_u11.push(b.witness_u11((hi >> 11) & 0x7ff));
+        ctx_u11.push(b.witness_u11((hi >> 22) & 0x3));
+    }
+    let mut ctx_words_w = [b.zero; 8];
+    let mut ctx_rems = Vec::with_capacity(8);
+    for i in 0..4 {
+        let base = 6 * i;
+        ctx_rems.push(b.ef_sub(k.f1023, ctx_u11[base + 2]));
+        ctx_rems.push(b.ef_sub(k.f3, ctx_u11[base + 5]));
+        let lo_a = b.ef_fma(ctx_u11[base + 1], k.pow2_11, ctx_u11[base]);
+        let lo_w = b.ef_fma(ctx_u11[base + 2], k.pow2_22, lo_a);
+        let hi_a = b.ef_fma(ctx_u11[base + 4], k.pow2_11, ctx_u11[base + 3]);
+        let hi_w = b.ef_fma(ctx_u11[base + 5], k.pow2_22, hi_a);
+        b.assert_ef_fma_eq(hi_w, k.pow2_32, lo_w, ctx_w[i]);
+        ctx_words_w[2 * i] = lo_w;
+        ctx_words_w[2 * i + 1] = hi_w;
+    }
+    for r in ctx_rems {
+        b.range_u11_check_wire(r);
+    }
+
+    // Witness `in_act[0..8]` + `pub_in[0..8]` and compute `io_in_empty`
+    let mut in_act_f = [F::ZERO; MAX_PUB_IN];
+    for i in 0..(l_ps.n_pub_in as usize) {
+        in_act_f[i] = F::ONE;
+    }
+    let [ia_v0_r, ia_v1_r, ia_v2_r, _] = b.witness3_batch4([
+        [in_act_f[0], in_act_f[1], in_act_f[2]],
+        [in_act_f[3], in_act_f[4], in_act_f[5]],
+        [in_act_f[6], in_act_f[7], F::ZERO],
+        [F::ZERO; 3],
+    ]);
+    let ia_v0 = b.promote(ia_v0_r);
+    let ia_v1 = b.promote(ia_v1_r);
+    let ia_v2 = b.promote(ia_v2_r);
+    for &v in &[ia_v0, ia_v1, ia_v2] {
+        b.assert_bool3(v);
+    }
+    let [ia0, ia1, ia2] = b.unpack3(ia_v0);
+    let [ia3, ia4, ia5] = b.unpack3(ia_v1);
+    let [ia6, ia7, _] = b.unpack3(ia_v2);
+    let in_act: [Wire3; 8] = [
+        b.promote(ia0), b.promote(ia1), ia2, b.promote(ia3),
+        b.promote(ia4), ia5, b.promote(ia6), b.promote(ia7),
+    ];
+    for i in 0..7 {
+        let om_i = b.ef_sub(b.one, in_act[i]);
+        b.assert_ef_fma_eq(in_act[i + 1], om_i, b.zero, b.zero);
+    }
+    let mut n_pub_in_w = in_act[0];
+    for i in 1..8 {
+        n_pub_in_w = b.ef_add(n_pub_in_w, in_act[i]);
+    }
+    let pi_packed = witness_efs_promoted(
+        &mut b,
+        &[
+            EF([F(l_ps.pub_in[0] as u64), F(l_ps.pub_in[1] as u64), F(l_ps.pub_in[2] as u64)]),
+            EF([F(l_ps.pub_in[3] as u64), F(l_ps.pub_in[4] as u64), F(l_ps.pub_in[5] as u64)]),
+            EF([F(l_ps.pub_in[6] as u64), F(l_ps.pub_in[7] as u64), F::ZERO]),
+        ],
+    );
+    let [pi0, pi1, pi2] = b.unpack3(pi_packed[0]);
+    let [pi3, pi4, pi5] = b.unpack3(pi_packed[1]);
+    let [pi6, pi7, _] = b.unpack3(pi_packed[2]);
+    let pub_in_w: [Wire3; 8] = [
+        b.promote(pi0), b.promote(pi1), pi2, b.promote(pi3),
+        b.promote(pi4), pi5, b.promote(pi6), b.promote(pi7),
+    ];
+    for i in 0..8 {
+        let om_in = b.ef_sub(b.one, in_act[i]);
+        b.assert_ef_fma_eq(om_in, pub_in_w[i], b.zero, b.zero);
+    }
+    let zero_out = [(b.zero, b.zero); 8];
+    let (io_in_a, io_in_b_only) = c_hash_io_gl16(&mut b, k.dom_io_pub, &pub_in_w, &zero_out);
+
+    let shared = SharedChunkPub {
+        elf_boot_hash,
+        elf_boot_a,
+        elf_boot_b_only,
+        ctx_w,
+        ctx_a,
+        ctx_words_w,
+        in_act,
+        n_pub_in_w,
+        pub_in_w,
+        io_in_a,
+        io_in_b_only,
+    };
+
+    // Verify BOTH `L0B_CHUNK_P2` children!
+    let left = compile_l0b_chunk_child(&mut b, &k, &shared, left_proof, left_stmt, cfg)?;
+    let right = compile_l0b_chunk_child(&mut b, &k, &shared, right_proof, right_stmt, cfg)?;
+
+    // Chaining equalities: `L.state_out == R.state_in`, `L.halted_out == R.halted_in`, `L.exit_code_out == R.exit_code_in`
+    b.assert_eq(left.state_out_a, right.state_in_a);
+    b.assert_eq(left.state_out_b_only, right.state_in_b_only);
+    b.assert_eq(left.cb.halted_out, right.cb.halted_in);
+    b.assert_eq(left.cb.exit_code_out, right.cb.exit_code_in);
+
+    // `WRITE_OUT` uniqueness across `(L, R)`: cannot halt twice!
+    b.assert_ef_fma_eq(left.is_halt_edge, right.is_halt_edge, b.zero, b.zero);
+    let d_out_a = b.ef_sub(left.io_out_a, right.io_out_a);
+    let p_io_out_a = b.ef_fma(left.is_halt_edge, d_out_a, right.io_out_a);
+    let d_out_b = b.ef_sub(left.io_out_b_only, right.io_out_b_only);
+    let p_io_out_b = b.ef_fma(left.is_halt_edge, d_out_b, right.io_out_b_only);
+    let d_npub = b.ef_sub(left.n_pub_out_w, right.n_pub_out_w);
+    let p_n_pub_out = b.ef_fma(left.is_halt_edge, d_npub, right.n_pub_out_w);
+
+    // Pack parent `NodeStatement` (`14` EFs, `v_self_hash = 0`), hash via `c_hash_node_statement`, bind `pub_out_w`!
+    let ex2 = b.ef_x2;
+    let p_ef1 = b.ef_fma(left.cb.halted_in, ex2, left.state_in_b_only);
+    let p_ef3 = b.ef_fma(right.cb.halted_out, ex2, right.state_out_b_only);
+    let p_ef5 = b.ef_fma(left.cb.exit_code_in, ex2, shared.elf_boot_b_only);
+    let p_ef7 = b.ef_mul(right.cb.exit_code_out, ex2); // v_self_hash = 0!
+    let p_ef9 = b.pack3(shared.ctx_w[3], shared.n_pub_in_w, p_n_pub_out);
+    let p_ef11 = b.ef_fma(cc.dom_ivc_node, ex2, shared.io_in_b_only);
+
+    let parent_efs = [
+        left.state_in_a,
+        p_ef1,
+        right.state_out_a,
+        p_ef3,
+        shared.elf_boot_a,
+        p_ef5,
+        b.zero,
+        p_ef7,
+        shared.ctx_a,
+        p_ef9,
+        shared.io_in_a,
+        p_ef11,
+        p_io_out_a,
+        p_io_out_b,
+    ];
+    let (ph_a, ph_b) = c_hash_node_statement(&mut b, &parent_efs, cc.dom_leaf_42);
+    let [p0, p1, p2] = b.unpack3(ph_a);
+    let [p3, p4, p5] = b.unpack3(ph_b);
+    b.assert_zero(p5);
+    b.assert_eq(pub_out_w[0], p0);
+    b.assert_eq(pub_out_w[1], p1);
+    b.assert_eq(pub_out_w[2], p2);
+    b.assert_eq(pub_out_w[3], p3);
+    b.assert_eq(pub_out_w[4], p4);
+    for i in 5..16 {
+        b.assert_zero(pub_out_w[i]);
+    }
+
+    Ok((b.finish(), parent_stmt))
 }
 
 #[cfg(test)]

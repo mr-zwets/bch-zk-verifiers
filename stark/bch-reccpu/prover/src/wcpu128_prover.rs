@@ -272,7 +272,7 @@ fn add_frac(p0: EF, q0: EF, p1: EF, q1: EF) -> (EF, EF) {
 }
 
 #[inline(always)]
-fn combine4_frac(p: [EF; 4], q: [EF; 4]) -> (EF, EF) {
+pub(crate) fn combine4_frac(p: [EF; 4], q: [EF; 4]) -> (EF, EF) {
     let (p01, q01) = add_frac(p[0], q[0], p[1], q[1]);
     let (p23, q23) = add_frac(p[2], q[2], p[3], q[3]);
     add_frac(p01, q01, p23, q23)
@@ -284,7 +284,7 @@ fn lerp_ef(a: EF, b: EF, s: EF) -> EF {
 }
 
 #[inline(always)]
-fn eval_eq2_pq(ch: &[EF; 8], s0: EF, s1: EF) -> (EF, EF) {
+pub(crate) fn eval_eq2_pq(ch: &[EF; 8], s0: EF, s1: EF) -> (EF, EF) {
     let p01 = lerp_ef(ch[0], ch[2], s0);
     let p23 = lerp_ef(ch[4], ch[6], s0);
     let q01 = lerp_ef(ch[1], ch[3], s0);
@@ -292,7 +292,7 @@ fn eval_eq2_pq(ch: &[EF; 8], s0: EF, s1: EF) -> (EF, EF) {
     (lerp_ef(p01, p23, s1), lerp_ef(q01, q23, s1))
 }
 
-fn interp_deg5(y: &[EF; 6]) -> [EF; 6] {
+pub(crate) fn interp_deg5(y: &[EF; 6]) -> [EF; 6] {
     let mut diff = *y;
     let mut newton = [EF::ZERO; 6];
     newton[0] = diff[0];
@@ -329,7 +329,7 @@ fn interp_deg5(y: &[EF; 6]) -> [EF; 6] {
 }
 
 #[inline]
-fn eval_deg5(c: &[EF; 6], x: EF) -> EF {
+pub(crate) fn eval_deg5(c: &[EF; 6], x: EF) -> EF {
     c[5].mul(x)
         .add(c[4])
         .mul(x)
@@ -772,7 +772,7 @@ pub fn fold_leaf_ef(leaf: &[EF], leaf_idx: usize, log_n: usize, alphas: &[EF]) -
 
 // ========================================================================= Streaming AVX-512F 3-ary DM-GL16 Trees
 
-fn build_tree3_base_streaming(f_mono: &[F], g: &WcpuRoundGeom) -> Merkle3Tree {
+pub(crate) fn build_tree3_base_streaming(f_mono: &[F], g: &WcpuRoundGeom) -> Merkle3Tree {
     let m = g.m;
     let ell = g.ell;
     let n_cosets = 1usize << ell;
@@ -852,7 +852,7 @@ fn build_tree3_base_streaming(f_mono: &[F], g: &WcpuRoundGeom) -> Merkle3Tree {
     Merkle3Tree::from_leaves_with_depth(leaf_digests, g.d3)
 }
 
-fn open_tree_base_leaf(f_mono: &[F], g: &WcpuRoundGeom, leaf_idx: usize, tw: &[F]) -> Vec<F> {
+pub(crate) fn open_tree_base_leaf(f_mono: &[F], g: &WcpuRoundGeom, leaf_idx: usize, tw: &[F]) -> Vec<F> {
     let c = leaf_idx & ((1 << g.ell) - 1);
     let q = leaf_idx >> g.ell;
     let w_n = F::two_adic_generator(g.log_n);
@@ -867,7 +867,7 @@ fn open_tree_base_leaf(f_mono: &[F], g: &WcpuRoundGeom, leaf_idx: usize, tw: &[F
     vals
 }
 
-fn build_tree3_ef_streaming(f_mono: &[EF], g: &WcpuRoundGeom) -> Merkle3Tree {
+pub(crate) fn build_tree3_ef_streaming(f_mono: &[EF], g: &WcpuRoundGeom) -> Merkle3Tree {
     let m = g.m;
     let ell = g.ell;
     let n_cosets = 1usize << ell;
@@ -954,7 +954,7 @@ fn build_tree3_ef_streaming(f_mono: &[EF], g: &WcpuRoundGeom) -> Merkle3Tree {
     Merkle3Tree::from_leaves_with_depth(leaf_digests, g.d3)
 }
 
-fn open_tree_ef_leaf(f_mono: &[EF], g: &WcpuRoundGeom, leaf_idx: usize, tw: &[F]) -> Vec<EF> {
+pub(crate) fn open_tree_ef_leaf(f_mono: &[EF], g: &WcpuRoundGeom, leaf_idx: usize, tw: &[F]) -> Vec<EF> {
     let c = leaf_idx & ((1 << g.ell) - 1);
     let q = leaf_idx >> g.ell;
     let w_n = F::two_adic_generator(g.log_n);
@@ -969,7 +969,7 @@ fn open_tree_ef_leaf(f_mono: &[EF], g: &WcpuRoundGeom, leaf_idx: usize, tw: &[F]
     vals
 }
 
-fn fold_deg2_step(
+pub(crate) fn fold_deg2_step(
     f_evals: &mut Vec<EF>,
     w_evals: &mut Vec<EF>,
     tr: &mut Gl16Transcript,

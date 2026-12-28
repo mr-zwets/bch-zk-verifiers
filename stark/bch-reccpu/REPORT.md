@@ -256,3 +256,52 @@ With zero changes to Rust, proof format, or any universal `RT_PRE` commitment (`
   - Stage 5 `rust_private_pool` (Full ZK): **`94,266 B`** (`10` in, `R = 120 B`), median **`19.47 ms`**, `89.69%` maxOp, `11/11` tampers REJECTED.
   - Stage 5 `rust_private_rollup` (Full ZK): **`94,266 B`** (`10` in, `R = 120 B`), median **`19.46 ms`**, `89.72%` maxOp, `11/11` tampers REJECTED.
   - Default `test-tx.mjs`: `24/24` 4-VM runs + `56/56` tampers + `37/37` Stage 3B tampers PASS; signed off by internal CashVM security critic (`PASS`). *(No independent external review yet.)*
+
+---
+
+## 10. Multi-Chunk Binary-Tree IVC (`L0B_CHUNK_P2 -> IVC_PLONK_128K -> L1_PLONK_64K`, up to `K = 64` Chunks / `262,080` Cycles)
+
+Multi-chunk binary-tree IVC lifts the single-chunk `6,143`-cycle ceiling to arbitrary-length compiled safe `#![no_std]` Rust binaries up to **`K = 64` chunks (`262,080` RV32IM cycles + `8,192` native Poseidon2 compressions)** at **`>= 128.31 bits`** calculated E2E conservative `[BCIKS20]` Johnson (`pow <= 28`), using a pure 3-tier `L1_PLONK` stack (**zero `WCPU` layers**, ONE `160`-constraint `l1_plonk.rs` AIR across every folding tier) and leaving the existing `94,266 B` 1-tx verifier (`onchain/tx.mjs`, `l1_plonk.rs`, `outer_whir_plonk.rs`) **100% untouched** (zero regressions).
+
+### 3-Tier Pure-`L1_PLONK` Architecture & Exact Row Counts
+- **Tier 0 — Leaf Chunk Prover (`L0B_CHUNK_P2`, `8,192 × 64`, `m0 = 19`, Non-ZK, `142.6600 b`):**
+  - `rows 0..4,095` (`4,095` RV32IM exec cycles, `C_PAUSED = 61` freeze state) + `rows 4,096..5,119` (`128 × 8` native `SYSCALL_POSEIDON2_COMPRESS`) + `rows 5,120..5,631` (`128 × 4` `STATE_IN` `DM-GL16` hash of `32` regs + `992` RW RAM words) + `rows 5,632..6,143` (`128 × 4` `STATE_OUT` `DM-GL16` hash) + `rows 6,144..8,191` (`512 × 4` `BOOT` ROM + RO `.rodata < 0x0002_0000`).
+  - Hardened with degree-1 `addr_j` factoring (`128*blk_hi`, verified `Δ^{10} == 0` across all 13 variables), `state_in_s0 * col[48+j] == 0`, strict `halted_in/halted_out/paused/exit_code` boundary constraints, hardware RO `.rodata` write protection on both stores and `SYSCALL_POSEIDON2_COMPRESS`, and `WRITE_OUT` uniqueness on the single halting transition chunk.
+  - WHIR (`3-ary DM-GL16`, 2 rounds): `lb0 = 7, K = [5, 5], ds = [2], Q = [36, 24], cap_d3 = 2, mf = 9, pow = 28` -> **`142.6600 b`**.
+- **Tier 1 — Unified Binary Folding Tier (`IVC_PLONK_128K`, `131,072 × (32w + 8p)`, `m_w = 22`, Non-ZK, `140.9800 b`):**
+  - Parameterized `l1_plonk.rs` (`LOG_ROWS = 17`, `lb0 = 7, K_w = [5, 4, 4], K_pre = 3, ds = [2, 2], Q = [34, 24, 20], cap_d3 = 3, mf = 8, pow = 28` -> **`140.9800 b`**).
+  - **`IVC_LEAF2`:** **`80,134 / 131,072` rows (`61.1%`, `+50,938` spare)** — verifies `2 × L0B_CHUNK_P2`, enforces `L.state_out == R.state_in`, `elf_boot_hash`, `ctx`, `io_in`, `halted` chaining, `io_out` uniqueness, and outputs `DM-GL16`-compressed `node_stmt_hash`.
+  - **`IVC_NODE2`:** **`118,273 / 131,072` rows (`90.2%`, `+12,799` spare)** — verifies `2 × IVC_PLONK_128K` (`LEAF2` or `NODE2`), enforces inductive `v_self_hash` pinning on both non-leaf children (`(1 - is_leaf_j) * (child_v_self - v_self) == 0`) and identical state/IO chaining.
+- **Tier 2 — On-Chain Root Wrapper (`IVC_ROOT_64K` / `L1_PLONK_64K`, `65,536 × (32w + 8p)`, `m_w = 21`, Non-ZK, `128.3298 b`):**
+  - **`IVC_ROOT_64K`:** **`59,498 / 65,536` prod rows (`90.8%`, `+6,038` spare; `59,572 / 65,536` dev8)** — verifies `1 × IVC_PLONK_128K` (`LEAF2` for `K = 2`, `NODE2` for `K ∈ {4, 8, 16, 32, 64}`), anchors `state_in == INIT_STATE_HASH`, `v_self_hash == RT_PRE_NODE2`, `halted_out == 1`, `exit_code == 0`, and emits canonical `128 B` `PubStmt16` (`PROG_HASH_GL16`, `pc_init = 0x0001_0000`, `exit_code`, `io_hash`, live CashToken `CTX`).
+  - Outer 2-tree SHA-256 WHIR (`outer_whir_plonk_64k.rs`): `LOG_ROWS = 16, M_w = 21, M_pre = 19, LB0 = 10, K = [5/3, 4, 4], ds = [2, 2], H = [26, 25, 23], Q = [21, 16, 14], mf = 8 (256 EFs = 6,144 B), pow = 28` -> **`128.3298 b`**.
+  - **Universal `RT_PRE_IVC_PROD`:** `543b647b4f46079f07c3953c1cd86cc6a4ea2f14813053d209c6724e899aee25` (100% bit-for-bit identical across ALL multi-chunk ELFs and ALL `K ∈ {2, 4, 8, 16, 32, 64}`!).
+
+### Calculated E2E Conservative `[BCIKS20]` Johnson Union Bounds (`pow <= 28`)
+
+| Chunks `K` | Max RV32IM Cycles | Max Native Poseidon2 Calls | Proofs in Tree (`L0B + 128K + 64K`) | Calculated E2E Conservative Johnson |
+|---:|---:|---:|---|---:|
+| `2` | `8,190` | `256` | `2 + 1 + 1` | **`128.3294 bits`** |
+| `4` | `16,380` | `512` | `4 + 3 + 1` | **`128.3288 bits`** |
+| **`8`** | **`32,760`** | **`1,024`** | **`8 + 7 + 1`** | **`128.3277 bits`** |
+| **`16`** | **`65,520`** | **`2,048`** | **`16 + 15 + 1`** | **`128.3253 bits`** |
+| `32` | `131,040` | `4,096` | `32 + 31 + 1` | **`128.3206 bits`** |
+| **`64`** | **`262,080`** | **`8,192`** | **`64 + 63 + 1`** | **`128.3113 bits`** |
+
+### On-Chain 2-Transaction Atomic CashToken Custody & Permissionless CSV Revert (`onchain/tx-ivc.mjs`)
+- **Split Vault vs. Helper Locks (Input-Reordering Immune):**
+  - **`R_VAULT` (`61 B <= 75 B` bare-P2S):** Spendable **ONLY** at `INPUTINDEX == 0` (`INPUTINDEX NOT VERIFY`). Enforces all `IN 1..8` carry exact `R_HELPER` and zero CashTokens (`UTXOTOKENCATEGORY == empty`), preventing TX 1 input-reordering vault theft or token burns.
+  - **`R_HELPER` (`62 B <= 201 B` bare-P2S):** Spendable **ONLY** at `INPUTINDEX > 0` (`INPUTINDEX 0 GREATERTHAN VERIFY`) and strictly binds `0 UTXOBYTECODE == R_VAULT`.
+- **`TX 1` (`80,088 B <= 100,000 B`, `9` inputs, `maxOp = 93.84%–94.59%`):** Spends `R_VAULT` at `IN 0` + `8 × R_HELPER` at `IN 1..8`, verifies all 4 unsharded pruned Merkle trees (`Tree_w H=26`, `Tree_pre H=26`, `Tree1 H=25`, `Tree2 H=23`), all leaf folds, and all `14` `FINAL_EVAL(256)` queries, computes `commit1 = SHA256("ivc64-t1" || roots96 || SHA256(SHARED) || SHA256(a_final) || outs216)`, derives `redeemStage2 = 0x20 || commit1 || push1(61) || R_VAULT || rStage2Suf` (`278 B`), and locks all `4` outputs to standard **`35 B` P2SH32** (`0xaa 0x20 || HASH256(redeemStage2) || 0x87`) while preserving exact Vault CashToken + satoshis on `OUT 0` and enforcing zero tokens on `OUT 1..3`.
+- **`TX 2` (`39,115 B <= 100,000 B`, `4` inputs, `R_STAGE2 = 35 B` P2SH32, `maxOp = 95.45%`, `maxUnl = 9,974 B <= 10,000 B`):** Primary branch (`selector = 1`) spends TX 1's `4` P2SH32 outputs at 0-conf (confirming in the **exact same block**), enforces `commit1` equality on `IN 0`, pins `PROG_HASH_GL16` inside `redeemStage2`, enforces `exit_code == 0`, verifies `GKR4(L=16)` (`8,280 B`), `L1_PLONK_AIR`, `ZC(16)`, `Shift(16)`, `WHIR R0/R1/R2/Fin(8)`, `EVAL_W0`, `EVAL_FINAL_MLE(256)`, and binds TX 2's final recipient CashToken outputs via live `CTX`. `sizeConstant: true`, `0 B` malleability.
+- **Permissionless `CSV = 6` Revert Path (Anti-Freeze & Anti-Minting-Clone Custody Recovery):** If an attacker broadcasts a forged TX 1 with a fake `commit1` to stall the Vault in `R_STAGE2`, anyone can broadcast a permissionless `632 B` revert transaction (`selector = 0`, `IN 0` only, `TXINPUTCOUNT <= 2`, `TXOUTPUTCOUNT <= 2`, `1 OUTPUTTOKENCATEGORY == empty` when `TXOUTPUTCOUNT == 2` preventing Minting-NFT cloning) after `6` confirmations (`6 OP_CHECKSEQUENCEVERIFY`), restoring exact Vault satoshis + CashToken NFT/FT back to `R_VAULT` with `0` satoshi loss to the Vault.
+- **Stateless Template Note:** `R_VAULT` / `R_STAGE2` in `tx-ivc.mjs` is a **stateless program-pinned verifier template**: it pins `PROG_HASH_GL16`, `exit_code == 0`, and live `CTX` (exact TX 2 outputs), and does not restrict `pub_in` / `pub_out` on-chain; production stateful vaults additionally bind `pub_in` / `pub_out` to the Vault CashToken NFT commitment (just as `tx.mjs` supports `pinnedStatement` / stateful covenant introspection).
+
+### Live Unmodified Bitcoin Cash Node `v29.2.0-07576013c` Results (`onchain/node-smoke-ivc.mjs --prod --token --reps 5`)
+
+| Safe Rust `#![no_std]` Guest ELF | Workload | `K` / Cycles / P2 / ROM | Prod Prove (`pow=28`) / Peak RSS | Pinned `PROG_HASH_GL16` (in `278 B` `redeemStage2`) | Atomic 2-TX Size (`9+4 = 13` in) | `bchStdPatched` Max Op (TX1 / TX2) | BCHN `par=1` 1-Block Connect (`5/5` median) | Live Tampers + CSV=6 Revert (Policy + Consensus) |
+|---|---|---|---:|---|---:|---:|---:|---|
+| **`rust_rollup_pq_32tx.elf`** | 32-tx / 16-acct Poseidon2 Merkle Rollup + **4 independent 128-bit PQ `WOTS+C` (`EUF-CMA`, key-rotating, `CTX`)** committee sigs | `K = 8` / `16,367` cyc / `840` P2 / `849` ROM | `1,357.2 s` (`352.7 s` precomp + `1,004.5 s` prove) / `7.44 GiB` | `3572a723d4e01456...` | **`80,088 B + 39,115 B = 119,203 B`** (`0-conf` same-block!) | `93.84%` / `95.45%` | **`22.52 ms`** (`21.93–22.71 ms`) | **`18/18` REJECTED** + CSV=6 Revert MINED |
+| **`rust_spv_header_chain.elf`** | **4-Header Bitcoin/BCH Double-SHA-256 PoW SPV Chain Verifier** (real FIPS 180-4 `dSHA256`, `prevBlockHash`, `nBits` PoW, monotonic `nTime`, live `CTX`) | `K = 16` / `61,229` cyc / `3` P2 / `808` ROM | `2,579.1 s` (`340.5 s` precomp + `2,238.6 s` prove) / `6.49 GiB` | `7215e1483391d319...` | **`80,088 B + 39,115 B = 119,203 B`** (`0-conf` same-block!) | `93.84%` / `95.45%` | **`22.35 ms`** (`22.13–23.17 ms`) | **`18/18` REJECTED** + CSV=6 Revert MINED |
+
+*(Note: Proving times include the one-time universal static `Prod128` precomputation `~340–353 s` and ran politely at `RAYON_NUM_THREADS=8..12` while other builds ran concurrently on the host; all node runs are on a local regtest network mined past `CSVHeight = 576`; security bounds are calculated protocol soundness only and have not had an independent external audit.)*

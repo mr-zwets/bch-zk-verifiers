@@ -926,6 +926,60 @@ pub fn hash_leaf_8x(leaves: &[&[F]; 8]) -> [Digest5; 8] {
     out
 }
 
+/// Rate-8 base-field leaf sponge (`RATE = 8, cap = 8`, `state[11..13] = [DOMAIN_LEAF, len]`).
+/// Matches `WCPU-64` `ABS8_PACK4` (4 chunks of 8 = 32 elements for `Tree_w`, 1 chunk of 8 for `Tree_pre`).
+pub fn hash_leaf_r8(leaf: &[F]) -> Digest5 {
+    let mut state = [F::ZERO; T];
+    state[11] = DOMAIN_LEAF;
+    state[12] = F(leaf.len() as u64);
+    if leaf.is_empty() {
+        permute(&mut state);
+    } else {
+        for chunk in leaf.chunks(8) {
+            for (i, &v) in chunk.iter().enumerate() {
+                state[i] = state[i].add(v);
+            }
+            permute(&mut state);
+        }
+    }
+    [state[0], state[1], state[2], state[3], state[4]]
+}
+
+/// 8-way batched rate-8 base-field leaf sponge (`hash_leaf_r8_8x`).
+pub fn hash_leaf_r8_8x(leaves: &[&[F]; 8]) -> [Digest5; 8] {
+    let len = leaves[0].len();
+    for l in leaves.iter() {
+        debug_assert_eq!(l.len(), len);
+    }
+    let mut states = [[F::ZERO; T]; 8];
+    for lane in 0..8 {
+        states[lane][11] = DOMAIN_LEAF;
+        states[lane][12] = F(len as u64);
+    }
+    if len == 0 {
+        permute_8x(&mut states);
+    } else {
+        let mut off = 0usize;
+        while off < len {
+            let end = (off + 8).min(len);
+            let cnt = end - off;
+            for lane in 0..8 {
+                let src = &leaves[lane][off..end];
+                for i in 0..cnt {
+                    states[lane][i] = states[lane][i].add(src[i]);
+                }
+            }
+            permute_8x(&mut states);
+            off = end;
+        }
+    }
+    let mut out = [[F::ZERO; 5]; 8];
+    for lane in 0..8 {
+        out[lane].copy_from_slice(&states[lane][0..5]);
+    }
+    out
+}
+
 /// 8-way batched EF-aligned leaf sponge (`RATE_EF = 9, cap = 7`, `state[11..13] = [DOMAIN_LEAF, len]`).
 pub fn hash_leaf_r9_8x(leaves: &[&[F]; 8]) -> [Digest5; 8] {
     let len = leaves[0].len();
@@ -1486,6 +1540,37 @@ impl Gl16Transcript {
         let v = self.state[q];
         self.mode = SpongeMode::Squeeze(q + 1);
         v
+    }
+
+    /// Return the 3-F `EF` chunk and lane index `0..3` of the most recently squeezed base-F lane.
+    pub fn last_squeezed_ef_and_lane(&self) -> (EF, usize) {
+        let q_prev = match self.mode {
+            SpongeMode::Squeeze(q) if q >= 1 => q - 1,
+            _ => panic!("last_squeezed_ef_and_lane called outside Squeeze mode"),
+        };
+        let ef_idx = q_prev / 3;
+        let lane = q_prev % 3;
+        let base = ef_idx * 3;
+        (EF([self.state[base], self.state[base + 1], self.state[base + 2]]), lane)
+    }
+
+    /// Current `state[0..3]` as an `EF` (used right after `check_pow` for advice generation).
+    pub fn state_r0_ef(&self) -> EF {
+        EF([self.state[0], self.state[1], self.state[2]])
+    }
+
+    /// Snapshot `(sqz_pos, state[0..3], state[3..6], state[6..9])` while in `Squeeze` mode.
+    pub fn squeeze_state_snapshot(&self) -> (usize, EF, EF, EF) {
+        let q = match self.mode {
+            SpongeMode::Squeeze(q) => q,
+            _ => panic!("squeeze_state_snapshot called outside Squeeze mode"),
+        };
+        (
+            q,
+            EF([self.state[0], self.state[1], self.state[2]]),
+            EF([self.state[3], self.state[4], self.state[5]]),
+            EF([self.state[6], self.state[7], self.state[8]]),
+        )
     }
 
     pub fn squeeze_ef(&mut self) -> EF {

@@ -26,3 +26,10 @@ pub mod sha256;
 pub mod wcpu128_air;
 pub mod wcpu128_isa;
 pub mod wcpu128_prover;
+// Unified Pure-`L1_PLONK` Multi-Chunk Binary-Tree IVC (`L0B_CHUNK_P2 -> IVC_PLONK_128K -> L1_PLONK_64K`):
+pub mod ivc_demos;
+pub mod ivc_plonk;
+pub mod ivc_plonk_ver;
+pub mod ivc_stmt;
+pub mod ivc_tree;
+pub mod outer_whir_plonk_64k;

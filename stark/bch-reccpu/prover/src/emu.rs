@@ -26,6 +26,15 @@ pub const SYSCALL_POSEIDON2_COMPRESS: u32 = 4;
 pub const SYSCALL_READ_CTX_BASE: u32 = 8;
 pub const CTX_U32_WORDS: usize = 8;
 
+/// Multi-chunk IVC (`L0B_CHUNK_P2`) fixed memory map & per-chunk slicing limits:
+/// - Code + RO `.rodata`: `< CHUNK_RW_BASE` (`0x0001_0000 .. 0x0001_FFFF`), entry PC `CHUNK_PC_INIT = 0x0001_0000`.
+/// - RW RAM (`.bss` + stack): `CHUNK_RW_BASE .. CHUNK_RW_BASE + 4 * CHUNK_RW_WORDS` (`0x0002_0000 .. 0x0002_0F7C`, `_stack_top = 0x0002_0F80`).
+pub const CHUNK_PC_INIT: u32 = 0x0001_0000;
+pub const CHUNK_RW_BASE: u32 = 0x0002_0000;
+pub const CHUNK_RW_WORDS: usize = 992;
+pub const CHUNK_MAX_CYCLES: usize = 4095;
+pub const CHUNK_MAX_P2: usize = 128;
+
 /// Split 4 × 56-bit `ctx` limbs (`< 2^56`) into 8 `u32` words for `READ_PUB` slots `8..15`:
 /// `out[2*i] = (ctx[i] & 0xFFFF_FFFF) as u32`, `out[2*i + 1] = ((ctx[i] >> 32) & 0xFFFF_FFFF) as u32`.
 #[inline]
@@ -730,4 +739,453 @@ pub fn pack_sha256_witness(msg: &[u8]) -> Vec<u32> {
         wit.push(word);
     }
     wit
+}
+
+// ========================================================================= Multi-Chunk IVC Slicer
+
+#[derive(Clone, Debug)]
+pub struct ChunkExecTrace {
+    pub chunk_idx: usize,
+    pub pc_in: u32,
+    pub pc_out: u32,
+    pub halted_in: bool,
+    pub halted_out: bool,
+    pub exit_code_in: u32,
+    pub exit_code_out: u32,
+    pub regs_in: [u32; 32],
+    pub regs_out: [u32; 32],
+    pub rw_mem_in: Vec<u32>,  // len = CHUNK_RW_WORDS (992) at 0x0002_0000 + 4*i
+    pub rw_mem_out: Vec<u32>, // len = CHUNK_RW_WORDS (992)
+    pub steps: Vec<StepRecord>,
+    pub p2_calls: Vec<P2CallEvent>,
+    pub pub_outputs: BTreeMap<u32, u32>, // non-empty ONLY on the unique halting chunk
+}
+
+#[derive(Clone, Debug)]
+pub struct ChunkedExecution {
+    pub chunks: Vec<ChunkExecTrace>,
+    pub total_cycles: usize,
+    pub total_p2_calls: usize,
+    pub exit_code: u32,
+    pub pub_outputs: BTreeMap<u32, u32>,
+}
+
+/// Execute an `ElfImage` under the fixed multi-chunk IVC memory model and slice into `K` (power of 2 `>= 2`)
+/// `L0B_CHUNK_P2` chunks (`<= 4,095` cycles & `<= 128` P2 calls per chunk).
+pub fn emulate_elf_chunked(
+    elf: &ElfImage,
+    pub_inputs: &[u32],
+    priv_witness: &[u32],
+    ctx: &[u64; 4],
+    max_total_cycles: usize,
+    min_chunks: usize,
+) -> Result<ChunkedExecution, String> {
+    if elf.pc_init != CHUNK_PC_INIT {
+        return Err(format!(
+            "Chunk ELF pc_init 0x{:08x} != required CHUNK_PC_INIT 0x{:08x}",
+            elf.pc_init, CHUNK_PC_INIT
+        ));
+    }
+    let rw_end = CHUNK_RW_BASE + (4 * CHUNK_RW_WORDS as u32);
+    let mut ro_mem: BTreeMap<u32, u32> = BTreeMap::new();
+    for (&addr, &val) in &elf.init_words {
+        if addr < CHUNK_RW_BASE {
+            ro_mem.insert(addr, val);
+        } else if addr < rw_end {
+            if val != 0 {
+                return Err(format!(
+                    "Chunk ELF has non-zero initialized RW word at 0x{:08x} = 0x{:08x} (.data forbidden; use .rodata + .bss)",
+                    addr, val
+                ));
+            }
+        } else {
+            return Err(format!(
+                "Chunk ELF init word at 0x{:08x} exceeds RW RAM top 0x{:08x}",
+                addr, rw_end
+            ));
+        }
+    }
+
+    let ctx_words = ctx_limbs_to_u32_words(ctx);
+    let mut regs = [0u32; 32];
+    let mut rw_mem = vec![0u32; CHUNK_RW_WORDS];
+    let mut pc = CHUNK_PC_INIT;
+    let mut halted = false;
+    let mut exit_code = 0u32;
+    let mut all_pub_outputs: BTreeMap<u32, u32> = BTreeMap::new();
+
+    let mut chunks: Vec<ChunkExecTrace> = Vec::new();
+    let mut total_cycles = 0usize;
+    let mut total_p2_calls = 0usize;
+
+    let read_word = |waddr: u32, rw: &[u32]| -> Result<u32, String> {
+        if waddr >= CHUNK_RW_BASE && waddr < rw_end && (waddr & 3) == 0 {
+            Ok(rw[((waddr - CHUNK_RW_BASE) >> 2) as usize])
+        } else if let Some(&v) = ro_mem.get(&waddr) {
+            Ok(v)
+        } else {
+            Err(format!(
+                "Chunk load/read at 0x{:08x} outside RO .rodata and RW RAM [0x{:08x}, 0x{:08x})",
+                waddr, CHUNK_RW_BASE, rw_end
+            ))
+        }
+    };
+
+    while !halted {
+        if total_cycles >= max_total_cycles {
+            return Err(format!(
+                "Chunked guest did not HALT within {} total cycles (pc=0x{:08x})",
+                max_total_cycles, pc
+            ));
+        }
+
+        let chunk_pc_in = pc;
+        let chunk_regs_in = regs;
+        let chunk_rw_in = rw_mem.clone();
+        let mut chunk_steps: Vec<StepRecord> = Vec::new();
+        let mut chunk_p2: Vec<P2CallEvent> = Vec::new();
+        let mut chunk_outputs: BTreeMap<u32, u32> = BTreeMap::new();
+
+        // Chunk-local RAM timestamps reset to 0 at start of every chunk
+        let mut mem_ts: BTreeMap<u32, u32> = BTreeMap::new();
+
+        while !halted
+            && chunk_steps.len() < CHUNK_MAX_CYCLES
+            && chunk_p2.len() < CHUNK_MAX_P2
+            && total_cycles < max_total_cycles
+        {
+            let clk = (chunk_steps.len() as u32) + 1;
+            let instr = *elf.code_words.get(&pc).ok_or_else(|| {
+                format!("Total cycle {}: PC 0x{:08x} outside executable code ROM", total_cycles, pc)
+            })?;
+            let dec = decode_rv32im(instr)?;
+            let rs1_val = regs[dec.rs1 as usize];
+            let rs2_val = regs[dec.rs2 as usize];
+            let mut next_pc = pc.wrapping_add(4);
+            let mut rd_written = 0u8;
+            let mut rd_val = 0u32;
+            let mut mem_acc = MemAccess::default();
+            let mut is_ecall = false;
+            let mut syscall_id = 0u32;
+            let mut ecall_a0 = 0u32;
+            let mut ecall_a1 = 0u32;
+            let mut ecall_ret = 0u32;
+            let mut halted_here = false;
+
+            let op_b = if dec.use_imm { dec.imm } else { rs2_val };
+
+            match dec.op {
+                Op::Lui => { rd_written = dec.rd; rd_val = dec.imm; }
+                Op::Auipc => { rd_written = dec.rd; rd_val = pc.wrapping_add(dec.imm); }
+                Op::Jal => { rd_written = dec.rd; rd_val = pc.wrapping_add(4); next_pc = pc.wrapping_add(dec.imm); }
+                Op::Jalr => { rd_written = dec.rd; rd_val = pc.wrapping_add(4); next_pc = rs1_val.wrapping_add(dec.imm) & !1u32; }
+                Op::Beq => { if rs1_val == rs2_val { next_pc = pc.wrapping_add(dec.imm); } }
+                Op::Bne => { if rs1_val != rs2_val { next_pc = pc.wrapping_add(dec.imm); } }
+                Op::Blt => { if (rs1_val as i32) < (rs2_val as i32) { next_pc = pc.wrapping_add(dec.imm); } }
+                Op::Bge => { if (rs1_val as i32) >= (rs2_val as i32) { next_pc = pc.wrapping_add(dec.imm); } }
+                Op::Bltu => { if rs1_val < rs2_val { next_pc = pc.wrapping_add(dec.imm); } }
+                Op::Bgeu => { if rs1_val >= rs2_val { next_pc = pc.wrapping_add(dec.imm); } }
+                Op::Lb | Op::Lh | Op::Lw | Op::Lbu | Op::Lhu => {
+                    let byte_addr = rs1_val.wrapping_add(dec.imm);
+                    let word_addr = byte_addr & !3u32;
+                    let byte_off = (byte_addr & 3u32) as u8;
+                    let width: u8 = match dec.op {
+                        Op::Lb | Op::Lbu => 1,
+                        Op::Lh | Op::Lhu => 2,
+                        Op::Lw => 4,
+                        _ => unreachable!(),
+                    };
+                    if (width == 2 && (byte_off & 1) != 0) || (width == 4 && byte_off != 0) {
+                        return Err(format!("Unaligned load at 0x{:08x} (width {})", byte_addr, width));
+                    }
+                    let word = read_word(word_addr, &rw_mem)?;
+                    mem_ts.insert(word_addr, 4 * clk + 3);
+                    let shifted = word >> (byte_off * 8);
+                    let loaded = match dec.op {
+                        Op::Lb => ((shifted as u8) as i8) as i32 as u32,
+                        Op::Lbu => (shifted & 0xff) as u32,
+                        Op::Lh => ((shifted as u16) as i16) as i32 as u32,
+                        Op::Lhu => (shifted & 0xffff) as u32,
+                        Op::Lw => word,
+                        _ => unreachable!(),
+                    };
+                    mem_acc = MemAccess {
+                        kind: MemKind::Load,
+                        byte_addr,
+                        word_addr,
+                        byte_off,
+                        width,
+                        old_word: word,
+                        new_word: word,
+                    };
+                    rd_written = dec.rd;
+                    rd_val = loaded;
+                }
+                Op::Sb | Op::Sh | Op::Sw => {
+                    let byte_addr = rs1_val.wrapping_add(dec.imm);
+                    let word_addr = byte_addr & !3u32;
+                    let byte_off = (byte_addr & 3u32) as u8;
+                    let width: u8 = match dec.op {
+                        Op::Sb => 1,
+                        Op::Sh => 2,
+                        Op::Sw => 4,
+                        _ => unreachable!(),
+                    };
+                    if (width == 2 && (byte_off & 1) != 0) || (width == 4 && byte_off != 0) {
+                        return Err(format!("Unaligned store at 0x{:08x} (width {})", byte_addr, width));
+                    }
+                    if word_addr < CHUNK_RW_BASE || word_addr >= rw_end {
+                        return Err(format!(
+                            "Store to 0x{:08x} outside RW RAM [0x{:08x}, 0x{:08x}) (RO .rodata write forbidden!)",
+                            word_addr, CHUNK_RW_BASE, rw_end
+                        ));
+                    }
+                    let idx = ((word_addr - CHUNK_RW_BASE) >> 2) as usize;
+                    let old_word = rw_mem[idx];
+                    let shift = (byte_off * 8) as u32;
+                    let mask = match width {
+                        1 => 0xffu32 << shift,
+                        2 => 0xffffu32 << shift,
+                        4 => 0xffff_ffffu32,
+                        _ => unreachable!(),
+                    };
+                    let new_word = (old_word & !mask) | ((rs2_val << shift) & mask);
+                    rw_mem[idx] = new_word;
+                    mem_ts.insert(word_addr, 4 * clk + 3);
+                    mem_acc = MemAccess {
+                        kind: MemKind::Store,
+                        byte_addr,
+                        word_addr,
+                        byte_off,
+                        width,
+                        old_word,
+                        new_word,
+                    };
+                }
+                Op::Add => { rd_written = dec.rd; rd_val = rs1_val.wrapping_add(op_b); }
+                Op::Sub => { rd_written = dec.rd; rd_val = rs1_val.wrapping_sub(op_b); }
+                Op::Sll => { rd_written = dec.rd; rd_val = rs1_val.wrapping_shl(op_b & 31); }
+                Op::Slt => { rd_written = dec.rd; rd_val = if (rs1_val as i32) < (op_b as i32) { 1 } else { 0 }; }
+                Op::Sltu => { rd_written = dec.rd; rd_val = if rs1_val < op_b { 1 } else { 0 }; }
+                Op::Xor => { rd_written = dec.rd; rd_val = rs1_val ^ op_b; }
+                Op::Srl => { rd_written = dec.rd; rd_val = rs1_val.wrapping_shr(op_b & 31); }
+                Op::Sra => { rd_written = dec.rd; rd_val = ((rs1_val as i32).wrapping_shr(op_b & 31)) as u32; }
+                Op::Or => { rd_written = dec.rd; rd_val = rs1_val | op_b; }
+                Op::And => { rd_written = dec.rd; rd_val = rs1_val & op_b; }
+                Op::Mul => { rd_written = dec.rd; rd_val = rs1_val.wrapping_mul(rs2_val); }
+                Op::Mulh => {
+                    rd_written = dec.rd;
+                    let prod = (rs1_val as i32 as i64).wrapping_mul(rs2_val as i32 as i64);
+                    rd_val = ((prod as u64) >> 32) as u32;
+                }
+                Op::Mulhsu => {
+                    rd_written = dec.rd;
+                    let prod = (rs1_val as i32 as i64).wrapping_mul(rs2_val as u64 as i64);
+                    rd_val = ((prod as u64) >> 32) as u32;
+                }
+                Op::Mulhu => {
+                    rd_written = dec.rd;
+                    let prod = (rs1_val as u64).wrapping_mul(rs2_val as u64);
+                    rd_val = (prod >> 32) as u32;
+                }
+                Op::Div => {
+                    rd_written = dec.rd;
+                    let a = rs1_val as i32;
+                    let b = rs2_val as i32;
+                    rd_val = if b == 0 { 0xffff_ffff }
+                        else if a == i32::MIN && b == -1 { i32::MIN as u32 }
+                        else { a.wrapping_div(b) as u32 };
+                }
+                Op::Divu => {
+                    rd_written = dec.rd;
+                    rd_val = if rs2_val == 0 { 0xffff_ffff } else { rs1_val / rs2_val };
+                }
+                Op::Rem => {
+                    rd_written = dec.rd;
+                    let a = rs1_val as i32;
+                    let b = rs2_val as i32;
+                    rd_val = if b == 0 { rs1_val }
+                        else if a == i32::MIN && b == -1 { 0 }
+                        else { a.wrapping_rem(b) as u32 };
+                }
+                Op::Remu => {
+                    rd_written = dec.rd;
+                    rd_val = if rs2_val == 0 { rs1_val } else { rs1_val % rs2_val };
+                }
+                Op::Fence => {}
+                Op::Trap => {
+                    return Err(format!("Cycle {}: executed TRAP at PC 0x{:08x}", total_cycles, pc));
+                }
+                Op::Ecall => {
+                    is_ecall = true;
+                    syscall_id = regs[17];
+                    ecall_a0 = regs[10];
+                    ecall_a1 = regs[11];
+                    match syscall_id {
+                        SYSCALL_HALT => {
+                            exit_code = ecall_a0;
+                            halted = true;
+                            halted_here = true;
+                            next_pc = pc;
+                        }
+                        SYSCALL_READ_PUB => {
+                            let idx = ecall_a0 as usize;
+                            ecall_ret = if idx < SYSCALL_READ_CTX_BASE as usize {
+                                *pub_inputs.get(idx).unwrap_or(&0)
+                            } else if idx < (SYSCALL_READ_CTX_BASE as usize) + CTX_U32_WORDS {
+                                ctx_words[idx - SYSCALL_READ_CTX_BASE as usize]
+                            } else {
+                                return Err(format!("Cycle {}: READ_PUB idx {} out of range", total_cycles, idx));
+                            };
+                            rd_written = 10;
+                            rd_val = ecall_ret;
+                        }
+                        SYSCALL_READ_WIT => {
+                            let idx = ecall_a0 as usize;
+                            ecall_ret = *priv_witness.get(idx).unwrap_or(&0);
+                            rd_written = 10;
+                            rd_val = ecall_ret;
+                        }
+                        SYSCALL_WRITE_OUT => {
+                            chunk_outputs.insert(ecall_a0, ecall_a1);
+                            all_pub_outputs.insert(ecall_a0, ecall_a1);
+                        }
+                        SYSCALL_POSEIDON2_COMPRESS => {
+                            let in_ptr = ecall_a0;
+                            let out_ptr = ecall_a1;
+                            if (in_ptr & 3) != 0 || (out_ptr & 3) != 0 {
+                                return Err(format!("Cycle {}: P2 unaligned ptrs", total_cycles));
+                            }
+                            if out_ptr < CHUNK_RW_BASE || out_ptr + 32 > rw_end {
+                                return Err(format!(
+                                    "Cycle {}: P2 out_ptr 0x{:08x} outside RW RAM [0x{:08x}, 0x{:08x})",
+                                    total_cycles, out_ptr, CHUNK_RW_BASE, rw_end
+                                ));
+                            }
+                            let ts_r = 4 * clk + 1;
+                            let ts_w = 4 * clk + 2;
+                            let mut r_vals = [0u32; 16];
+                            let mut r_prev_ts = [0u32; 16];
+                            for i in 0..16 {
+                                let addr = in_ptr + 4 * (i as u32);
+                                r_vals[i] = read_word(addr, &rw_mem)?;
+                                r_prev_ts[i] = *mem_ts.get(&addr).unwrap_or(&0);
+                                mem_ts.insert(addr, ts_r);
+                            }
+                            let out_vals = compress16_u32(&r_vals);
+                            let mut w_old_vals = [0u32; 8];
+                            let mut w_prev_ts = [0u32; 8];
+                            for j in 0..8 {
+                                let addr = out_ptr + 4 * (j as u32);
+                                let idx = ((addr - CHUNK_RW_BASE) >> 2) as usize;
+                                w_old_vals[j] = rw_mem[idx];
+                                w_prev_ts[j] = *mem_ts.get(&addr).unwrap_or(&0);
+                                rw_mem[idx] = out_vals[j];
+                                mem_ts.insert(addr, ts_w);
+                            }
+                            chunk_p2.push(P2CallEvent {
+                                clk,
+                                in_ptr,
+                                out_ptr,
+                                r_vals,
+                                r_prev_ts,
+                                w_old_vals,
+                                w_prev_ts,
+                                out_vals,
+                            });
+                            total_p2_calls += 1;
+                        }
+                        other => {
+                            return Err(format!("Cycle {}: unknown ECALL a7={}", total_cycles, other));
+                        }
+                    }
+                }
+            }
+
+            if rd_written != 0 {
+                regs[rd_written as usize] = rd_val;
+            } else {
+                rd_val = 0;
+            }
+            regs[0] = 0;
+
+            chunk_steps.push(StepRecord {
+                clk,
+                pc,
+                next_pc,
+                instr,
+                decoded: dec,
+                rs1_val,
+                rs2_val,
+                rd_written,
+                rd_val,
+                mem: mem_acc,
+                is_ecall,
+                syscall_id,
+                ecall_a0,
+                ecall_a1,
+                ecall_ret,
+                halted_here,
+            });
+
+            pc = next_pc;
+            total_cycles += 1;
+            if halted {
+                break;
+            }
+        }
+
+        if !halted && !chunk_outputs.is_empty() {
+            return Err(format!(
+                "Chunk {} emitted WRITE_OUT without halting in the same chunk (guests must emit WRITE_OUT right before HALT)",
+                chunks.len()
+            ));
+        }
+
+        chunks.push(ChunkExecTrace {
+            chunk_idx: chunks.len(),
+            pc_in: chunk_pc_in,
+            pc_out: pc,
+            halted_in: false,
+            halted_out: halted,
+            exit_code_in: 0,
+            exit_code_out: if halted { exit_code } else { 0 },
+            regs_in: chunk_regs_in,
+            regs_out: regs,
+            rw_mem_in: chunk_rw_in,
+            rw_mem_out: rw_mem.clone(),
+            steps: chunk_steps,
+            p2_calls: chunk_p2,
+            pub_outputs: chunk_outputs,
+        });
+    }
+
+    // Pad chunks to next power of 2 >= max(2, min_chunks)
+    let target_k = chunks.len().max(min_chunks).max(2).next_power_of_two();
+    while chunks.len() < target_k {
+        chunks.push(ChunkExecTrace {
+            chunk_idx: chunks.len(),
+            pc_in: pc,
+            pc_out: pc,
+            halted_in: true,
+            halted_out: true,
+            exit_code_in: exit_code,
+            exit_code_out: exit_code,
+            regs_in: regs,
+            regs_out: regs,
+            rw_mem_in: rw_mem.clone(),
+            rw_mem_out: rw_mem.clone(),
+            steps: Vec::new(),
+            p2_calls: Vec::new(),
+            pub_outputs: BTreeMap::new(),
+        });
+    }
+
+    Ok(ChunkedExecution {
+        chunks,
+        total_cycles,
+        total_p2_calls,
+        exit_code,
+        pub_outputs: all_pub_outputs,
+    })
 }

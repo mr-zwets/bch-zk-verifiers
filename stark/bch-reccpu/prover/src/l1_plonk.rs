@@ -463,7 +463,7 @@ pub fn eval_l1p_pub_pq(pub_words: &[F; 16], beta: EF, gamma: EF) -> (EF, EF) {
     (p_acc, q_acc)
 }
 
-/// Build the `32,768` concrete `(P_leaf, Q_leaf)` leaves from `(w_rows, p_rows)`.
+/// Build the `N = w_rows.len()` concrete `(P_leaf, Q_leaf)` leaves from `(w_rows, p_rows)`.
 /// Note: for `outer_gkr4.rs` (`gkr4_cashvm.mjs`), negate `p_out` (`p_gkr[r] = p_out[r].neg()`).
 pub fn build_l1p_gkr_leaves(
     w_rows: &[[F; L1P_N_COLS_W]],
@@ -471,14 +471,15 @@ pub fn build_l1p_gkr_leaves(
     beta: EF,
     gamma: EF,
 ) -> (Vec<EF>, Vec<EF>) {
-    assert_eq!(w_rows.len(), L1P_N_ROWS);
-    assert_eq!(p_rows.len(), L1P_N_ROWS);
+    let n_rows = w_rows.len();
+    assert!(n_rows.is_power_of_two() && n_rows >= L1P_U11_ROWS);
+    assert_eq!(p_rows.len(), n_rows);
     let g2 = gamma.square();
     let g3 = g2.mul(gamma);
     let g4 = g3.mul(gamma);
-    let mut p_out = vec![EF::ZERO; L1P_N_ROWS];
-    let mut q_out = vec![EF::ZERO; L1P_N_ROWS];
-    for r in 0..L1P_N_ROWS {
+    let mut p_out = vec![EF::ZERO; n_rows];
+    let mut q_out = vec![EF::ZERO; n_rows];
+    for r in 0..n_rows {
         let w = &w_rows[r];
         let p = &p_rows[r];
         let q_other = F::ONE.sub(p[P_Q_FR]).sub(p[P_Q_PR13]);
@@ -543,6 +544,7 @@ pub struct Wire3(pub u32);
 /// Prover trace (`Tree_w` = `32,768 × 32` + `Tree_pre` = `32,768 × 8` + `PubStmt16`).
 #[derive(Clone)]
 pub struct L1PlonkTrace {
+    pub log_rows: usize,
     pub w_rows: Vec<[F; L1P_N_COLS_W]>,
     pub p_rows: Vec<[F; L1P_N_COLS_P]>,
     pub pub_words: [F; 16],
@@ -602,6 +604,8 @@ pub(crate) fn host_checks() -> bool {
 /// **Static-Topology Invariant:** `p_rows` (`Tree_pre`, `RT_PRE`) depends ONLY on the circuit
 /// topology and NEVER on witness values (`fib` and `rollup` produce bit-for-bit identical `p_rows`!).
 pub struct L1PlonkBuilder {
+    log_rows: usize,
+    n_rows: usize,
     w_rows: Vec<[F; L1P_N_COLS_W]>,
     p_rows: Vec<[F; L1P_N_COLS_P]>,
     pub_words: [F; 16],
@@ -632,8 +636,14 @@ fn set_mode_bits(w: &mut [F; L1P_N_COLS_W], p: &mut [F; L1P_N_COLS_P], code: u64
 
 impl L1PlonkBuilder {
     pub fn new(pub_words: [F; 16]) -> Self {
-        let mut w_rows = Vec::with_capacity(L1P_N_ROWS);
-        let mut p_rows = Vec::with_capacity(L1P_N_ROWS);
+        Self::new_with_log_rows(L1P_LOG_ROWS, pub_words)
+    }
+
+    pub fn new_with_log_rows(log_rows: usize, pub_words: [F; 16]) -> Self {
+        assert!(log_rows >= 10 && log_rows <= 20);
+        let n_rows = 1usize << log_rows;
+        let mut w_rows = Vec::with_capacity(n_rows);
+        let mut p_rows = Vec::with_capacity(n_rows);
         // Rows 0..512: `MODE_TBL` (`2,048` `T_U11` values `0..2047`)
         for r in 0..L1P_U11_ROWS {
             let mut w = [F::ZERO; L1P_N_COLS_W];
@@ -646,10 +656,12 @@ impl L1PlonkBuilder {
             p_rows.push(p);
         }
         let mut b = Self {
+            log_rows,
+            n_rows,
             w_rows,
             p_rows,
             pub_words,
-            wires: Vec::with_capacity(65_536),
+            wires: Vec::with_capacity(n_rows * 2),
             u11_counts: [0u64; 2048],
             cur_state: [F::ZERO; T],
             sponge_live: false,
@@ -699,10 +711,10 @@ impl L1PlonkBuilder {
     fn alloc_row(&mut self, keeps_s: bool) -> usize {
         let r = self.w_rows.len();
         assert!(
-            r < L1P_N_ROWS - 1,
+            r < self.n_rows - 1,
             "L1_PLONK row overflow: used {} >= max {} (last row reserved for padding)",
             r,
-            L1P_N_ROWS - 1
+            self.n_rows - 1
         );
         let mut w = [F::ZERO; L1P_N_COLS_W];
         w[0..T].copy_from_slice(&self.cur_state);
@@ -1342,9 +1354,9 @@ impl L1PlonkBuilder {
             self.w_rows[r][3] = F(self.u11_counts[4 * r + 3]).sub(F::ONE);
         }
 
-        // 4. Pad rest of table to `32,768` with inactive `MODE_PAD (15)` rows (`w[0..3]=(1,1,1)`, `p[4]=0`)
-        assert!(used_rows < L1P_N_ROWS, "no room for final padding row");
-        while self.w_rows.len() < L1P_N_ROWS {
+        // 4. Pad rest of table to `self.n_rows` with inactive `MODE_PAD (15)` rows (`w[0..3]=(1,1,1)`, `p[4]=0`)
+        assert!(used_rows < self.n_rows, "no room for final padding row");
+        while self.w_rows.len() < self.n_rows {
             let mut pad_w = [F::ZERO; L1P_N_COLS_W];
             let mut pad_p = [F::ZERO; L1P_N_COLS_P];
             set_mode_bits(&mut pad_w, &mut pad_p, MODE_PAD);
@@ -1356,6 +1368,7 @@ impl L1PlonkBuilder {
         }
 
         L1PlonkTrace {
+            log_rows: self.log_rows,
             w_rows: self.w_rows,
             p_rows: self.p_rows,
             pub_words: self.pub_words,
@@ -1382,7 +1395,8 @@ pub(crate) fn failing_rows(trace: &L1PlonkTrace) -> Vec<usize> {
 
 /// Direct row-by-row AIR + 4-frac GKR-LogUp + `gkr4_cashvm.mjs` bridge verification of an `L1PlonkTrace`.
 pub fn verify_l1_plonk_trace_direct(trace: &L1PlonkTrace) -> Result<(), String> {
-    if trace.w_rows.len() != L1P_N_ROWS || trace.p_rows.len() != L1P_N_ROWS {
+    let n_rows = 1usize << trace.log_rows;
+    if trace.w_rows.len() != n_rows || trace.p_rows.len() != n_rows {
         return Err("wrong row count".into());
     }
     let alpha = EF([F(0x1234_5678_9abc_def1), F(0x0fed_cba9_8765_4321), F(0x7777_1111_2222_3333)]);
@@ -1393,9 +1407,9 @@ pub fn verify_l1_plonk_trace_direct(trace: &L1PlonkTrace) -> Result<(), String> 
     let gamma = beta_lu;
     let beta = gamma_lu.add_base(F::ONE).neg();
 
-    for r in 0..L1P_N_ROWS {
+    for r in 0..n_rows {
         let w: [EF; L1P_N_COLS_W] = std::array::from_fn(|c| EF::from_base(trace.w_rows[r][c]));
-        let rn = (r + 1) & (L1P_N_ROWS - 1);
+        let rn = (r + 1) & (n_rows - 1);
         let wn: [EF; L1P_N_NEXT_W] = std::array::from_fn(|c| EF::from_base(trace.w_rows[rn][c]));
         let p: [EF; L1P_N_COLS_P] = std::array::from_fn(|c| EF::from_base(trace.p_rows[r][c]));
         let row_lo9 = EF::from_base(F((r & 0x1ff) as u64));
@@ -1408,7 +1422,7 @@ pub fn verify_l1_plonk_trace_direct(trace: &L1PlonkTrace) -> Result<(), String> 
     // Verify LogUp sum matches `eval_l1p_pub_pq` AND matches `gkr4_cashvm.mjs` (`TAG_PUB = 4`)!
     let (p_leaves, q_leaves) = build_l1p_gkr_leaves(&trace.w_rows, &trace.p_rows, beta, gamma);
     let mut sum = EF::ZERO;
-    for r in 0..L1P_N_ROWS {
+    for r in 0..n_rows {
         sum = sum.add(p_leaves[r].mul(q_leaves[r].inv()));
     }
     let (p_pub, q_pub) = eval_l1p_pub_pq(&trace.pub_words, beta, gamma);
