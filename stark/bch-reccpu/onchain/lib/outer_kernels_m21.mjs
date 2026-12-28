@@ -110,8 +110,10 @@ export function maxSibs(H, k) {
 
 export const FN_M21 = Object.freeze({
   ...BASE_FN,
-  POW25: BASE_FN.POW6,           // 16 (25-bit POW25 replaces 24-bit POW6!)
-  EVAL_SHIFT_T_15: BASE_FN.EVAL_SHIFT_T_13, // 31 (length-agnostic L=15)
+  POW_DOM: BASE_FN.POW6,         // 16 (25-bit POW25 / 26-bit POW26 domain-exponent kernel)
+  POW25: BASE_FN.POW6,           // legacy alias for POW_DOM
+  EVAL_SHIFT_T: BASE_FN.EVAL_SHIFT_T_13,    // 31 (length-agnostic shift bijection T for L=15 or L=16)
+  EVAL_SHIFT_T_15: BASE_FN.EVAL_SHIFT_T_13, // legacy alias for EVAL_SHIFT_T
   EVAL_W0_M21: BASE_FN.EVAL_W0_REC,         // 33 (M0=21, LOG_ROWS=15, N_COLS=64, N_NEXT=32)
   PACK_FP_64: 48,                // 1,536 B (64 EFs) -> [c_0..c_63]
   LOAD_RECCPU_EXTRAS: 55,        // lazy loader for 22 RFN helpers (IN 3 only!)
@@ -260,7 +262,7 @@ export function buildFinalEval256Ops(variant = 'looped32') {
 // Core Definitions Builder for Outer M0 = 21 (`buildCoreDefsM21` + `buildRecCoreOpsDefsM21`)
 // =========================================================================
 
-export function buildCoreDefsM21({finalEvalVariant = 'looped32'} = {}) {
+export function buildCoreDefsM21({finalEvalVariant = 'looped32', twoBufs = false} = {}) {
   const defs = [];
   const def = (id, ...body) => defs.push(asm(asm(...body), id, 'DEFINE'));
   const defIR = (id, irFn, opts = {}) => defs.push(asm(compileFn(irFn, opts).bytecode, id, 'DEFINE'));
@@ -375,11 +377,12 @@ export function buildCoreDefsM21({finalEvalVariant = 'looped32'} = {}) {
     'ROT', 'LESSTHAN', 'VERIFY',
   );
 
-  // 12. MERKLE_PRUNED (Post-Order DFS, handles any height h <= 31: H = 25, 24, 23!):
-  //     [root_32B, height, layer_blob, sibs_blob] -> []
+  // 12. MERKLE_PRUNED (Post-Order DFS, handles any height h <= 31: H = 26, 25, 24, 23!):
+  //     1-buf (`twoBufs=false`): `[root_32B, height, layer_blob, sibs_blob] -> []`
+  //     2-buf (`twoBufs=true`):  `[root_32B, height, layer_blob, sibsA, sibsB] -> []`
   def(FN_M21.MERKLE_PRUNED,
     -1, 'TOALTSTACK',
-    new Uint8Array(0), 'SWAP',
+    new Uint8Array(0), ...(twoBufs ? ['ROT', 'ROT'] : ['SWAP']),
     'BEGIN',
       'SIZE', 384, 'GREATERTHAN', 'IF',
         'SIZE', 6, 'RSHIFTNUM', 5, 'LSHIFTNUM', 'SPLIT',
@@ -1032,15 +1035,19 @@ export function buildRecCoreOpsDefsM21() {
  * Adapt Gate 0a `gkr4_cashvm.mjs` (`logLeaves = 15`) to run cleanly on top of hierarchical
  * `CODE_CORE` (`0..9` global IDs, `10..16` local 1-byte pool!) WITHOUT touching `gkr4_cashvm.mjs`!
  */
+export const GKR4_CORE_IMPORTS = Object.freeze([
+  FN_M21.UNP_F, FN_M21.SQZ_EF, FN_M21.OBS, HFN_M21.UNP_PK_CANON,
+  FN_M21.CANON17, HFN_M21.PK17_TO_24, FN_M21.P_PK, HFN_M21.MULE_RAW, FN_M21.MULE_PK,
+]);
+
 export function adaptGkr4BlobForCore(coreInfo, {logLeaves = 15, profile = null, maxOpDeltaPerByte = 250} = {}) {
   const {blob: gkrRaw, geometry} = buildGkr4Blob({logLeaves});
   if (!coreInfo.hierarchical) {
     return {blob: gkrRaw, rawBytes: gkrRaw.length, entryId: GFN.GKR4_VERIFY, geometry};
   }
   // Only remap GKR4's actual imported CODE_CORE IDs + move local SQZ_EF_PK (0) to 69!
-  const gkrCoreImports = [FN_M21.UNP_F, FN_M21.SQZ_EF, FN_M21.OBS, HFN_M21.UNP_PK_CANON, FN_M21.CANON17, HFN_M21.PK17_TO_24, FN_M21.P_PK, HFN_M21.MULE_RAW, FN_M21.MULE_PK];
   const gkrMap = new Map([[0, 69]]);
-  for (const cid of gkrCoreImports) gkrMap.set(cid, coreInfo.id(cid));
+  for (const cid of GKR4_CORE_IMPORTS) gkrMap.set(cid, coreInfo.id(cid));
   const gkrMapped = remapExternalCalls(gkrRaw, gkrMap);
   const pinnedIds = new Set([...coreInfo.allDefinedIds, GFN.GKR4_VERIFY, -1, -2]);
   const res = compactProgramV2(gkrMapped, {

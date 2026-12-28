@@ -26,4 +26,3 @@ pub mod ivc_plonk;
 pub mod ivc_plonk_ver;
 pub mod ivc_stmt;
 pub mod ivc_tree;
-pub mod outer_whir_plonk_64k;

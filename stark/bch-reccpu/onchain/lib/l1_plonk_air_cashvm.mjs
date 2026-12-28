@@ -113,24 +113,107 @@ export const W23 = twoAdicGen(PLONK_TREE2_H);
 export const PLONK_PROD_CFG = Object.freeze({foldPow: [28, 28, 28], queryPow: [28, 28, 28]});
 export const PLONK_DEV8_CFG = Object.freeze({foldPow: [8, 8, 8], queryPow: [8, 8, 8]});
 
+// `L1_PLONK_64K` (`65,536 x 32w + 8p`) Parameters
+export const L1P64_LOG_ROWS = 16;
+export const L1P64_N_ROWS = 1 << L1P64_LOG_ROWS;       // 65,536
+export const L1P64_M_W = L1P64_LOG_ROWS + L1P_LOG_COLS_W;   // 21
+export const L1P64_M_PRE = L1P64_LOG_ROWS + L1P_LOG_COLS_P; // 19
+export const PLONK64_LB0 = 10;
+export const PLONK64_LOG_N_W = L1P64_M_W + PLONK64_LB0;     // 31
+export const PLONK64_LOG_N_PRE = L1P64_M_PRE + PLONK64_LB0; // 29
+export const PLONK64_K_W = 5;
+export const PLONK64_K_PRE = 3;
+export const PLONK64_K1 = 4;
+export const PLONK64_K2 = 4;
+export const PLONK64_DS0 = 2;
+export const PLONK64_DS1 = 2;
+export const PLONK64_M1 = L1P64_M_W - PLONK64_K_W;          // 16
+export const PLONK64_M2 = PLONK64_M1 - PLONK64_K1;          // 12
+export const PLONK64_M_FINAL = PLONK64_M2 - PLONK64_K2;     // 8
+export const PLONK64_FINAL_LEN = 1 << PLONK64_M_FINAL;      // 256 EFs
+export const PLONK64_FINAL_POLY_BYTES = PLONK64_FINAL_LEN * 24; // 6,144 B
+export const PLONK64_LOG_N1 = PLONK64_LOG_N_W - PLONK64_DS0; // 29
+export const PLONK64_LOG_N2 = PLONK64_LOG_N1 - PLONK64_DS1;  // 27
+export const PLONK64_TREE0_H = PLONK64_LOG_N_W - PLONK64_K_W; // 26
+export const PLONK64_TREE1_H = PLONK64_LOG_N1 - PLONK64_K1;   // 25
+export const PLONK64_TREE2_H = PLONK64_LOG_N2 - PLONK64_K2;   // 23
+export const PLONK64_LEAF_W_ELEMS = 1 << PLONK64_K_W;
+export const PLONK64_LEAF_PRE_ELEMS = 1 << PLONK64_K_PRE;
+export const PLONK64_LEAF1_ELEMS = 1 << PLONK64_K1;
+export const PLONK64_LEAF2_ELEMS = 1 << PLONK64_K2;
+export const PLONK64_LEAF_W_BYTES = PLONK64_LEAF_W_ELEMS * 8;
+export const PLONK64_LEAF_PRE_BYTES = PLONK64_LEAF_PRE_ELEMS * 8;
+export const PLONK64_LEAF1_BYTES = PLONK64_LEAF1_ELEMS * 24;
+export const PLONK64_LEAF2_BYTES = PLONK64_LEAF2_ELEMS * 24;
+export const PLONK64_Q0 = 21;
+export const PLONK64_Q1 = 16;
+export const PLONK64_Q2 = 14;
+export const W31_INV = fInv(twoAdicGen(PLONK64_LOG_N_W));
+export const W29_INV = fInv(twoAdicGen(PLONK64_LOG_N_PRE)); // == W_LOG_N1_INV
+export const W26 = twoAdicGen(PLONK64_TREE0_H);
+export const PLONK64_PROD_CFG = PLONK_PROD_CFG;
+export const PLONK64_DEV8_CFG = PLONK_DEV8_CFG;
+
+export function makePlonkParams(logRows = 15) {
+  if (logRows !== 15 && logRows !== 16) {
+    throw new Error(`makePlonkParams: unsupported logRows=${logRows} (expected 15 or 16)`);
+  }
+  const is64 = logRows === 16;
+  const nRows = 1 << logRows;
+  const mW = logRows + L1P_LOG_COLS_W;
+  const mPre = logRows + L1P_LOG_COLS_P;
+  const lb0 = 10;
+  const logNW = mW + lb0;
+  const logNPre = mPre + lb0;
+  const kW = 5, kPre = 3, k1 = 4, k2 = 4;
+  const ds0 = 2, ds1 = is64 ? 2 : 1;
+  const m1 = mW - kW;
+  const m2 = m1 - k1;
+  const mFinal = m2 - k2;
+  const finalLen = 1 << mFinal;
+  const finalPolyBytes = finalLen * 24;
+  const logN1 = logNW - ds0;
+  const logN2 = logN1 - ds1;
+  const tree0H = logNW - kW;
+  const tree1H = logN1 - k1;
+  const tree2H = logN2 - k2;
+  const q0 = 21, q1 = 16, q2 = is64 ? 14 : 13;
+  return Object.freeze({
+    tag: is64 ? 'l1plonk64\x01' : 'l1plonk32\x01',
+    logRows, nRows, mW, mPre, lb0, logNW, logNPre,
+    kW, kPre, k1, k2, ds0, ds1, m1, m2, mFinal, finalLen, finalPolyBytes,
+    logN1, logN2, tree0H, tree1H, tree2H,
+    leafWElems: 1 << kW, leafPreElems: 1 << kPre, leaf1Elems: 1 << k1, leaf2Elems: 1 << k2,
+    leafWBytes: (1 << kW) * 8, leafPreBytes: (1 << kPre) * 8,
+    leaf1Bytes: (1 << k1) * 24, leaf2Bytes: (1 << k2) * 24,
+    q0, q1, q2,
+    wT0: is64 ? W26 : W25,
+    wT1: is64 ? W25 : W24,
+    wT2: W23,
+  });
+}
+
+export const PLONK32_PARAMS = makePlonkParams(15);
+export const PLONK64_PARAMS = makePlonkParams(16);
+
 /** Exact 32-byte domain header matching `outer_whir_plonk.rs::OuterPlonkConfig::domain_header`. */
-export function domainHeaderPlonk(cfg) {
+export function domainHeaderPlonk(cfg, logRows = 15) {
+  const p = logRows === 16 ? PLONK64_PARAMS : PLONK32_PARAMS;
   const h = new Uint8Array(32);
-  const tag = Buffer.from('l1plonk32\x01');
-  h.set(tag, 0);
-  h[10] = L1P_M_W;
-  h[11] = L1P_M_PRE;
-  h[12] = PLONK_LB0;
-  h[13] = PLONK_K_W;
-  h[14] = PLONK_K_PRE;
-  h[15] = PLONK_K1;
-  h[16] = PLONK_K2;
-  h[17] = PLONK_DS0;
-  h[18] = PLONK_DS1;
-  h[19] = PLONK_Q0;
-  h[20] = PLONK_Q1;
-  h[21] = PLONK_Q2;
-  h[22] = PLONK_M_FINAL;
+  h.set(Buffer.from(p.tag), 0);
+  h[10] = p.mW;
+  h[11] = p.mPre;
+  h[12] = p.lb0;
+  h[13] = p.kW;
+  h[14] = p.kPre;
+  h[15] = p.k1;
+  h[16] = p.k2;
+  h[17] = p.ds0;
+  h[18] = p.ds1;
+  h[19] = p.q0;
+  h[20] = p.q1;
+  h[21] = p.q2;
+  h[22] = p.mFinal;
   h[23] = L1P_DEG_ZC;
   h[24] = cfg.foldPow[0];
   h[25] = cfg.foldPow[1];
@@ -138,9 +221,36 @@ export function domainHeaderPlonk(cfg) {
   h[27] = cfg.queryPow[0];
   h[28] = cfg.queryPow[1];
   h[29] = cfg.queryPow[2];
-  h[30] = L1P_LOG_ROWS;
+  h[30] = p.logRows;
   h[31] = L1P_N_NEXT_W;
   return h;
+}
+
+export function domainHeaderPlonk64(cfg) {
+  return domainHeaderPlonk(cfg, 16);
+}
+
+/**
+ * 26-bit `POW26` (`[T0..T5, b24, exp_26bit] -> [T0..T5, b24, base^exp mod P]`):
+ * Drop-in replacement for `FN_M21.POW25` supporting ALL `H <= 26` (`H0 = 26, H1 = 25, H2 = 23`)!
+ */
+export function buildPow26Ops() {
+  const lut9 = (d) => [
+    'DUP', 3, 'LSHIFTNUM', 'ADD',
+    d, 'PICK', 'SWAP', 'SPLIT', 'NIP', 9, 'SPLIT', 'DROP', 'BIN2NUM',
+  ];
+  return [
+    'DUP', 20, 'RSHIFTNUM', 16, 'MOD', ...lut9(3),
+    'OVER', 16, 'RSHIFTNUM', 16, 'MOD', ...lut9(5), 'MUL', P, 'MOD',
+    'OVER', 12, 'RSHIFTNUM', 16, 'MOD', ...lut9(6), 'MUL', P, 'MOD',
+    'OVER', 8,  'RSHIFTNUM', 16, 'MOD', ...lut9(7), 'MUL', P, 'MOD',
+    'OVER', 4,  'RSHIFTNUM', 16, 'MOD', ...lut9(8), 'MUL', P, 'MOD',
+    'OVER', 16, 'MOD', ...lut9(9), 'MUL', P, 'MOD',
+    'SWAP', 24, 'RSHIFTNUM', 'DUP', 'IF',
+      'DUP', 2, 'MOD', 'IF', 'SWAP', 2, 'PICK', 'MUL', P, 'MOD', 'SWAP', 'ENDIF',
+      1, 'RSHIFTNUM', 'IF', 'OVER', 'DUP', 'MUL', P, 'MOD', 'MUL', P, 'MOD', 'ENDIF',
+    'ELSE', 'DROP', 'ENDIF',
+  ];
 }
 
 // =========================================================================
@@ -449,11 +559,14 @@ export function evalL1PlonkCombinedJS(w, wNext, p, rZc, eqTau, eqLeaf, alpha, al
   );
 }
 
-/** Exact Column-LSB initial WHIR weight `w0(z)` matching `outer_whir_plonk.rs::eval_w0_plonk` bit-for-bit. */
+/** Exact Column-LSB initial WHIR weight `w0(z)` matching `outer_whir_plonk.rs::eval_w0_plonk` bit-for-bit (supports both 32K and 64K!). */
 export function evalW0PlonkJS(z, rZc, rSh, gammaCol, betaSh, eta) {
-  if (z.length !== L1P_M_W) throw new Error(`evalW0PlonkJS: z.length=${z.length} != ${L1P_M_W}`);
+  const mW = rZc.length + L1P_LOG_COLS_W;
+  if (z.length !== mW || rSh.length !== rZc.length) {
+    throw new Error(`evalW0PlonkJS: z.length=${z.length} != ${mW} (rZc=${rZc.length}, rSh=${rSh.length})`);
+  }
   const ONE = efOne();
-  const zRow = z.slice(L1P_LOG_COLS_W, L1P_M_W);
+  const zRow = z.slice(L1P_LOG_COLS_W, mW);
 
   let colWGamma = ONE, gp = gammaCol;
   for (let b = 0; b < L1P_LOG_COLS_W; b++) {
@@ -610,15 +723,16 @@ function readFChecked(buf, off) {
 
 /**
  * Parse and independently verify a real Rust `outer_proof.bin` (`OuterPlonkProof::to_bytes`),
- * returning all intermediate transcript challenges, sliced proof segments, and Merkle openings
- * needed to assemble the 1-tx BCH-2026 transaction.
+ * parameterized by `logRows` (`15` for 32K 1-tx, `16` for 64K 2-tx IVC), returning all
+ * intermediate transcript challenges, sliced proof segments, and Merkle openings.
  */
-export function parseOuterPlonkProof(proofBytes, rtPre, pubStmtBytes, cfg) {
+export function parseOuterPlonkProof(proofBytes, rtPre, pubStmtBytes, cfg, logRows = 15) {
+  const p = logRows === 16 ? PLONK64_PARAMS : PLONK32_PARAMS;
   const buf = Uint8Array.from(proofBytes);
-  const gkrGeo = gkr4Geometry(L1P_LOG_ROWS);
+  const gkrGeo = gkr4Geometry(p.logRows);
   let pos = 0;
   const take = (n) => {
-    if (pos + n > buf.length) throw new Error(`parseOuterPlonkProof: truncated at ${pos} (need ${n})`);
+    if (pos + n > buf.length) throw new Error(`parseOuterPlonkProof(${p.logRows}): truncated at ${pos} (need ${n})`);
     const s = buf.subarray(pos, pos + n);
     pos += n;
     return s;
@@ -631,14 +745,15 @@ export function parseOuterPlonkProof(proofBytes, rtPre, pubStmtBytes, cfg) {
   const rtW = take(32);
   const gkr4Bytes = take(gkrGeo.proofBytes);
 
-  const tr = new PlonkTranscript(domainHeaderPlonk(cfg));
+  const domHdr = domainHeaderPlonk(cfg, p.logRows);
+  const tr = new PlonkTranscript(domHdr);
   tr.observe(rtPre);
   tr.observe(rtW);
   const stGkrInit = Uint8Array.from(tr.st);
 
-  // 1. GKR4-LogUp (`logLeaves = 15`)
-  const gkrV = verifyGkr4JS(L1P_LOG_ROWS, gkr4Bytes, pubStmtBytes, stGkrInit);
-  const trPeek = new PlonkTranscript(domainHeaderPlonk(cfg));
+  // 1. GKR4-LogUp (`logLeaves = p.logRows`)
+  const gkrV = verifyGkr4JS(p.logRows, gkr4Bytes, pubStmtBytes, stGkrInit);
+  const trPeek = new PlonkTranscript(domHdr);
   trPeek.st = Uint8Array.from(stGkrInit);
   trPeek.observe(pubStmtBytes);
   const gammaLu = trPeek.squeezeEF();
@@ -648,15 +763,15 @@ export function parseOuterPlonkProof(proofBytes, rtPre, pubStmtBytes, cfg) {
   const lamAir = efNeg(gkrV.lamFinal);
   tr.st = Uint8Array.from(gkrV.stFinal);
 
-  // 2. Zerocheck (15 rounds deg-9)
+  // 2. Zerocheck (`p.logRows` rounds deg-9)
   const alphaAir = tr.squeezeEF();
   const alphaLu = tr.squeezeEF();
-  const tauZc = Array.from({length: L1P_LOG_ROWS}, () => tr.squeezeEF());
+  const tauZc = Array.from({length: p.logRows}, () => tr.squeezeEF());
 
   const zcStart = pos;
   let zcClaim = efMul(alphaLu, efNeg(gkrV.finalClaim));
   const rZc = [];
-  for (let rd = 0; rd < L1P_LOG_ROWS; rd++) {
+  for (let rd = 0; rd < p.logRows; rd++) {
     const msg = take(L1P_DEG_ZC * 24);
     tr.observe(msg);
     const send = Array.from({length: L1P_DEG_ZC}, (_, i) => readEFChecked(msg, i * 24));
@@ -685,13 +800,13 @@ export function parseOuterPlonkProof(proofBytes, rtPre, pubStmtBytes, cfg) {
     throw new Error('parseOuterPlonkProof: Zerocheck terminal check failed');
   }
 
-  // 3. Shift Sumcheck (15 rounds deg-2)
+  // 3. Shift Sumcheck (`p.logRows` rounds deg-2)
   const betaSh = tr.squeezeEF();
   const sigmaNext = evalPolyEF(wNextEval, betaSh);
   let shClaim = sigmaNext;
   const shStart = pos;
   const rSh = [];
-  for (let rd = 0; rd < L1P_LOG_ROWS; rd++) {
+  for (let rd = 0; rd < p.logRows; rd++) {
     const msg = take(48);
     tr.observe(msg);
     const c0 = readEFChecked(msg, 0);
@@ -725,7 +840,7 @@ export function parseOuterPlonkProof(proofBytes, rtPre, pubStmtBytes, cfg) {
   // 5. WHIR Round 0 (`K_w = 5`, fold PoW at `s == 0`)
   const r0Start = pos;
   const alphas0 = [];
-  for (let s = 0; s < PLONK_K_W; s++) {
+  for (let s = 0; s < p.kW; s++) {
     const msg = take(48);
     tr.observe(msg);
     if (s === 0 && cfg.foldPow[0] > 0) tr.verifyPow(cfg.foldPow[0], take(8));
@@ -743,7 +858,7 @@ export function parseOuterPlonkProof(proofBytes, rtPre, pubStmtBytes, cfg) {
   const yOod0 = readEFChecked(yOod0Bytes, 0);
   tr.observe(yOod0Bytes);
   if (cfg.queryPow[0] > 0) tr.verifyPow(cfg.queryPow[0], take(8));
-  const q0Raw = tr.squeezeQueries(PLONK_Q0, ((1 << PLONK_TREE0_H) - 1) >>> 0);
+  const q0Raw = tr.squeezeQueries(p.q0, ((1 << p.tree0H) - 1) >>> 0);
   const q0Unique = Array.from(new Set(q0Raw)).sort((a, b) => a - b);
   const gamma0 = tr.squeezeEF();
   const r0Bytes = buf.subarray(r0Start, pos);
@@ -751,9 +866,8 @@ export function parseOuterPlonkProof(proofBytes, rtPre, pubStmtBytes, cfg) {
   // 6. WHIR Round 1 (`K1 = 4`, fold PoW at `s == 0`)
   const r1Start = pos;
   const alphas1 = [];
-  // Track Round 0 query sum placeholders — computed after reading openings below!
   const r1ScMsgs = [];
-  for (let s = 0; s < PLONK_K1; s++) {
+  for (let s = 0; s < p.k1; s++) {
     const msg = take(48);
     tr.observe(msg);
     if (s === 0 && cfg.foldPow[1] > 0) tr.verifyPow(cfg.foldPow[1], take(8));
@@ -770,16 +884,16 @@ export function parseOuterPlonkProof(proofBytes, rtPre, pubStmtBytes, cfg) {
   const yOod1 = readEFChecked(yOod1Bytes, 0);
   tr.observe(yOod1Bytes);
   if (cfg.queryPow[1] > 0) tr.verifyPow(cfg.queryPow[1], take(8));
-  const q1Raw = tr.squeezeQueries(PLONK_Q1, ((1 << PLONK_TREE1_H) - 1) >>> 0);
+  const q1Raw = tr.squeezeQueries(p.q1, ((1 << p.tree1H) - 1) >>> 0);
   const q1Unique = Array.from(new Set(q1Raw)).sort((a, b) => a - b);
   const gamma1 = tr.squeezeEF();
   const r1Bytes = buf.subarray(r1Start, pos);
 
-  // 7. WHIR Round 2 (`K2 = 4`) + `a_final` (`128` EFs = `3,072 B`) + Final SC (`7` rounds) + `q2_pow`
+  // 7. WHIR Round 2 (`K2 = 4`) + `a_final` (`2^{mFinal}` EFs) + Final SC (`mFinal` rounds) + `q2_pow`
   const r2Start = pos;
   const alphas2 = [];
   const r2ScMsgs = [];
-  for (let s = 0; s < PLONK_K2; s++) {
+  for (let s = 0; s < p.k2; s++) {
     const msg = take(48);
     tr.observe(msg);
     if (s === 0 && cfg.foldPow[2] > 0) tr.verifyPow(cfg.foldPow[2], take(8));
@@ -791,14 +905,14 @@ export function parseOuterPlonkProof(proofBytes, rtPre, pubStmtBytes, cfg) {
   }
   const r2PreBytes = buf.subarray(r2Start, pos);
 
-  const aFinalBytes = take(PLONK_FINAL_POLY_BYTES);
-  const aFinal = Array.from({length: PLONK_FINAL_LEN}, (_, i) => readEFChecked(aFinalBytes, i * 24));
+  const aFinalBytes = take(p.finalPolyBytes);
+  const aFinal = Array.from({length: p.finalLen}, (_, i) => readEFChecked(aFinalBytes, i * 24));
   tr.observe(aFinalBytes);
 
   const finStart = pos;
   const alphasFin = [];
   const finScMsgs = [];
-  for (let s = 0; s < PLONK_M_FINAL; s++) {
+  for (let s = 0; s < p.mFinal; s++) {
     const msg = take(48);
     tr.observe(msg);
     const c0 = readEFChecked(msg, 0);
@@ -808,58 +922,58 @@ export function parseOuterPlonkProof(proofBytes, rtPre, pubStmtBytes, cfg) {
     finScMsgs.push([c0, c2, a]);
   }
   if (cfg.queryPow[2] > 0) tr.verifyPow(cfg.queryPow[2], take(8));
-  const q2Raw = tr.squeezeQueries(PLONK_Q2, ((1 << PLONK_TREE2_H) - 1) >>> 0);
+  const q2Raw = tr.squeezeQueries(p.q2, ((1 << p.tree2H) - 1) >>> 0);
   const q2Unique = Array.from(new Set(q2Raw)).sort((a, b) => a - b);
   const finBytes = buf.subarray(finStart, pos);
 
   // 8. Merkle Openings (`Tree_w`, `Tree_pre`, `Tree1`, `Tree2`)
   const t0WLeaves = q0Unique.map((idx) => {
-    const raw = take(PLONK_LEAF_W_BYTES);
-    for (let i = 0; i < PLONK_LEAF_W_ELEMS; i++) readFChecked(raw, i * 8);
+    const raw = take(p.leafWBytes);
+    for (let i = 0; i < p.leafWElems; i++) readFChecked(raw, i * 8);
     return {
       idx,
       raw,
       hash: sha256(raw),
-      folded: foldLeafBasePlonkJS(raw, idx, PLONK_LOG_N_W, alphas0),
+      folded: foldLeafBasePlonkJS(raw, idx, p.logNW, alphas0),
     };
   });
   const nSibW = takeU16();
   const sibW = Array.from({length: nSibW}, () => take(32));
 
   const t0PLeaves = q0Unique.map((idx) => {
-    const raw = take(PLONK_LEAF_PRE_BYTES);
-    for (let i = 0; i < PLONK_LEAF_PRE_ELEMS; i++) readFChecked(raw, i * 8);
+    const raw = take(p.leafPreBytes);
+    for (let i = 0; i < p.leafPreElems; i++) readFChecked(raw, i * 8);
     return {
       idx,
       raw,
       hash: sha256(raw),
-      folded: foldLeafBasePlonkJS(raw, idx, PLONK_LOG_N_PRE, alphas0.slice(0, PLONK_K_PRE)),
+      folded: foldLeafBasePlonkJS(raw, idx, p.logNPre, alphas0.slice(0, p.kPre)),
     };
   });
   const nSibP = takeU16();
   const sibP = Array.from({length: nSibP}, () => take(32));
 
   const t1Leaves = q1Unique.map((idx) => {
-    const raw = take(PLONK_LEAF1_BYTES);
-    for (let i = 0; i < PLONK_LEAF1_ELEMS; i++) readEFChecked(raw, i * 24);
+    const raw = take(p.leaf1Bytes);
+    for (let i = 0; i < p.leaf1Elems; i++) readEFChecked(raw, i * 24);
     return {
       idx,
       raw,
       hash: sha256(raw),
-      folded: foldLeafEFPlonkJS(raw, idx, PLONK_LOG_N1, alphas1),
+      folded: foldLeafEFPlonkJS(raw, idx, p.logN1, alphas1),
     };
   });
   const nSib1 = takeU16();
   const sib1 = Array.from({length: nSib1}, () => take(32));
 
   const t2Leaves = q2Unique.map((idx) => {
-    const raw = take(PLONK_LEAF2_BYTES);
-    for (let i = 0; i < PLONK_LEAF2_ELEMS; i++) readEFChecked(raw, i * 24);
+    const raw = take(p.leaf2Bytes);
+    for (let i = 0; i < p.leaf2Elems; i++) readEFChecked(raw, i * 24);
     return {
       idx,
       raw,
       hash: sha256(raw),
-      folded: foldLeafEFPlonkJS(raw, idx, PLONK_LOG_N2, alphas2),
+      folded: foldLeafEFPlonkJS(raw, idx, p.logN2, alphas2),
     };
   });
   const nSib2 = takeU16();
@@ -897,11 +1011,11 @@ export function parseOuterPlonkProof(proofBytes, rtPre, pubStmtBytes, cfg) {
     whirClaim = evalPolyEF([c0, c1, c2], a);
   }
 
-  // Verify Tree2 folds == a_final(u_j)
+  // Verify Tree2 folds == a_final(u_j) for BOTH 32K (logRows=15) AND 64K (logRows=16)!
   for (let j = 0; j < q2Unique.length; j++) {
-    const uJ = fPow(W23, q2Unique[j]);
+    const uJ = fPow(p.wT2, q2Unique[j]);
     let ev = efZero(), up = 1n;
-    for (let i = 0; i < PLONK_FINAL_LEN; i++) {
+    for (let i = 0; i < p.finalLen; i++) {
       ev = efAdd(ev, efScale(aFinal[i], up));
       up = fMul(up, uJ);
     }
@@ -912,20 +1026,20 @@ export function parseOuterPlonkProof(proofBytes, rtPre, pubStmtBytes, cfg) {
 
   // Terminal WHIR check
   const zFull = [...alphas0, ...alphas1, ...alphas2, ...alphasFin];
-  const z1 = zFull.slice(PLONK_K_W);
-  const z2 = zFull.slice(PLONK_K_W + PLONK_K1);
+  const z1 = zFull.slice(p.kW);
+  const z2 = zFull.slice(p.kW + p.k1);
   const w0Eval = evalW0PlonkJS(zFull, rZc, rSh, gammaCol, betaSh, eta);
   let wFinal = w0Eval;
-  wFinal = efAdd(wFinal, efMul(gamma0, evalEqJS(powVecEF(zOod0, PLONK_M1), z1)));
+  wFinal = efAdd(wFinal, efMul(gamma0, evalEqJS(powVecEF(zOod0, p.m1), z1)));
   let wgp0 = efSq(gamma0);
   for (const idx of q0Unique) {
-    wFinal = efAdd(wFinal, efMul(wgp0, evalEqJS(powVecBase(fPow(W25, idx), PLONK_M1), z1)));
+    wFinal = efAdd(wFinal, efMul(wgp0, evalEqJS(powVecBase(fPow(p.wT0, idx), p.m1), z1)));
     wgp0 = efMul(wgp0, gamma0);
   }
-  wFinal = efAdd(wFinal, efMul(gamma1, evalEqJS(powVecEF(zOod1, PLONK_M2), z2)));
+  wFinal = efAdd(wFinal, efMul(gamma1, evalEqJS(powVecEF(zOod1, p.m2), z2)));
   let wgp1 = efSq(gamma1);
   for (const idx of q1Unique) {
-    wFinal = efAdd(wFinal, efMul(wgp1, evalEqJS(powVecBase(fPow(W24, idx), PLONK_M2), z2)));
+    wFinal = efAdd(wFinal, efMul(wgp1, evalEqJS(powVecBase(fPow(p.wT1, idx), p.m2), z2)));
     wgp1 = efMul(wgp1, gamma1);
   }
   const fFinal = evalFinalMleJS(aFinalBytes, alphasFin);
@@ -951,6 +1065,10 @@ export function parseOuterPlonkProof(proofBytes, rtPre, pubStmtBytes, cfg) {
     t0WLeaves, sibW, t0PLeaves, sibP, t1Leaves, sib1, t2Leaves, sib2,
     w0Eval, wFinal, fFinal, whirClaim,
   };
+}
+
+export function parseOuterPlonk64KProof(proofBytes, rtPre, pubStmtBytes, cfg) {
+  return parseOuterPlonkProof(proofBytes, rtPre, pubStmtBytes, cfg, 16);
 }
 
 // =========================================================================

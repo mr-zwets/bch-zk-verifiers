@@ -15,10 +15,7 @@ use bch_reccpu_prover::l1_plonk_l0a::build_l0a_plonk_trace;
 use bch_reccpu_prover::l1_plonk_l0b::build_l0b_l1_plonk_trace;
 use bch_reccpu_prover::outer_gkr4::OUTER_PUB_STMT_BYTES;
 use bch_reccpu_prover::outer_whir_plonk::{
-    prove_outer_plonk, verify_outer_plonk, OuterPlonkConfig, OuterPlonkProof,
-};
-use bch_reccpu_prover::outer_whir_plonk_64k::{
-    verify_outer_plonk_64k, OuterPlonk64KConfig, OuterPlonk64KProof, L1P64_N_ROWS,
+    prove_outer_plonk, verify_outer_plonk, OuterPlonkConfig, OuterPlonkProof, L1P64_N_ROWS,
 };
 use bch_reccpu_prover::rv32im_air::{verify_trace_direct, InnerProfile};
 use bch_reccpu_prover::sha256::hex_encode;
@@ -502,13 +499,13 @@ fn cmd_prove_ivc(
 
     let outer_cfg = mode.outer_cfg();
     let outer_bin = out.proof.to_bytes(&outer_cfg);
-    let decoded = OuterPlonk64KProof::from_bytes(&outer_bin, &out.rt_pre, &out.pub_stmt_bytes, &outer_cfg)
-        .expect("OuterPlonk64KProof::from_bytes roundtrip failed");
+    let decoded = OuterPlonkProof::from_bytes(&outer_bin, &out.rt_pre, &out.pub_stmt_bytes, &outer_cfg)
+        .expect("OuterPlonkProof::from_bytes roundtrip failed");
     assert_eq!(decoded, out.proof);
 
     let tv = Instant::now();
-    let _vtr = verify_outer_plonk_64k(&decoded, &out.rt_pre, &out.pub_stmt_bytes, &outer_cfg)
-        .expect("verify_outer_plonk_64k failed");
+    let _vtr = verify_outer_plonk(&decoded, &out.rt_pre, &out.pub_stmt_bytes, &outer_cfg)
+        .expect("verify_outer_plonk (64K) failed");
     let ms_verify = tv.elapsed().as_secs_f64() * 1000.0;
 
     let dir = Path::new(out_dir);
@@ -626,16 +623,16 @@ fn cmd_verify_ivc(in_dir: &str, pow_override: Option<&str>) {
         .or_else(|| json_extract_str(&rt_json, "pow"))
         .unwrap_or("dev8");
     let outer_cfg = match pow_str {
-        "prod" | "prod128" => OuterPlonk64KConfig::PROD_128,
-        "dev8" | "dev" => OuterPlonk64KConfig::DEV_POW8,
+        "prod" | "prod128" => OuterPlonkConfig::PROD_128_64K,
+        "dev8" | "dev" => OuterPlonkConfig::DEV_POW8_64K,
         other => panic!("verify-ivc --pow expects 'dev8' or 'prod', got '{}'", other),
     };
 
     let t0 = Instant::now();
-    let proof = OuterPlonk64KProof::from_bytes(&outer_bin, &rt_pre, &pub_stmt_bytes, &outer_cfg)
-        .expect("OuterPlonk64KProof::from_bytes failed");
-    let _vtr = verify_outer_plonk_64k(&proof, &rt_pre, &pub_stmt_bytes, &outer_cfg)
-        .expect("verify_outer_plonk_64k failed");
+    let proof = OuterPlonkProof::from_bytes(&outer_bin, &rt_pre, &pub_stmt_bytes, &outer_cfg)
+        .expect("OuterPlonkProof::from_bytes failed");
+    let _vtr = verify_outer_plonk(&proof, &rt_pre, &pub_stmt_bytes, &outer_cfg)
+        .expect("verify_outer_plonk (64K) failed");
     let ms = t0.elapsed().as_secs_f64() * 1000.0;
     println!(
         "[VERIFY-IVC PASS] dir={} pow={} | proof={} B | verify={:.2}ms | rt_pre={}",

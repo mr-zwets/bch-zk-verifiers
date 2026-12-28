@@ -33,9 +33,9 @@ use crate::ivc_plonk_ver::{build_ivc_node2_trace, build_ivc_root_64k_trace};
 use crate::ivc_stmt::NodeStatement;
 use crate::l1_plonk::{pub_stmt_16_to_bytes, verify_l1_plonk_trace_direct};
 use crate::l1_plonk_l0b::build_ivc_leaf2_trace;
-use crate::outer_whir_plonk_64k::{
-    precompute_outer_plonk_64k_rt_pre, prove_outer_plonk_64k_with_precomp, verify_outer_plonk_64k,
-    OuterPlonk64KConfig, OuterPlonk64KPrecomp, OuterPlonk64KProof, OuterPlonk64KStats,
+use crate::outer_whir_plonk::{
+    precompute_outer_plonk_rt_pre, prove_outer_plonk_with_precomp, verify_outer_plonk,
+    OuterPlonkConfig, OuterPlonkPrecomp, OuterPlonkProof, OuterPlonkStats, PLONK64_PARAMS,
 };
 use crate::rv32im_air::{build_rv32im_chunk_trace, PublicStatement};
 
@@ -70,10 +70,10 @@ impl IvcMode {
     }
 
     #[inline]
-    pub fn outer_cfg(self) -> OuterPlonk64KConfig {
+    pub fn outer_cfg(self) -> OuterPlonkConfig {
         match self {
-            IvcMode::Dev8 => OuterPlonk64KConfig::DEV_POW8,
-            IvcMode::Prod128 => OuterPlonk64KConfig::PROD_128,
+            IvcMode::Dev8 => OuterPlonkConfig::DEV_POW8_64K,
+            IvcMode::Prod128 => OuterPlonkConfig::PROD_128_64K,
         }
     }
 }
@@ -83,7 +83,7 @@ pub struct IvcTreePrecomp {
     pub mode: IvcMode,
     pub leaf2_precomp: IvcPlonkPrecomp,
     pub node2_precomp: IvcPlonkPrecomp,
-    pub root64_precomp: OuterPlonk64KPrecomp,
+    pub root64_precomp: OuterPlonkPrecomp,
 }
 
 impl IvcTreePrecomp {
@@ -211,7 +211,7 @@ pub fn ensure_ivc_precomp(mode: IvcMode) -> Result<(Digest5, Digest5, [u8; 32]),
         false,
         p128_cfg,
     )?;
-    let root64_precomp = precompute_outer_plonk_64k_rt_pre(&tr_r64);
+    let root64_precomp = precompute_outer_plonk_rt_pre(&tr_r64, PLONK64_PARAMS);
     let rt_pre_root64 = root64_precomp.rt_pre;
     drop(tr_r64);
     drop(prf_n0);
@@ -250,11 +250,11 @@ pub struct IvcTreeStats {
     pub ms_root64_build: f64,
     pub ms_outer_64k: f64,
     pub ms_total: f64,
-    pub outer_stats: OuterPlonk64KStats,
+    pub outer_stats: OuterPlonkStats,
 }
 
 pub struct IvcTreeOutput {
-    pub proof: OuterPlonk64KProof,
+    pub proof: OuterPlonkProof,
     pub pub_stmt: PubStmtBytes,
     pub pub_stmt_bytes: [u8; 128],
     pub rt_pre: [u8; 32],
@@ -466,11 +466,11 @@ pub fn prove_ivc_tree(
 
     let t_out = Instant::now();
     let (proof, outer_stats) =
-        prove_outer_plonk_64k_with_precomp(&root64_tr, outer_cfg, Some(&root64_precomp))?;
+        prove_outer_plonk_with_precomp(&root64_tr, outer_cfg, Some(&root64_precomp))?;
     drop(root64_tr);
     let ms_outer_64k = t_out.elapsed().as_secs_f64() * 1000.0;
 
-    verify_outer_plonk_64k(&proof, &rt_pre_root64, &pub_stmt_bytes, &outer_cfg)?;
+    verify_outer_plonk(&proof, &rt_pre_root64, &pub_stmt_bytes, &outer_cfg)?;
 
     let ms_total = t_total.elapsed().as_secs_f64() * 1000.0;
     Ok(IvcTreeOutput {

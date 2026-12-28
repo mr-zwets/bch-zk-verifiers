@@ -1,17 +1,17 @@
 #![allow(dead_code)]
-//! On-Chain 1-Hop **`L1_PLONK` (`32,768 × 32w + 8p`, `M_w = 20`, `M_pre = 18`)**
-//! 2-Tree Batched `SHA256-WHIR` + `4-ary GKR-LogUp` Prover, Independent Verifier, and Parity Exporter.
+//! On-Chain **`L1_PLONK`** (`32K` / `64K`, `32w + 8p`) 2-Tree Batched `SHA256-WHIR` + `4-ary GKR-LogUp`
+//! Prover, Independent Verifier, and Parity Exporter.
 //!
-//! ## Exact Locked Parameters (`whir_bits.py` `multifold_conservative = True`, STRICT `pow <= 28`, `caps = [0, 0, 0]`)
-//! - `LOG_ROWS = 15` (`32,768` rows = `2 × 4^7`, reuses `outer_gkr4.rs` & `gkr4_cashvm.mjs` `7,344 B` UNCHANGED!)
-//! - Witness `Tree_w`: `M_w = 20` (`32` cols in LSB), `LB0 = 10` (`LOG_N_W = 30`), `K_w = 5` (`32 F = 256 B` leaf), `H0 = 25`
-//! - Preprocessed `Tree_pre`: `M_pre = 18` (`8` cols in LSB), `LB0 = 10` (`LOG_N_PRE = 28`), `K_pre = 3` (`8 F = 64 B` leaf), `H_pre = 25`
-//!   - **Identical `H = 25` & `u_j = w_25^{idx}` for both trees at every Round-0 query!**
-//!   - **Fixed immutable `rt_pre` for `fib`, `rollup`, and ALL `L0a` ELFs!**
-//! - Round 0 batched fold: `f_1(r) = f_w_folded(r) + beta_pre * (1 - alpha_3) * (1 - alpha_4) * f_pre_folded(r)` (`M1 = 15`)
-//! - `K = [5, 4, 4]`, `ds = [2, 1]`, `H = [25, 24, 23]`, `Q = [21, 16, 13]`, `M_FINAL = 7` (`128 EFs = 3,072 B`)
-//! - Prod PoW: `fp = [28, 28, 28]`, `qp = [28, 28, 28]` -> `lam_out = 128.44 b` + `lam_in = 130.96 b` = **`128.21 b` E2E conservative Johnson!**
-//! - Streaming coset FFT + early `drop(tree_w)` / `drop(tree_pre)` / `drop(tree1)` keeps peak RSS `<= 4.5 GiB`!
+//! Parameterized cleanly via [`OuterPlonkParams`] (`PLONK32_PARAMS` for 1-tx `L1_PLONK_32K`,
+//! `PLONK64_PARAMS` for 2-tx IVC `L1_PLONK_64K`).
+//!
+//! ## Locked Parameters (`whir_bits.py` `multifold_conservative = True`, STRICT `pow <= 28`, `caps = [0, 0, 0]`)
+//! - **32K (`PLONK32_PARAMS`):** `LOG_ROWS = 15`, `M_w = 20`, `M_pre = 18`, `K = [5, 4, 4]`, `ds = [2, 1]`,
+//!   `H = [25, 24, 23]`, `Q = [21, 16, 13]`, `M_FINAL = 7` (`128 EFs = 3,072 B`).
+//! - **64K (`PLONK64_PARAMS`):** `LOG_ROWS = 16`, `M_w = 21`, `M_pre = 19`, `K = [5, 4, 4]`, `ds = [2, 2]`,
+//!   `H = [26, 25, 23]`, `Q = [21, 16, 14]`, `M_FINAL = 8` (`256 EFs = 6,144 B`).
+//! - Prod PoW: `fp = [28, 28, 28]`, `qp = [28, 28, 28]`.
+//! - Streaming coset FFT + early `drop(tree_w)` / `drop(tree_pre)` / `drop(tree1)` keeps peak RSS low.
 
 use std::time::Instant;
 
@@ -25,7 +25,7 @@ use crate::inner_rv32im::{eval_mono_mle, eval_poly_at_base, eval_poly_ef, pow_ve
 use crate::l1_plonk::{
     build_l1p_gkr_leaves, eval_l1p_air, eval_l1p_combined, eval_l1p_leaf, eval_row_lo9,
     pub_stmt_16_to_bytes, L1PlonkTrace, L1P_DEG_ZC, L1P_LOG_COLS_P, L1P_LOG_COLS_W, L1P_LOG_NEXT_W,
-    L1P_LOG_ROWS, L1P_M_PRE, L1P_M_W, L1P_N_COLS_P, L1P_N_COLS_W, L1P_N_NEXT_W, L1P_N_ROWS,
+    L1P_LOG_ROWS, L1P_M_PRE, L1P_M_W, L1P_N_COLS_P, L1P_N_COLS_W, L1P_N_NEXT_W,
 };
 use crate::merkle::{hash_leaf, verify_pruned, MerkleTree};
 use crate::outer_gkr4::{
@@ -35,6 +35,9 @@ use crate::outer_gkr4::{
 use crate::fft::interpolate_deg9;
 use crate::rv32im_air::{build_shift_t_table, eval_shift_t, shift_row};
 use crate::sha256::{hex_encode, Transcript};
+
+pub const L1P64_LOG_ROWS: usize = 16;
+pub const L1P64_N_ROWS: usize = 1usize << L1P64_LOG_ROWS; // 65,536
 
 pub const PLONK_LB0: usize = 10;
 pub const PLONK_LOG_N_W: usize = L1P_M_W + PLONK_LB0; // 30
@@ -68,26 +71,116 @@ pub const PLONK_Q1: usize = 16;
 pub const PLONK_Q2: usize = 13;
 
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub struct OuterPlonkParams {
+    pub tag: [u8; 10],
+    pub log_rows: usize,
+    pub lb0: usize,
+    pub k_w: usize,
+    pub k_pre: usize,
+    pub k1: usize,
+    pub k2: usize,
+    pub ds0: usize,
+    pub ds1: usize,
+    pub q0: usize,
+    pub q1: usize,
+    pub q2: usize,
+    /// When `true` (64K / H0=26), drop `tree_pre` before allocating `tree_w` so two 4 GiB trees
+    /// are never resident in RAM simultaneously.
+    pub drop_tree_pre_before_w: bool,
+}
+
+impl OuterPlonkParams {
+    #[inline] pub const fn n_rows(&self) -> usize { 1usize << self.log_rows }
+    #[inline] pub const fn m_w(&self) -> usize { self.log_rows + L1P_LOG_COLS_W }
+    #[inline] pub const fn m_pre(&self) -> usize { self.log_rows + L1P_LOG_COLS_P }
+    #[inline] pub const fn log_n_w(&self) -> usize { self.m_w() + self.lb0 }
+    #[inline] pub const fn log_n_pre(&self) -> usize { self.m_pre() + self.lb0 }
+    #[inline] pub const fn m1(&self) -> usize { self.m_w() - self.k_w }
+    #[inline] pub const fn m2(&self) -> usize { self.m1() - self.k1 }
+    #[inline] pub const fn m_final(&self) -> usize { self.m2() - self.k2 }
+    #[inline] pub const fn final_len(&self) -> usize { 1usize << self.m_final() }
+    #[inline] pub const fn log_n1(&self) -> usize { self.log_n_w() - self.ds0 }
+    #[inline] pub const fn log_n2(&self) -> usize { self.log_n1() - self.ds1 }
+    #[inline] pub const fn tree0_h(&self) -> usize { self.log_n_w() - self.k_w }
+    #[inline] pub const fn tree1_h(&self) -> usize { self.log_n1() - self.k1 }
+    #[inline] pub const fn tree2_h(&self) -> usize { self.log_n2() - self.k2 }
+}
+
+pub const PLONK32_PARAMS: OuterPlonkParams = OuterPlonkParams {
+    tag: *b"l1plonk32\x01",
+    log_rows: L1P_LOG_ROWS,
+    lb0: PLONK_LB0,
+    k_w: PLONK_K_W,
+    k_pre: PLONK_K_PRE,
+    k1: PLONK_K1,
+    k2: PLONK_K2,
+    ds0: PLONK_DS0,
+    ds1: PLONK_DS1,
+    q0: PLONK_Q0,
+    q1: PLONK_Q1,
+    q2: PLONK_Q2,
+    drop_tree_pre_before_w: false,
+};
+
+pub const PLONK64_PARAMS: OuterPlonkParams = OuterPlonkParams {
+    tag: *b"l1plonk64\x01",
+    log_rows: L1P64_LOG_ROWS,
+    lb0: 10,
+    k_w: PLONK_K_W,
+    k_pre: PLONK_K_PRE,
+    k1: PLONK_K1,
+    k2: PLONK_K2,
+    ds0: 2,
+    ds1: 2,
+    q0: 21,
+    q1: 16,
+    q2: 14,
+    drop_tree_pre_before_w: true,
+};
+
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub struct OuterPlonkConfig {
+    pub params: OuterPlonkParams,
     pub fold_pow: [u32; 3],
     pub query_pow: [u32; 3],
 }
 
 impl OuterPlonkConfig {
-    /// Production 128-bit outer WHIR config (`128.44 b` outer + `130.96 b` inner = **`128.21 b` E2E conservative Johnson**, STRICT `pow <= 28`!).
+    /// Production 128-bit 32K outer WHIR config (`128.44 b` outer + `130.96 b` inner = **`128.21 b` E2E conservative Johnson**, STRICT `pow <= 28`!).
     pub const PROD_128: Self = Self {
+        params: PLONK32_PARAMS,
         fold_pow: [28, 28, 28],
         query_pow: [28, 28, 28],
     };
 
-    /// Fast dev/test config (`--pow dev8`).
+    /// Fast 32K dev/test config (`--pow dev8`).
     pub const DEV_POW8: Self = Self {
+        params: PLONK32_PARAMS,
+        fold_pow: [8, 8, 8],
+        query_pow: [8, 8, 8],
+    };
+
+    /// Production 128-bit 64K outer WHIR config (`128.3298 b` outer -> **`128.3113 b` E2E** at `K = 64`, STRICT `pow <= 28`!).
+    pub const PROD_128_64K: Self = Self {
+        params: PLONK64_PARAMS,
+        fold_pow: [28, 28, 28],
+        query_pow: [28, 28, 28],
+    };
+
+    /// Fast 64K dev/test config (`--pow dev8`).
+    pub const DEV_POW8_64K: Self = Self {
+        params: PLONK64_PARAMS,
         fold_pow: [8, 8, 8],
         query_pow: [8, 8, 8],
     };
 
     pub fn uniform_pow(bits: u32) -> Self {
+        Self::uniform_pow_with(PLONK32_PARAMS, bits)
+    }
+
+    pub fn uniform_pow_with(params: OuterPlonkParams, bits: u32) -> Self {
         Self {
+            params,
             fold_pow: [bits, bits, bits],
             query_pow: [bits, bits, bits],
         }
@@ -95,21 +188,22 @@ impl OuterPlonkConfig {
 
     /// Exact 32-byte domain header absorbed before `(rt_pre, rt_w)`.
     pub fn domain_header(&self) -> [u8; 32] {
+        let p = &self.params;
         let mut h = [0u8; 32];
-        h[0..10].copy_from_slice(b"l1plonk32\x01");
-        h[10] = L1P_M_W as u8;
-        h[11] = L1P_M_PRE as u8;
-        h[12] = PLONK_LB0 as u8;
-        h[13] = PLONK_K_W as u8;
-        h[14] = PLONK_K_PRE as u8;
-        h[15] = PLONK_K1 as u8;
-        h[16] = PLONK_K2 as u8;
-        h[17] = PLONK_DS0 as u8;
-        h[18] = PLONK_DS1 as u8;
-        h[19] = PLONK_Q0 as u8;
-        h[20] = PLONK_Q1 as u8;
-        h[21] = PLONK_Q2 as u8;
-        h[22] = PLONK_M_FINAL as u8;
+        h[0..10].copy_from_slice(&p.tag);
+        h[10] = p.m_w() as u8;
+        h[11] = p.m_pre() as u8;
+        h[12] = p.lb0 as u8;
+        h[13] = p.k_w as u8;
+        h[14] = p.k_pre as u8;
+        h[15] = p.k1 as u8;
+        h[16] = p.k2 as u8;
+        h[17] = p.ds0 as u8;
+        h[18] = p.ds1 as u8;
+        h[19] = p.q0 as u8;
+        h[20] = p.q1 as u8;
+        h[21] = p.q2 as u8;
+        h[22] = p.m_final() as u8;
         h[23] = L1P_DEG_ZC as u8;
         h[24] = self.fold_pow[0] as u8;
         h[25] = self.fold_pow[1] as u8;
@@ -117,35 +211,45 @@ impl OuterPlonkConfig {
         h[27] = self.query_pow[0] as u8;
         h[28] = self.query_pow[1] as u8;
         h[29] = self.query_pow[2] as u8;
-        h[30] = L1P_LOG_ROWS as u8;
+        h[30] = p.log_rows as u8;
         h[31] = L1P_N_NEXT_W as u8;
         h
     }
 }
 
+fn outer_plonk_threads() -> usize {
+    std::env::var("RAYON_NUM_THREADS")
+        .ok()
+        .and_then(|s| s.parse::<usize>().ok())
+        .unwrap_or_else(|| std::thread::available_parallelism().map(|n| n.get()).unwrap_or(4).min(8))
+        .clamp(1, 12)
+}
+
 // ========================================================================= Column-LSB Helpers & Analytic w0
 
-/// Column-LSB encoding of `w_rows` (`32,768 × 32`) into `2^20` base `F`: `f_w[(row << 5) | col]`.
+/// Column-LSB encoding of `w_rows` (`2^{log_rows} × 32`) into `2^{m_w}` base `F`: `f_w[(row << 5) | col]`.
 pub fn trace_to_fw_evals(trace: &L1PlonkTrace) -> Vec<F> {
-    let mut out = vec![F::ZERO; 1usize << L1P_M_W];
-    for r in 0..L1P_N_ROWS {
+    let n_rows = trace.w_rows.len();
+    let mut out = vec![F::ZERO; n_rows << L1P_LOG_COLS_W];
+    for r in 0..n_rows {
         let base = r << L1P_LOG_COLS_W;
         out[base..base + L1P_N_COLS_W].copy_from_slice(&trace.w_rows[r]);
     }
     out
 }
 
-/// Column-LSB encoding of `p_rows` (`32,768 × 8`) into `2^18` base `F`: `f_pre[(row << 3) | col]`.
+/// Column-LSB encoding of `p_rows` (`2^{log_rows} × 8`) into `2^{m_pre}` base `F`: `f_pre[(row << 3) | col]`.
 pub fn trace_to_fpre_evals(trace: &L1PlonkTrace) -> Vec<F> {
-    let mut out = vec![F::ZERO; 1usize << L1P_M_PRE];
-    for r in 0..L1P_N_ROWS {
+    let n_rows = trace.p_rows.len();
+    let mut out = vec![F::ZERO; n_rows << L1P_LOG_COLS_P];
+    for r in 0..n_rows {
         let base = r << L1P_LOG_COLS_P;
         out[base..base + L1P_N_COLS_P].copy_from_slice(&trace.p_rows[r]);
     }
     out
 }
 
-/// Analytic initial WHIR weight `w0(z)` for Column-LSB `L1_PLONK` (`M_w = 20`, `z_col = z[0..5]`, `z_row = z[5..20]`):
+/// Analytic initial WHIR weight `w0(z)` for Column-LSB `L1_PLONK` (`M_w = log_rows + 5`, `z_col = z[0..5]`, `z_row = z[5..M_w]`):
 /// `w0(z) = eq(r_zc, z_row) * prod_{b=0..5} (1 - z_b + gamma_col^{2^b} * z_b)`
 ///        `+ eta * eq(r_sh, z_row) * (1 - z_4) * prod_{b=0..4} (1 - z_b + beta_sh^{2^b} * z_b)`.
 pub fn eval_w0_plonk(
@@ -156,10 +260,10 @@ pub fn eval_w0_plonk(
     beta_sh: EF,
     eta: EF,
 ) -> EF {
-    debug_assert_eq!(z.len(), L1P_M_W);
-    debug_assert_eq!(r_zc.len(), L1P_LOG_ROWS);
-    debug_assert_eq!(r_sh.len(), L1P_LOG_ROWS);
-    let z_row = &z[L1P_LOG_COLS_W..L1P_M_W];
+    let log_rows = r_zc.len();
+    debug_assert_eq!(r_sh.len(), log_rows);
+    debug_assert_eq!(z.len(), log_rows + L1P_LOG_COLS_W);
+    let z_row = &z[L1P_LOG_COLS_W..];
 
     let mut col_w_gamma = EF::ONE;
     let mut gp = gamma_col;
@@ -256,13 +360,10 @@ fn build_tree_base_streaming(f_mono: &[F], m: usize, log_n: usize, k_fold: usize
     let w_n = F::two_adic_generator(log_n);
     let bitrevs: Vec<usize> = (0..leaf_elems).map(|pos| bitrev(pos, k_fold)).collect();
 
-    let n_threads = std::thread::available_parallelism()
-        .map(|n| n.get())
-        .unwrap_or(4)
-        .min(16);
+    let n_threads = outer_plonk_threads();
 
     let mut leaf_hashes = vec![[0u8; 32]; 1usize << tree_h];
-    let cosets_per_batch = (n_threads * 4).min(n_cosets);
+    let cosets_per_batch = (n_threads * 2).min(n_cosets);
     let mut batch_start = 0usize;
     while batch_start < n_cosets {
         let batch_end = (batch_start + cosets_per_batch).min(n_cosets);
@@ -348,13 +449,10 @@ fn build_tree_ef_streaming(f_mono: &[EF], m: usize, log_n: usize, k_fold: usize)
     let w_n = F::two_adic_generator(log_n);
     let bitrevs: Vec<usize> = (0..leaf_elems).map(|pos| bitrev(pos, k_fold)).collect();
 
-    let n_threads = std::thread::available_parallelism()
-        .map(|n| n.get())
-        .unwrap_or(4)
-        .min(16);
+    let n_threads = outer_plonk_threads();
 
     let mut leaf_hashes = vec![[0u8; 32]; 1usize << tree_h];
-    let cosets_per_batch = (n_threads * 16).min(n_cosets);
+    let cosets_per_batch = (n_threads * 4).min(n_cosets);
     let mut batch_start = 0usize;
     while batch_start < n_cosets {
         let batch_end = (batch_start + cosets_per_batch).min(n_cosets);
@@ -543,15 +641,15 @@ fn fold_deg2_step(
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct OuterPlonkProof {
     pub rt_w: [u8; 32],
-    /// Exact `7,344 B` SHA-256 `4-ary GKR-LogUp` proof (`logLeaves = 15`, bit-exact with `gkr4_cashvm.mjs`!).
+    /// Exact SHA-256 `4-ary GKR-LogUp` proof (`logLeaves = log_rows`, bit-exact with `gkr4_cashvm.mjs`!).
     pub gkr4_bytes: Vec<u8>,
-    /// 15 rounds of `[c0, c2..=c9]` (`DEG_ZC = 9`, `3,240 B`).
-    pub zc_polys: [[EF; L1P_DEG_ZC]; L1P_LOG_ROWS],
+    /// `log_rows` rounds of `[c0, c2..=c9]` (`DEG_ZC = 9`).
+    pub zc_polys: Vec<[EF; L1P_DEG_ZC]>,
     pub w_eval: [EF; L1P_N_COLS_W],
     pub p_eval: [EF; L1P_N_COLS_P],
     pub w_next_eval: [EF; L1P_N_NEXT_W],
-    /// 15 rounds of `[c0, c2]` (`720 B`).
-    pub sh_polys: [[EF; 2]; L1P_LOG_ROWS],
+    /// `log_rows` rounds of `[c0, c2]`.
+    pub sh_polys: Vec<[EF; 2]>,
     pub sigma_shift: EF,
     pub sigma_shift_pre: EF,
 
@@ -569,11 +667,11 @@ pub struct OuterPlonkProof {
     pub y_ood_1: EF,
     pub q1_pow: u64,
 
-    // WHIR Round 2 (`K2 = 4`, 1 fold PoW at `s == 0`) + `a_final` (`128` EFs) + Final SC (`7` rounds)
+    // WHIR Round 2 (`K2 = 4`, 1 fold PoW at `s == 0`) + `a_final` (`2^{m_final}` EFs) + Final SC (`m_final` rounds)
     pub r2_sc: [[EF; 2]; PLONK_K2],
     pub r2_pow: u64,
-    pub a_final: [EF; PLONK_FINAL_LEN],
-    pub fin_sc: [[EF; 2]; PLONK_M_FINAL],
+    pub a_final: Vec<EF>,
+    pub fin_sc: Vec<[EF; 2]>,
     pub q2_pow: u64,
 
     // Pruned SHA-256 Merkle Openings (`caps = [0, 0, 0]`, sorted unique indices, 0 B leaf salts)
@@ -627,19 +725,19 @@ pub struct OuterPlonkVerifyTrace {
     pub gamma_air: EF,
     pub beta_air: EF,
     pub lam_air: EF,
-    pub r_leaf: [EF; L1P_LOG_ROWS],
+    pub r_leaf: Vec<EF>,
     pub gkr_final_claim: EF,
     pub alpha_air: EF,
     pub alpha_lu: EF,
-    pub tau_zc: [EF; L1P_LOG_ROWS],
-    pub r_zc: [EF; L1P_LOG_ROWS],
+    pub tau_zc: Vec<EF>,
+    pub r_zc: Vec<EF>,
     pub row_lo9: EF,
     pub air_eval: EF,
     pub p_leaf_eval: EF,
     pub q_leaf_eval: EF,
     pub zc_combined_eval: EF,
     pub beta_sh: EF,
-    pub r_sh: [EF; L1P_LOG_ROWS],
+    pub r_sh: Vec<EF>,
     pub gamma_col: EF,
     pub eta: EF,
     pub beta_pre: EF,
@@ -654,14 +752,15 @@ pub struct OuterPlonkVerifyTrace {
 
 impl OuterPlonkProof {
     pub fn size_breakdown(&self, cfg: &OuterPlonkConfig) -> OuterPlonkBreakdown {
+        let p = &cfg.params;
         let gkr4_bytes = self.gkr4_bytes.len();
-        let zc_and_evals_bytes = (L1P_LOG_ROWS * L1P_DEG_ZC + L1P_N_COLS_W + L1P_N_COLS_P + L1P_N_NEXT_W) * 24;
-        let shift_bytes = (L1P_LOG_ROWS * 2 + 2) * 24;
+        let zc_and_evals_bytes = (p.log_rows * L1P_DEG_ZC + L1P_N_COLS_W + L1P_N_COLS_P + L1P_N_NEXT_W) * 24;
+        let shift_bytes = (p.log_rows * 2 + 2) * 24;
         let pow_bytes = (cfg.fold_pow.iter().filter(|&&b| b > 0).count()
             + cfg.query_pow.iter().filter(|&&b| b > 0).count())
             * 8;
         let whir_sc_and_final_bytes = 32 // rt_w
-            + ((PLONK_K_W + PLONK_K1 + PLONK_K2 + PLONK_M_FINAL) * 2 + 2 + PLONK_FINAL_LEN) * 24
+            + ((p.k_w + p.k1 + p.k2 + p.m_final()) * 2 + 2 + p.final_len()) * 24
             + 64 // rt1 + rt2
             + pow_bytes;
         let leaves_w_bytes = self.t0_w_leaves.len() * PLONK_LEAF_W_ELEMS * 8;
@@ -859,8 +958,9 @@ impl OuterPlonkProof {
             EF::from_le_bytes_checked(s).ok_or_else(|| format!("non-canonical EF at {}", *pos - 24))
         };
 
+        let p = &cfg.params;
         let rt_w = take_32(&mut pos)?;
-        let gkr_geo = outer_gkr4_geom(L1P_LOG_ROWS);
+        let gkr_geo = outer_gkr4_geom(p.log_rows);
         let gkr4_bytes = take(&mut pos, gkr_geo.proof_bytes)?.to_vec();
 
         // Replay transcript strictly to recover `q0_u.len()`, `q1_u.len()`, `q2_u.len()`
@@ -868,15 +968,15 @@ impl OuterPlonkProof {
         tr.observe_bytes(rt_pre);
         tr.observe_bytes(&rt_w);
         let st_gkr_init = tr.st;
-        let gkr_v = verify_outer_gkr4(L1P_LOG_ROWS, &gkr4_bytes, pub_stmt_bytes, &st_gkr_init)?;
+        let gkr_v = verify_outer_gkr4(p.log_rows, &gkr4_bytes, pub_stmt_bytes, &st_gkr_init)?;
         tr.st = gkr_v.st_final;
 
         let _ = tr.squeeze_ef(); // alpha_air
         let _ = tr.squeeze_ef(); // alpha_lu
-        for _ in 0..L1P_LOG_ROWS {
+        for _ in 0..p.log_rows {
             let _ = tr.squeeze_ef();
         }
-        let mut zc_polys = [[EF::ZERO; L1P_DEG_ZC]; L1P_LOG_ROWS];
+        let mut zc_polys = vec![[EF::ZERO; L1P_DEG_ZC]; p.log_rows];
         for rd in &mut zc_polys {
             let start = pos;
             for e in rd.iter_mut() {
@@ -901,7 +1001,7 @@ impl OuterPlonkProof {
         tr.observe_bytes(&data[eval_start..pos]);
 
         let _ = tr.squeeze_ef(); // beta_sh
-        let mut sh_polys = [[EF::ZERO; 2]; L1P_LOG_ROWS];
+        let mut sh_polys = vec![[EF::ZERO; 2]; p.log_rows];
         for rd in &mut sh_polys {
             let start = pos;
             rd[0] = take_ef(&mut pos)?;
@@ -945,7 +1045,7 @@ impl OuterPlonkProof {
         } else {
             0
         };
-        let mut q0_u = tr.squeeze_queries(PLONK_Q0, ((1u32 << PLONK_TREE0_H) - 1) as u32);
+        let mut q0_u = tr.squeeze_queries(p.q0, ((1u32 << p.tree0_h()) - 1) as u32);
         q0_u.sort_unstable();
         q0_u.dedup();
         let _ = tr.squeeze_ef(); // gamma_0
@@ -977,7 +1077,7 @@ impl OuterPlonkProof {
         } else {
             0
         };
-        let mut q1_u = tr.squeeze_queries(PLONK_Q1, ((1u32 << PLONK_TREE1_H) - 1) as u32);
+        let mut q1_u = tr.squeeze_queries(p.q1, ((1u32 << p.tree1_h()) - 1) as u32);
         q1_u.sort_unstable();
         q1_u.dedup();
         let _ = tr.squeeze_ef(); // gamma_1
@@ -997,12 +1097,12 @@ impl OuterPlonkProof {
             let _ = tr.squeeze_ef();
         }
         let af_start = pos;
-        let mut a_final = [EF::ZERO; PLONK_FINAL_LEN];
+        let mut a_final = vec![EF::ZERO; p.final_len()];
         for e in &mut a_final {
             *e = take_ef(&mut pos)?;
         }
         tr.observe_bytes(&data[af_start..pos]);
-        let mut fin_sc = [[EF::ZERO; 2]; PLONK_M_FINAL];
+        let mut fin_sc = vec![[EF::ZERO; 2]; p.m_final()];
         for rd in &mut fin_sc {
             let start = pos;
             rd[0] = take_ef(&mut pos)?;
@@ -1017,7 +1117,7 @@ impl OuterPlonkProof {
         } else {
             0
         };
-        let mut q2_u = tr.squeeze_queries(PLONK_Q2, ((1u32 << PLONK_TREE2_H) - 1) as u32);
+        let mut q2_u = tr.squeeze_queries(p.q2, ((1u32 << p.tree2_h()) - 1) as u32);
         q2_u.sort_unstable();
         q2_u.dedup();
 
@@ -1314,7 +1414,7 @@ impl OuterPlonkVerifyTrace {
                 "  \"whir_claim_final\": {}\n",
                 "}}\n"
             ),
-            L1P_LOG_ROWS,
+            self.r_zc.len(),
             hex_encode(rt_pre),
             hex_encode(rt_w),
             hex_encode(pub_stmt_bytes),
@@ -1357,32 +1457,75 @@ impl OuterPlonkVerifyTrace {
 
 // ========================================================================= 2-Tree Outer Prover
 
+#[derive(Clone, Debug)]
+pub struct OuterPlonkPrecomp {
+    pub rt_pre: [u8; 32],
+}
+
+pub fn precompute_outer_plonk_rt_pre(
+    trace: &L1PlonkTrace,
+    params: OuterPlonkParams,
+) -> OuterPlonkPrecomp {
+    assert_eq!(trace.log_rows, params.log_rows);
+    let mut fpre_mono = trace_to_fpre_evals(trace);
+    evals_to_monomials_base(&mut fpre_mono, params.m_pre());
+    let tree_pre = build_tree_base_streaming(&fpre_mono, params.m_pre(), params.log_n_pre(), params.k_pre);
+    let rt_pre = tree_pre.root();
+    drop(tree_pre);
+    OuterPlonkPrecomp { rt_pre }
+}
+
 pub fn prove_outer_plonk(
     trace: &L1PlonkTrace,
     cfg: OuterPlonkConfig,
 ) -> Result<(OuterPlonkProof, OuterPlonkStats), String> {
+    prove_outer_plonk_with_precomp(trace, cfg, None)
+}
+
+pub fn prove_outer_plonk_with_precomp(
+    trace: &L1PlonkTrace,
+    cfg: OuterPlonkConfig,
+    precomp: Option<&OuterPlonkPrecomp>,
+) -> Result<(OuterPlonkProof, OuterPlonkStats), String> {
     let t_total = Instant::now();
+    let p = cfg.params;
+    assert_eq!(
+        trace.log_rows, p.log_rows,
+        "prove_outer_plonk trace.log_rows ({}) != cfg.params.log_rows ({})",
+        trace.log_rows, p.log_rows
+    );
     let pub_stmt_bytes = pub_stmt_16_to_bytes(&trace.pub_words);
 
-    // 0a. Commit preprocessed `Tree_pre` (`M_pre = 18`, `H_pre = 25`, `8 F = 64 B` leaf)
+    // 0a. Commit preprocessed `Tree_pre`. When `drop_tree_pre_before_w` is set (64K / H0=26),
+    //     drop `tree_pre` immediately (or reuse `precomp`) so two 4 GiB trees are never live together.
     let t_pre = Instant::now();
     let fpre_evals = trace_to_fpre_evals(trace);
     let mut fpre_mono = fpre_evals.clone();
-    evals_to_monomials_base(&mut fpre_mono, L1P_M_PRE);
-    let tree_pre = build_tree_base_streaming(&fpre_mono, L1P_M_PRE, PLONK_LOG_N_PRE, PLONK_K_PRE);
-    let rt_pre = tree_pre.root();
+    evals_to_monomials_base(&mut fpre_mono, p.m_pre());
+    let (rt_pre, mut tree_pre_opt) = if let Some(pc) = precomp {
+        (pc.rt_pre, None)
+    } else {
+        let tp = build_tree_base_streaming(&fpre_mono, p.m_pre(), p.log_n_pre(), p.k_pre);
+        let r = tp.root();
+        if p.drop_tree_pre_before_w {
+            drop(tp);
+            (r, None)
+        } else {
+            (r, Some(tp))
+        }
+    };
     let ms_tree_pre = t_pre.elapsed().as_secs_f64() * 1000.0;
 
-    // 0b. Commit witness `Tree_w` (`M_w = 20`, `H0 = 25`, `32 F = 256 B` leaf)
+    // 0b. Commit witness `Tree_w`
     let t_w = Instant::now();
     let fw_evals = trace_to_fw_evals(trace);
     let mut fw_mono = fw_evals.clone();
-    evals_to_monomials_base(&mut fw_mono, L1P_M_W);
-    let tree_w = build_tree_base_streaming(&fw_mono, L1P_M_W, PLONK_LOG_N_W, PLONK_K_W);
+    evals_to_monomials_base(&mut fw_mono, p.m_w());
+    let tree_w = build_tree_base_streaming(&fw_mono, p.m_w(), p.log_n_w(), p.k_w);
     let rt_w = tree_w.root();
     let ms_tree_w = t_w.elapsed().as_secs_f64() * 1000.0;
 
-    // 1. Transcript Init + Outer SHA-256 `4-ary GKR-LogUp` (`7,344 B`, bit-exact with `gkr4_cashvm.mjs`!)
+    // 1. Transcript Init + Outer SHA-256 `4-ary GKR-LogUp` (bit-exact with `gkr4_cashvm.mjs`!)
     let t_gkr = Instant::now();
     let mut tr = Transcript::new(&cfg.domain_header());
     tr.observe_bytes(&rt_pre);
@@ -1394,53 +1537,51 @@ pub fn prove_outer_plonk(
     let (p_raw, q_raw) = build_l1p_gkr_leaves(&trace.w_rows, &trace.p_rows, beta_air, gamma_air);
     let p_gkr: Vec<EF> = p_raw.iter().map(|v| v.neg()).collect();
 
-    let gkr_res = prove_outer_gkr4(L1P_LOG_ROWS, &p_gkr, &q_raw, &pub_stmt_bytes, &st_gkr_init)?;
+    let gkr_res = prove_outer_gkr4(p.log_rows, &p_gkr, &q_raw, &pub_stmt_bytes, &st_gkr_init)?;
     let gkr4_bytes = gkr_res.proof_bytes;
-    let r_leaf: [EF; L1P_LOG_ROWS] = gkr_res.r_leaf.try_into().unwrap();
+    let r_leaf = gkr_res.r_leaf;
     let lam_air = gkr_res.lam_final.neg();
     tr.st = gkr_res.st_final;
     let ms_gkr4 = t_gkr.elapsed().as_secs_f64() * 1000.0;
 
-    // 2. 15-Round Deg-9 Zerocheck (`L1_PLONK` 160-constraint AIR + 4-frac GKR4 Leaf)
+    // 2. `log_rows`-Round Deg-9 Zerocheck (`L1_PLONK` 160-constraint AIR + 4-frac GKR4 Leaf)
     let t_zc = Instant::now();
     let alpha_air = tr.squeeze_ef();
     let alpha_lu = tr.squeeze_ef();
-    let mut tau_zc = [EF::ZERO; L1P_LOG_ROWS];
+    let mut tau_zc = vec![EF::ZERO; p.log_rows];
     for t in &mut tau_zc {
         *t = tr.squeeze_ef();
     }
 
+    let n_rows = p.n_rows();
     let mut w_tbl: Vec<Vec<EF>> = (0..L1P_N_COLS_W)
-        .map(|c| (0..L1P_N_ROWS).map(|r| EF::from_base(trace.w_rows[r][c])).collect())
+        .map(|c| (0..n_rows).map(|r| EF::from_base(trace.w_rows[r][c])).collect())
         .collect();
     let mut p_tbl: Vec<Vec<EF>> = (0..L1P_N_COLS_P)
-        .map(|c| (0..L1P_N_ROWS).map(|r| EF::from_base(trace.p_rows[r][c])).collect())
+        .map(|c| (0..n_rows).map(|r| EF::from_base(trace.p_rows[r][c])).collect())
         .collect();
     let mut wn_tbl: Vec<Vec<EF>> = (0..L1P_N_NEXT_W)
         .map(|c| {
-            (0..L1P_N_ROWS)
-                .map(|r| EF::from_base(trace.w_rows[shift_row(r, L1P_N_ROWS)][c]))
+            (0..n_rows)
+                .map(|r| EF::from_base(trace.w_rows[shift_row(r, n_rows)][c]))
                 .collect()
         })
         .collect();
     let mut eq_tau_tbl = build_eq_table(&tau_zc);
     let mut eq_leaf_tbl = build_eq_table(&r_leaf);
 
-    let mut r_zc = [EF::ZERO; L1P_LOG_ROWS];
-    let mut zc_polys = [[EF::ZERO; L1P_DEG_ZC]; L1P_LOG_ROWS];
+    let mut r_zc = vec![EF::ZERO; p.log_rows];
+    let mut zc_polys = vec![[EF::ZERO; L1P_DEG_ZC]; p.log_rows];
     let mut zc_claim = alpha_lu.mul(gkr_res.final_claim.neg());
 
-    let n_threads = std::thread::available_parallelism()
-        .map(|n| n.get())
-        .unwrap_or(4)
-        .min(16);
+    let n_threads = outer_plonk_threads();
 
-    for round in 0..L1P_LOG_ROWS {
-        let half = 1usize << (L1P_LOG_ROWS - 1 - round);
-        let rem_bits = L1P_LOG_ROWS - 1 - round;
+    for round in 0..p.log_rows {
+        let half = 1usize << (p.log_rows - 1 - round);
+        let rem_bits = p.log_rows - 1 - round;
         let eval_range = |b_start: usize, b_end: usize| -> [EF; L1P_DEG_ZC + 1] {
             let mut ys = [EF::ZERO; L1P_DEG_ZC + 1];
-            let mut x_pt = [EF::ZERO; L1P_LOG_ROWS];
+            let mut x_pt = vec![EF::ZERO; p.log_rows];
             for k in 0..round {
                 x_pt[k] = r_zc[k];
             }
@@ -1602,8 +1743,8 @@ pub fn prove_outer_plonk(
     for j in 1..L1P_N_NEXT_W {
         bpows[j] = bpows[j - 1].mul(beta_sh);
     }
-    let mut sh_f = vec![EF::ZERO; L1P_N_ROWS];
-    for r in 0..L1P_N_ROWS {
+    let mut sh_f = vec![EF::ZERO; n_rows];
+    for r in 0..n_rows {
         let mut acc = EF::ZERO;
         for j in 0..L1P_N_NEXT_W {
             acc = acc.add(bpows[j].scale(trace.w_rows[r][j]));
@@ -1611,9 +1752,9 @@ pub fn prove_outer_plonk(
         sh_f[r] = acc;
     }
     let mut sh_t = build_shift_t_table(&r_zc);
-    let mut sh_polys = [[EF::ZERO; 2]; L1P_LOG_ROWS];
-    let mut r_sh = [EF::ZERO; L1P_LOG_ROWS];
-    for round in 0..L1P_LOG_ROWS {
+    let mut sh_polys = vec![[EF::ZERO; 2]; p.log_rows];
+    let mut r_sh = vec![EF::ZERO; p.log_rows];
+    for round in 0..p.log_rows {
         let (send, _, ri) = fold_deg2_step(&mut sh_f, &mut sh_t, &mut tr, 0);
         sh_polys[round] = send;
         r_sh[round] = ri;
@@ -1623,7 +1764,7 @@ pub fn prove_outer_plonk(
     // Compute `sigma_shift_pre = sum_{c<8} beta_sh^c * f_pre(c, r_sh)` (`24 B` — enables 1 shared `w0(z)`!)
     let eq_r_sh = build_eq_table(&r_sh);
     let mut sigma_shift_pre = EF::ZERO;
-    for r in 0..L1P_N_ROWS {
+    for r in 0..n_rows {
         let mut row_acc = EF::ZERO;
         for c in 0..L1P_N_COLS_P {
             row_acc = row_acc.add(bpows[c].scale(trace.p_rows[r][c]));
@@ -1633,7 +1774,7 @@ pub fn prove_outer_plonk(
     tr.observe_efs(&[sigma_shift, sigma_shift_pre]);
     let ms_sh = t_sh.elapsed().as_secs_f64() * 1000.0;
 
-    // 4. Batched 2-Tree WHIR Initial Table (`f0 = f_w + beta_pre * f_pre_pad`, Column-LSB `2^20` EFs = 24 MiB)
+    // 4. Batched 2-Tree WHIR Initial Table (`f0 = f_w + beta_pre * f_pre_pad`)
     let t_whir = Instant::now();
     let gamma_col = tr.squeeze_ef();
     let eta = tr.squeeze_ef();
@@ -1645,9 +1786,9 @@ pub fn prove_outer_plonk(
         gpows[c] = gpows[c - 1].mul(gamma_col);
     }
 
-    let mut w_cur = vec![EF::ZERO; 1usize << L1P_M_W];
-    let mut f_cur = vec![EF::ZERO; 1usize << L1P_M_W];
-    for r in 0..L1P_N_ROWS {
+    let mut w_cur = vec![EF::ZERO; 1usize << p.m_w()];
+    let mut f_cur = vec![EF::ZERO; 1usize << p.m_w()];
+    for r in 0..n_rows {
         let base_w = r << L1P_LOG_COLS_W;
         let base_p = r << L1P_LOG_COLS_P;
         let eqz = eq_r_zc[r];
@@ -1669,7 +1810,7 @@ pub fn prove_outer_plonk(
     drop(fw_evals);
     drop(fpre_evals);
 
-    // 5. WHIR Round 0 (`K_w = 5`, fold PoW at `s == 0`) -> `f_1` (`M1 = 15`), `Tree1` (`H1 = 24`)
+    // 5. WHIR Round 0 (`K_w = 5`, fold PoW at `s == 0`) -> `f_1` (`M1`), `Tree1` (`H1`)
     let mut r0_sc = [[EF::ZERO; 2]; PLONK_K_W];
     let mut r0_pow = 0u64;
     let mut alphas_0 = [EF::ZERO; PLONK_K_W];
@@ -1684,8 +1825,8 @@ pub fn prove_outer_plonk(
     }
 
     let mut f1_mono = f_cur.clone();
-    evals_to_monomials_ef(&mut f1_mono, PLONK_M1);
-    let tree1 = build_tree_ef_streaming(&f1_mono, PLONK_M1, PLONK_LOG_N1, PLONK_K1);
+    evals_to_monomials_ef(&mut f1_mono, p.m1());
+    let tree1 = build_tree_ef_streaming(&f1_mono, p.m1(), p.log_n1(), p.k1);
     let rt1 = tree1.root();
     tr.observe_bytes(&rt1);
 
@@ -1693,18 +1834,18 @@ pub fn prove_outer_plonk(
     let y_ood_0 = eval_poly_ef(&f1_mono, z_ood_0);
     tr.observe_ef(y_ood_0);
     let q0_pow = tr.grind_pow(cfg.query_pow[0]);
-    let mut q0_u = tr.squeeze_queries(PLONK_Q0, ((1u32 << PLONK_TREE0_H) - 1) as u32);
+    let mut q0_u = tr.squeeze_queries(p.q0, ((1u32 << p.tree0_h()) - 1) as u32);
     q0_u.sort_unstable();
     q0_u.dedup();
     let gamma_0 = tr.squeeze_ef();
 
     // Open `q0_u` in BOTH `Tree_w` & `Tree_pre` and DROP both immediately to keep RSS low!
-    let tw_w = precompute_twiddles(L1P_M_W);
-    let tw_pre = precompute_twiddles(L1P_M_PRE);
+    let tw_w = precompute_twiddles(p.m_w());
+    let tw_pre = precompute_twiddles(p.m_pre());
     let t0_w_leaves: Vec<[F; PLONK_LEAF_W_ELEMS]> = q0_u
         .iter()
         .map(|&idx| {
-            open_tree_base_leaf(&fw_mono, L1P_M_W, PLONK_LOG_N_W, PLONK_K_W, idx, &tw_w)
+            open_tree_base_leaf(&fw_mono, p.m_w(), p.log_n_w(), p.k_w, idx, &tw_w)
                 .try_into()
                 .unwrap()
         })
@@ -1712,14 +1853,22 @@ pub fn prove_outer_plonk(
     let t0_p_leaves: Vec<[F; PLONK_LEAF_PRE_ELEMS]> = q0_u
         .iter()
         .map(|&idx| {
-            open_tree_base_leaf(&fpre_mono, L1P_M_PRE, PLONK_LOG_N_PRE, PLONK_K_PRE, idx, &tw_pre)
+            open_tree_base_leaf(&fpre_mono, p.m_pre(), p.log_n_pre(), p.k_pre, idx, &tw_pre)
                 .try_into()
                 .unwrap()
         })
         .collect();
     let t0_w_sibs = tree_w.open_pruned(&q0_u);
-    let t0_p_sibs = tree_pre.open_pruned(&q0_u);
     drop(tree_w);
+    let tree_pre = match tree_pre_opt.take() {
+        Some(tp) => tp,
+        None => {
+            let tp = build_tree_base_streaming(&fpre_mono, p.m_pre(), p.log_n_pre(), p.k_pre);
+            debug_assert_eq!(tp.root(), rt_pre, "OuterPlonkPrecomp rt_pre mismatch!");
+            tp
+        }
+    };
+    let t0_p_sibs = tree_pre.open_pruned(&q0_u);
     drop(tree_pre);
     drop(fw_mono);
     drop(fpre_mono);
@@ -1730,17 +1879,17 @@ pub fn prove_outer_plonk(
     let scale_pre = beta_pre
         .mul(EF::ONE.sub(alphas_0[3]))
         .mul(EF::ONE.sub(alphas_0[4]));
-    let w_t0 = F::two_adic_generator(PLONK_TREE0_H);
+    let w_t0 = F::two_adic_generator(p.tree0_h());
     {
-        let ood_eq = build_eq_table(&pow_vec_ef(z_ood_0, PLONK_M1));
+        let ood_eq = build_eq_table(&pow_vec_ef(z_ood_0, p.m1()));
         for i in 0..w_cur.len() {
             w_cur[i] = w_cur[i].add(gamma_0.mul(ood_eq[i]));
         }
         let mut gpow = gamma_0.square();
         for (j, &idx) in q0_u.iter().enumerate() {
             let u_j = w_t0.pow(idx as u64);
-            let fw_fold = fold_leaf_base(&t0_w_leaves[j], idx, PLONK_LOG_N_W, &alphas_0);
-            let fp_fold = fold_leaf_base(&t0_p_leaves[j], idx, PLONK_LOG_N_PRE, &alphas_0[0..PLONK_K_PRE]);
+            let fw_fold = fold_leaf_base(&t0_w_leaves[j], idx, p.log_n_w(), &alphas_0);
+            let fp_fold = fold_leaf_base(&t0_p_leaves[j], idx, p.log_n_pre(), &alphas_0[0..p.k_pre]);
             let combined_fold = fw_fold.add(scale_pre.mul(fp_fold));
             debug_assert_eq!(
                 combined_fold,
@@ -1749,7 +1898,7 @@ pub fn prove_outer_plonk(
                 j,
                 idx
             );
-            let u_eq = build_eq_table(&pow_vec_base(u_j, PLONK_M1));
+            let u_eq = build_eq_table(&pow_vec_base(u_j, p.m1()));
             for i in 0..w_cur.len() {
                 w_cur[i] = w_cur[i].add(gpow.mul(u_eq[i]));
             }
@@ -1757,7 +1906,7 @@ pub fn prove_outer_plonk(
         }
     }
 
-    // 6. WHIR Round 1 (`K1 = 4`, fold PoW at `s == 0`) -> `f_2` (`M2 = 11`), `Tree2` (`H2 = 23`)
+    // 6. WHIR Round 1 (`K1 = 4`, fold PoW at `s == 0`) -> `f_2` (`M2`), `Tree2` (`H2`)
     let mut r1_sc = [[EF::ZERO; 2]; PLONK_K1];
     let mut r1_pow = 0u64;
     let mut alphas_1 = [EF::ZERO; PLONK_K1];
@@ -1772,8 +1921,8 @@ pub fn prove_outer_plonk(
     }
 
     let mut f2_mono = f_cur.clone();
-    evals_to_monomials_ef(&mut f2_mono, PLONK_M2);
-    let tree2 = build_tree_ef_streaming(&f2_mono, PLONK_M2, PLONK_LOG_N2, PLONK_K2);
+    evals_to_monomials_ef(&mut f2_mono, p.m2());
+    let tree2 = build_tree_ef_streaming(&f2_mono, p.m2(), p.log_n2(), p.k2);
     let rt2 = tree2.root();
     tr.observe_bytes(&rt2);
 
@@ -1781,16 +1930,16 @@ pub fn prove_outer_plonk(
     let y_ood_1 = eval_poly_ef(&f2_mono, z_ood_1);
     tr.observe_ef(y_ood_1);
     let q1_pow = tr.grind_pow(cfg.query_pow[1]);
-    let mut q1_u = tr.squeeze_queries(PLONK_Q1, ((1u32 << PLONK_TREE1_H) - 1) as u32);
+    let mut q1_u = tr.squeeze_queries(p.q1, ((1u32 << p.tree1_h()) - 1) as u32);
     q1_u.sort_unstable();
     q1_u.dedup();
     let gamma_1 = tr.squeeze_ef();
 
-    let tw1 = precompute_twiddles(PLONK_M1);
+    let tw1 = precompute_twiddles(p.m1());
     let t1_leaves: Vec<[EF; PLONK_LEAF1_ELEMS]> = q1_u
         .iter()
         .map(|&idx| {
-            open_tree_ef_leaf(&f1_mono, PLONK_M1, PLONK_LOG_N1, PLONK_K1, idx, &tw1)
+            open_tree_ef_leaf(&f1_mono, p.m1(), p.log_n1(), p.k1, idx, &tw1)
                 .try_into()
                 .unwrap()
         })
@@ -1800,9 +1949,9 @@ pub fn prove_outer_plonk(
     drop(f1_mono);
     drop(tw1);
 
-    let w_t1 = F::two_adic_generator(PLONK_TREE1_H);
+    let w_t1 = F::two_adic_generator(p.tree1_h());
     {
-        let ood_eq = build_eq_table(&pow_vec_ef(z_ood_1, PLONK_M2));
+        let ood_eq = build_eq_table(&pow_vec_ef(z_ood_1, p.m2()));
         for i in 0..w_cur.len() {
             w_cur[i] = w_cur[i].add(gamma_1.mul(ood_eq[i]));
         }
@@ -1810,12 +1959,12 @@ pub fn prove_outer_plonk(
         for (j, &idx) in q1_u.iter().enumerate() {
             let u_j = w_t1.pow(idx as u64);
             debug_assert_eq!(
-                fold_leaf_ef(&t1_leaves[j], idx, PLONK_LOG_N1, &alphas_1),
+                fold_leaf_ef(&t1_leaves[j], idx, p.log_n1(), &alphas_1),
                 eval_poly_at_base(&f2_mono, u_j),
                 "Round 1 leaf fold mismatch at query {}",
                 j
             );
-            let u_eq = build_eq_table(&pow_vec_base(u_j, PLONK_M2));
+            let u_eq = build_eq_table(&pow_vec_base(u_j, p.m2()));
             for i in 0..w_cur.len() {
                 w_cur[i] = w_cur[i].add(gpow.mul(u_eq[i]));
             }
@@ -1823,7 +1972,7 @@ pub fn prove_outer_plonk(
         }
     }
 
-    // 7. WHIR Round 2 (`K2 = 4`, fold PoW at `s == 0`) -> `a_final` (`128` EFs), Final SC (`7` rounds)
+    // 7. WHIR Round 2 (`K2 = 4`, fold PoW at `s == 0`) -> `a_final` (`2^{m_final}` EFs), Final SC (`m_final` rounds)
     let mut r2_sc = [[EF::ZERO; 2]; PLONK_K2];
     let mut r2_pow = 0u64;
     let mut alphas_2 = [EF::ZERO; PLONK_K2];
@@ -1837,27 +1986,26 @@ pub fn prove_outer_plonk(
         alphas_2[s] = a;
     }
 
-    let mut a_final_vec = f_cur.clone();
-    evals_to_monomials_ef(&mut a_final_vec, PLONK_M_FINAL);
-    let a_final: [EF; PLONK_FINAL_LEN] = a_final_vec.try_into().unwrap();
+    let mut a_final = f_cur.clone();
+    evals_to_monomials_ef(&mut a_final, p.m_final());
     tr.observe_efs(&a_final);
 
-    let mut fin_sc = [[EF::ZERO; 2]; PLONK_M_FINAL];
-    for s in 0..PLONK_M_FINAL {
+    let mut fin_sc = vec![[EF::ZERO; 2]; p.m_final()];
+    for s in 0..p.m_final() {
         let (send, _, _) = fold_deg2_step(&mut f_cur, &mut w_cur, &mut tr, 0);
         fin_sc[s] = send;
     }
 
     let q2_pow = tr.grind_pow(cfg.query_pow[2]);
-    let mut q2_u = tr.squeeze_queries(PLONK_Q2, ((1u32 << PLONK_TREE2_H) - 1) as u32);
+    let mut q2_u = tr.squeeze_queries(p.q2, ((1u32 << p.tree2_h()) - 1) as u32);
     q2_u.sort_unstable();
     q2_u.dedup();
 
-    let tw2 = precompute_twiddles(PLONK_M2);
+    let tw2 = precompute_twiddles(p.m2());
     let t2_leaves: Vec<[EF; PLONK_LEAF2_ELEMS]> = q2_u
         .iter()
         .map(|&idx| {
-            open_tree_ef_leaf(&f2_mono, PLONK_M2, PLONK_LOG_N2, PLONK_K2, idx, &tw2)
+            open_tree_ef_leaf(&f2_mono, p.m2(), p.log_n2(), p.k2, idx, &tw2)
                 .try_into()
                 .unwrap()
         })
@@ -1927,30 +2075,39 @@ pub fn verify_outer_plonk(
     pub_stmt_bytes: &[u8; OUTER_PUB_STMT_BYTES],
     cfg: &OuterPlonkConfig,
 ) -> Result<OuterPlonkVerifyTrace, String> {
-    // 1. Transcript + SHA-256 `4-ary GKR-LogUp` (`logLeaves = 15`)
+    let p = cfg.params;
+    if proof.zc_polys.len() != p.log_rows
+        || proof.sh_polys.len() != p.log_rows
+        || proof.a_final.len() != p.final_len()
+        || proof.fin_sc.len() != p.m_final()
+    {
+        return Err("OuterPlonkProof shape mismatch vs OuterPlonkParams".into());
+    }
+
+    // 1. Transcript + SHA-256 `4-ary GKR-LogUp` (`logLeaves = log_rows`)
     let mut tr = Transcript::new(&cfg.domain_header());
     tr.observe_bytes(rt_pre);
     tr.observe_bytes(&proof.rt_w);
     let st_gkr_init = tr.st;
 
-    let gkr_v = verify_outer_gkr4(L1P_LOG_ROWS, &proof.gkr4_bytes, pub_stmt_bytes, &st_gkr_init)?;
+    let gkr_v = verify_outer_gkr4(p.log_rows, &proof.gkr4_bytes, pub_stmt_bytes, &st_gkr_init)?;
     let (gamma_air, beta_air) = bridge_gkr4_to_reccpu_chals(gkr_v.gamma_lu, gkr_v.beta_lu);
-    let r_leaf: [EF; L1P_LOG_ROWS] = gkr_v.r_leaf.try_into().unwrap();
+    let r_leaf = gkr_v.r_leaf;
     let lam_air = gkr_v.lam_final.neg();
     let st_after_gkr = gkr_v.st_final;
     tr.st = st_after_gkr;
 
-    // 2. 15-Round Deg-9 Zerocheck (`L1_PLONK` 160-constraint AIR + 4-frac Leaf)
+    // 2. `log_rows`-Round Deg-9 Zerocheck (`L1_PLONK` 160-constraint AIR + 4-frac Leaf)
     let alpha_air = tr.squeeze_ef();
     let alpha_lu = tr.squeeze_ef();
-    let mut tau_zc = [EF::ZERO; L1P_LOG_ROWS];
+    let mut tau_zc = vec![EF::ZERO; p.log_rows];
     for t in &mut tau_zc {
         *t = tr.squeeze_ef();
     }
 
     let mut zc_claim = alpha_lu.mul(gkr_v.final_claim.neg());
-    let mut r_zc = [EF::ZERO; L1P_LOG_ROWS];
-    for round in 0..L1P_LOG_ROWS {
+    let mut r_zc = vec![EF::ZERO; p.log_rows];
+    for round in 0..p.log_rows {
         let send = &proof.zc_polys[round];
         tr.observe_efs(send);
         let mut c1 = zc_claim.sub(send[0].add(send[0]));
@@ -1995,11 +2152,11 @@ pub fn verify_outer_plonk(
         return Err("Outer L1_PLONK Zerocheck terminal check failed".into());
     }
 
-    // 3. 15-Round Deg-2 Shift Sumcheck
+    // 3. `log_rows`-Round Deg-2 Shift Sumcheck
     let beta_sh = tr.squeeze_ef();
     let mut sh_claim = eval_poly_ef(&proof.w_next_eval, beta_sh);
-    let mut r_sh = [EF::ZERO; L1P_LOG_ROWS];
-    for round in 0..L1P_LOG_ROWS {
+    let mut r_sh = vec![EF::ZERO; p.log_rows];
+    for round in 0..p.log_rows {
         let send = &proof.sh_polys[round];
         tr.observe_efs(send);
         let c1 = sh_claim.sub(send[0].add(send[0])).sub(send[1]);
@@ -2040,7 +2197,7 @@ pub fn verify_outer_plonk(
     if cfg.query_pow[0] > 0 && !tr.verify_pow(cfg.query_pow[0], proof.q0_pow) {
         return Err("Outer WHIR Round 0 query PoW failed".into());
     }
-    let mut q0_u = tr.squeeze_queries(PLONK_Q0, ((1u32 << PLONK_TREE0_H) - 1) as u32);
+    let mut q0_u = tr.squeeze_queries(p.q0, ((1u32 << p.tree0_h()) - 1) as u32);
     q0_u.sort_unstable();
     q0_u.dedup();
     let gamma_0 = tr.squeeze_ef();
@@ -2059,7 +2216,7 @@ pub fn verify_outer_plonk(
             (idx, hash_leaf(&buf))
         })
         .collect();
-    if !verify_pruned(PLONK_TREE0_H, &proof.rt_w, &t0_w_pairs, &proof.t0_w_sibs) {
+    if !verify_pruned(p.tree0_h(), &proof.rt_w, &t0_w_pairs, &proof.t0_w_sibs) {
         return Err("Outer WHIR Tree_w pruned Merkle proof failed".into());
     }
     let t0_p_pairs: Vec<(usize, [u8; 32])> = q0_u
@@ -2073,7 +2230,7 @@ pub fn verify_outer_plonk(
             (idx, hash_leaf(&buf))
         })
         .collect();
-    if !verify_pruned(PLONK_TREE0_H, rt_pre, &t0_p_pairs, &proof.t0_p_sibs) {
+    if !verify_pruned(p.tree0_h(), rt_pre, &t0_p_pairs, &proof.t0_p_sibs) {
         return Err("Outer WHIR Tree_pre pruned Merkle proof failed".into());
     }
 
@@ -2083,8 +2240,8 @@ pub fn verify_outer_plonk(
     whir_claim = whir_claim.add(gamma_0.mul(proof.y_ood_0));
     let mut gpow = gamma_0.square();
     for (j, &idx) in q0_u.iter().enumerate() {
-        let fw_fold = fold_leaf_base(&proof.t0_w_leaves[j], idx, PLONK_LOG_N_W, &alphas_0);
-        let fp_fold = fold_leaf_base(&proof.t0_p_leaves[j], idx, PLONK_LOG_N_PRE, &alphas_0[0..PLONK_K_PRE]);
+        let fw_fold = fold_leaf_base(&proof.t0_w_leaves[j], idx, p.log_n_w(), &alphas_0);
+        let fp_fold = fold_leaf_base(&proof.t0_p_leaves[j], idx, p.log_n_pre(), &alphas_0[0..p.k_pre]);
         let comb = fw_fold.add(scale_pre.mul(fp_fold));
         whir_claim = whir_claim.add(gpow.mul(comb));
         gpow = gpow.mul(gamma_0);
@@ -2109,7 +2266,7 @@ pub fn verify_outer_plonk(
     if cfg.query_pow[1] > 0 && !tr.verify_pow(cfg.query_pow[1], proof.q1_pow) {
         return Err("Outer WHIR Round 1 query PoW failed".into());
     }
-    let mut q1_u = tr.squeeze_queries(PLONK_Q1, ((1u32 << PLONK_TREE1_H) - 1) as u32);
+    let mut q1_u = tr.squeeze_queries(p.q1, ((1u32 << p.tree1_h()) - 1) as u32);
     q1_u.sort_unstable();
     q1_u.dedup();
     let gamma_1 = tr.squeeze_ef();
@@ -2128,19 +2285,19 @@ pub fn verify_outer_plonk(
             (idx, hash_leaf(&buf))
         })
         .collect();
-    if !verify_pruned(PLONK_TREE1_H, &proof.rt1, &t1_pairs, &proof.t1_sibs) {
+    if !verify_pruned(p.tree1_h(), &proof.rt1, &t1_pairs, &proof.t1_sibs) {
         return Err("Outer WHIR Tree1 pruned Merkle proof failed".into());
     }
 
     whir_claim = whir_claim.add(gamma_1.mul(proof.y_ood_1));
     let mut gpow1 = gamma_1.square();
     for (j, &idx) in q1_u.iter().enumerate() {
-        let fv = fold_leaf_ef(&proof.t1_leaves[j], idx, PLONK_LOG_N1, &alphas_1);
+        let fv = fold_leaf_ef(&proof.t1_leaves[j], idx, p.log_n1(), &alphas_1);
         whir_claim = whir_claim.add(gpow1.mul(fv));
         gpow1 = gpow1.mul(gamma_1);
     }
 
-    // 7. WHIR Round 2 (`K2 = 4`) + `a_final` (`128` EFs) + Final SC (`7` rounds)
+    // 7. WHIR Round 2 (`K2 = 4`) + `a_final` (`2^{m_final}` EFs) + Final SC (`m_final` rounds)
     let mut alphas_2 = [EF::ZERO; PLONK_K2];
     for s in 0..PLONK_K2 {
         let send = &proof.r2_sc[s];
@@ -2155,8 +2312,8 @@ pub fn verify_outer_plonk(
     }
     tr.observe_efs(&proof.a_final);
 
-    let mut alphas_fin = [EF::ZERO; PLONK_M_FINAL];
-    for s in 0..PLONK_M_FINAL {
+    let mut alphas_fin = vec![EF::ZERO; p.m_final()];
+    for s in 0..p.m_final() {
         let send = &proof.fin_sc[s];
         tr.observe_efs(send);
         let c1 = whir_claim.sub(send[0].add(send[0])).sub(send[1]);
@@ -2167,7 +2324,7 @@ pub fn verify_outer_plonk(
     if cfg.query_pow[2] > 0 && !tr.verify_pow(cfg.query_pow[2], proof.q2_pow) {
         return Err("Outer WHIR Round 2 query PoW failed".into());
     }
-    let mut q2_u = tr.squeeze_queries(PLONK_Q2, ((1u32 << PLONK_TREE2_H) - 1) as u32);
+    let mut q2_u = tr.squeeze_queries(p.q2, ((1u32 << p.tree2_h()) - 1) as u32);
     q2_u.sort_unstable();
     q2_u.dedup();
 
@@ -2185,13 +2342,13 @@ pub fn verify_outer_plonk(
             (idx, hash_leaf(&buf))
         })
         .collect();
-    if !verify_pruned(PLONK_TREE2_H, &proof.rt2, &t2_pairs, &proof.t2_sibs) {
+    if !verify_pruned(p.tree2_h(), &proof.rt2, &t2_pairs, &proof.t2_sibs) {
         return Err("Outer WHIR Tree2 pruned Merkle proof failed".into());
     }
 
-    let w_t2 = F::two_adic_generator(PLONK_TREE2_H);
+    let w_t2 = F::two_adic_generator(p.tree2_h());
     for (j, &idx) in q2_u.iter().enumerate() {
-        let fv = fold_leaf_ef(&proof.t2_leaves[j], idx, PLONK_LOG_N2, &alphas_2);
+        let fv = fold_leaf_ef(&proof.t2_leaves[j], idx, p.log_n2(), &alphas_2);
         let u_j = w_t2.pow(idx as u64);
         if fv != eval_poly_at_base(&proof.a_final, u_j) {
             return Err(format!("Outer WHIR Tree2 fold != a_final(u_j) at query {}", j));
@@ -2199,7 +2356,7 @@ pub fn verify_outer_plonk(
     }
 
     // 8. Terminal WHIR Check: `w_final * a_final(alphas_fin) == whir_claim`
-    let mut z_full = Vec::with_capacity(L1P_M_W);
+    let mut z_full = Vec::with_capacity(p.m_w());
     z_full.extend_from_slice(&alphas_0);
     z_full.extend_from_slice(&alphas_1);
     z_full.extend_from_slice(&alphas_2);
@@ -2208,23 +2365,23 @@ pub fn verify_outer_plonk(
     let w0_eval = eval_w0_plonk(&z_full, &r_zc, &r_sh, gamma_col, beta_sh, eta);
     let mut w_final = w0_eval;
 
-    let z_suf_0 = &z_full[PLONK_K_W..];
-    w_final = w_final.add(gamma_0.mul(eval_eq(&pow_vec_ef(z_ood_0, PLONK_M1), z_suf_0)));
-    let w_t0 = F::two_adic_generator(PLONK_TREE0_H);
+    let z_suf_0 = &z_full[p.k_w..];
+    w_final = w_final.add(gamma_0.mul(eval_eq(&pow_vec_ef(z_ood_0, p.m1()), z_suf_0)));
+    let w_t0 = F::two_adic_generator(p.tree0_h());
     let mut gp0 = gamma_0.square();
     for &idx in &q0_u {
         let u_j = w_t0.pow(idx as u64);
-        w_final = w_final.add(gp0.mul(eval_eq(&pow_vec_base(u_j, PLONK_M1), z_suf_0)));
+        w_final = w_final.add(gp0.mul(eval_eq(&pow_vec_base(u_j, p.m1()), z_suf_0)));
         gp0 = gp0.mul(gamma_0);
     }
 
-    let z_suf_1 = &z_full[PLONK_K_W + PLONK_K1..];
-    w_final = w_final.add(gamma_1.mul(eval_eq(&pow_vec_ef(z_ood_1, PLONK_M2), z_suf_1)));
-    let w_t1 = F::two_adic_generator(PLONK_TREE1_H);
+    let z_suf_1 = &z_full[p.k_w + p.k1..];
+    w_final = w_final.add(gamma_1.mul(eval_eq(&pow_vec_ef(z_ood_1, p.m2()), z_suf_1)));
+    let w_t1 = F::two_adic_generator(p.tree1_h());
     let mut gp1 = gamma_1.square();
     for &idx in &q1_u {
         let u_j = w_t1.pow(idx as u64);
-        w_final = w_final.add(gp1.mul(eval_eq(&pow_vec_base(u_j, PLONK_M2), z_suf_1)));
+        w_final = w_final.add(gp1.mul(eval_eq(&pow_vec_base(u_j, p.m2()), z_suf_1)));
         gp1 = gp1.mul(gamma_1);
     }
 

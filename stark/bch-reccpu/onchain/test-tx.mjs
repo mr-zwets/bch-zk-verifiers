@@ -835,6 +835,35 @@ for (let i = 0; i < N_INPUTS; i++) {
 }
 console.log(`  [REJECTED] Stage 3B: ${items3b}/${items3b} pushed items, one changed byte each`);
 
+// Wave C: Pattern A (+13 B) Stateful Vault CashToken NFT Commitment Binding (`{bindNftCommitment: true}`)
+{
+  const progNft = buildProgram(PLONK_PROD_CFG, {
+    progHash: PROG_HASH_FIB_HEX,
+    rtPre: RT_PRE_PROD_HEX,
+    bindNftCommitment: true,
+    testStaticCtx: builtFibProd.pub.subarray(96, 128),
+  });
+  assert.equal(progNft.locking.length, 133, `Expected 133 B R with bindNftCommitment=true (got ${progNft.locking.length})`);
+  const ioHash40 = builtFibProd.pub.subarray(56, 96);
+  const builtNft = buildSpendTx(progNft, builtFibProd.proof, builtFibProd.pub, builtFibProd.built.transaction.outputs, {
+    vaultNftCommitment: ioHash40,
+  });
+  for (const vm of ALL_4_VMS) {
+    const r = evalTxAllInputs(vm, builtNft);
+    assert.equal(r.accepted, true, `bindNftCommitment honest tx FAILED on ${vm}`);
+  }
+  const badNftCommit = {
+    ...builtNft,
+    sourceOutputs: builtNft.sourceOutputs.map((so, i) => (
+      i === 0 ? {...so, token: {...so.token, nft: {...so.token.nft, commitment: flipBit(ioHash40, 0)}}} : so
+    )),
+  };
+  for (const vm of ['bchStdPatched', 'bchConsPatched']) {
+    assert.equal(evalTxAllInputs(vm, badNftCommit).accepted, false, `bindNftCommitment 1-bit tamper ACCEPTED on ${vm}!`);
+  }
+  console.log(`  [PASS NFT-BIND] {bindNftCommitment: true} R=${progNft.locking.length} B (+13 B <= 201 B): 4/4 VMs PASS + 1-bit commitment tamper REJECTED!`);
+}
+
 console.log('\n========================================================================');
 console.log(`ALL L1_PLONK TESTS PASSED!`);
 console.log(`  Kernels : 100% bit-exact parity (4/4 Rust vectors + 3 stress + K3/W0/FIN128/GKR4)`);

@@ -11,7 +11,7 @@ use bch_reccpu_prover::elf::ElfImage;
 use bch_reccpu_prover::emu::{CHUNK_PC_INIT, SYSCALL_HALT, SYSCALL_WRITE_OUT};
 use bch_reccpu_prover::field::{EF, F};
 use bch_reccpu_prover::ivc_tree::{prove_ivc_tree, IvcMode};
-use bch_reccpu_prover::outer_whir_plonk_64k::{verify_outer_plonk_64k, OuterPlonk64KProof};
+use bch_reccpu_prover::outer_whir_plonk::{verify_outer_plonk, OuterPlonkProof};
 use bch_reccpu_prover::sha256::hex_encode;
 
 /// Build a tiny loop RV32IM ELF that executes ~4,500 cycles (spanning 2 active chunks!)
@@ -92,11 +92,11 @@ fn ivc_tree_k2_and_k4_e2e_outer_plonk_64k_and_tampers() {
     // Codec roundtrip + independent verification
     let raw2 = out2.proof.to_bytes(&outer_cfg);
     assert_eq!(raw2.len(), out2.stats.outer_stats.breakdown.total_bytes);
-    let dec2 = OuterPlonk64KProof::from_bytes(&raw2, &out2.rt_pre, &out2.pub_stmt_bytes, &outer_cfg)
+    let dec2 = OuterPlonkProof::from_bytes(&raw2, &out2.rt_pre, &out2.pub_stmt_bytes, &outer_cfg)
         .expect("from_bytes K=2");
     assert_eq!(dec2, out2.proof);
-    verify_outer_plonk_64k(&dec2, &out2.rt_pre, &out2.pub_stmt_bytes, &outer_cfg)
-        .expect("verify_outer_plonk_64k K=2");
+    verify_outer_plonk(&dec2, &out2.rt_pre, &out2.pub_stmt_bytes, &outer_cfg)
+        .expect("verify_outer_plonk K=2");
 
     // 2. K = 4 chunks (forced_k = 4 on same ELF -> exercises LEAF2 + NODE2 + ROOT_64K with root_is_leaf2 = false!)
     let out4 = prove_ivc_tree(&elf_k2, &[], &[], ctx_u64, Some(4), IvcMode::Dev8)
@@ -123,7 +123,7 @@ fn ivc_tree_k2_and_k4_e2e_outer_plonk_64k_and_tampers() {
     );
 
     // 3. 14/14 Adversarial outer defect rejections on K=4 proof!
-    let cases: Vec<(&str, Box<dyn Fn(&mut OuterPlonk64KProof, &mut [u8; 32], &mut [u8; 128])>)> = vec![
+    let cases: Vec<(&str, Box<dyn Fn(&mut OuterPlonkProof, &mut [u8; 32], &mut [u8; 128])>)> = vec![
         ("bad_rt_pre", Box::new(|_, rp, _| rp[0] ^= 1)),
         ("bad_rt_w", Box::new(|p, _, _| p.rt_w[0] ^= 1)),
         ("bad_pub_stmt_prog", Box::new(|_, _, ps| ps[0] ^= 1)),
@@ -145,7 +145,7 @@ fn ivc_tree_k2_and_k4_e2e_outer_plonk_64k_and_tampers() {
         let mut ps2 = out4.pub_stmt_bytes;
         mutator(&mut p2, &mut rp2, &mut ps2);
         assert!(
-            verify_outer_plonk_64k(&p2, &rp2, &ps2, &outer_cfg).is_err(),
+            verify_outer_plonk(&p2, &rp2, &ps2, &outer_cfg).is_err(),
             "outer 64K defect '{}' MUST be rejected!",
             name
         );

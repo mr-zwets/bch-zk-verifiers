@@ -13,7 +13,7 @@ import {fileURLToPath} from 'node:url';
 import {pushes} from '../../recursive-rv32im/onchain/lib/asm.mjs';
 import {evaluate, hasPatchedLibauth} from '../../recursive-rv32im/onchain/lib/vm.mjs';
 import {ctxOf} from '../../recursive-whir/onchain/lib/ctx.mjs';
-import {PLONK64_PROD_CFG, PLONK64_DEV8_CFG} from './lib/l1_plonk_air_64k_cashvm.mjs';
+import {PLONK64_PROD_CFG, PLONK64_DEV8_CFG} from './lib/l1_plonk_air_cashvm.mjs';
 import {
   buildProgramIvc, buildSpendTxsIvc, buildRevertTxIvc,
   TX1_N_INPUTS, TX2_N_INPUTS, TX1_INPUT_LABELS, TX2_INPUT_LABELS,
@@ -352,4 +352,25 @@ chkTamper('Attack #16b: Revert with TXOUTPUTCOUNT == 3 (> 2)', {
 }, revert2.sourceOutputs);
 
 console.log(`  [PASS TAMPERS] ${nTamperTx1} TX1-item + ${nTamperTx2} TX2-item + ${nExtra} custody/CTX/reordering/revert tampers = ${nTamperTx1 + nTamperTx2 + nExtra}/${nTamperTx1 + nTamperTx2 + nExtra} REJECTED on bchStdPatched & bchConsPatched!`);
+
+// 6. Wave C: Pattern A (+13 B) Stateful Vault CashToken NFT Commitment Binding (`{bindNftCommitment: true}`)
+{
+  const progNft = buildProgramIvc(cfg, {progHash: progHashHex, rtPre: rtMeta.rt_pre, bindNftCommitment: true});
+  assert.equal(progNft.lockingVault.length, prog.lockingVault.length, 'R_VAULT length must stay unchanged (61 B) with bindNftCommitment=true!');
+  const ioHash40 = pubBytes.subarray(56, 96);
+  const builtNft = buildSpendTxsIvc(progNft, proofBytes, pubBytes, finalOuts, {
+    vaultSats: 1_000_000n,
+    vaultNftCommitment: ioHash40,
+  });
+  assert.equal(builtNft.redeemStage2.length, built.redeemStage2.length + 13, 'redeemStage2 should grow by exact +13 B!');
+  for (const vmName of ALL_4_VMS) {
+    evalAllInputs(vmName, builtNft.tx1, builtNft.tx1SourceOutputs, TX1_INPUT_LABELS, 'TX1_NFT');
+    evalAllInputs(vmName, builtNft.tx2, builtNft.tx2SourceOutputs, TX2_INPUT_LABELS, 'TX2_NFT');
+  }
+  const badNftSourceOuts = builtNft.tx2SourceOutputs.map((o, idx) => (
+    idx === 0 ? {...o, token: {...o.token, nft: {...o.token.nft, commitment: flipByte(ioHash40, 0)}}} : o
+  ));
+  assertTxRejected('TX2 bindNftCommitment 1-bit tamper in 0 UTXOTOKENCOMMITMENT', builtNft.tx2, badNftSourceOuts);
+  console.log(`  [PASS NFT-BIND] {bindNftCommitment: true} R_VAULT=${progNft.lockingVault.length} B, redeemStage2=${builtNft.redeemStage2.length} B (+13 B): 4/4 VMs PASS + 1-bit tamper REJECTED!`);
+}
 console.log('========================================================================');
