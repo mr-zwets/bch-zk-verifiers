@@ -1,31 +1,56 @@
-# STARK verifiers for CashVM
+# STARK & zkVM Verifiers for CashVM
 
-This folder holds the STARK verifiers of this repo: generators that write raw Bitcoin Cash Script
-(BCH 2026 rules: BigInt, loops, `OP_DEFINE`/`OP_INVOKE`, shifts), the provers that produce their
-test proofs, the committed test vectors and the recorded results.
+This folder holds the post-quantum STARK verifiers, recursive RISC-V zkVM prototypes, compiler
+experiments, and research studies built for Bitcoin Cash (BCH-2026 rules: arbitrary-precision
+BigInt, `OP_BEGIN`/`OP_UNTIL`, `OP_DEFINE`/`OP_INVOKE`, shifts).
 
-All three builds use SHA-256 for commitments and the transcript, the Goldilocks field
-(p = 2^64 - 2^32 + 1) and FRI. They are research builds. None of them is registered in the
-benchmark harness (zk-verifier-bench `REGISTRY`, `results.json`).
+Every verifier uses SHA-256 for CashVM-checked commitments and Fiat-Shamir transcripts over the
+Goldilocks field (`p = 2^64 - 2^32 + 1`, with cubic extension `F_p^3`). Scored benchmark
+submissions live in `zk-verifier-bench/stark/submission/`, with Lean 4 formal certificates in
+`zk-verifier-bench/formal/`.
 
-| folder | what it verifies | prover | written report (zk-verifier-bench) |
+## Current Board Leaders & Active zkVM
+
+| folder | what it verifies | current size / layout | notes |
 |---|---|---|---|
-| [`plonky3-batch/`](plonky3-batch) | Plonky3 `p3-batch-stark` proofs (format p3b-v1). Statement M1: Merkle membership at depth 30 plus a nullifier, bound to the spending transaction's outputs. Measured under today's standard rules: 1 transaction, 12 inputs, 98,690 B. | Rust, Plonky3 at `0d803737` (`prover/`) | `research/pq-stark/REPORT.md`, Track 8 |
-| [`plonky3-uni/`](plonky3-uni) | Plonky3 `p3-uni-stark` proofs (format p3s-v1) of two test AIRs (Fibonacci, MiMC). `field/verifier/` is a copy of the `deep-fri-mimc` verifier with cheaper field arithmetic. | Rust, Plonky3 at `0d803737` (`prover/`) | `research/pq-stark/REPORT.md`, Track 5 |
-| [`deep-fri-mimc/`](deep-fri-mimc) | A DEEP-ALI / DEEP-FRI STARK written for this project, for a MiMC-7 hash chain. No zero knowledge. | Python reference prover (`prover/`) | `research/pq-hash/REPORT.md`, Track 4 |
+| [`whir-m1-d13-v2/`](whir-m1-d13-v2) | Statement M1 (depth-30 Poseidon2 Merkle membership + nullifier + tx output binding), 1-round WHIR | `35,925 B`, 1 tx, 4 inputs | `private-spend.open-system.bch-2026.128` leader (unreviewed; Lean 4 certified) |
+| [`minivm-v3/`](minivm-v3) | Statement G1 (general 4-program MiniVM), 1-round WHIR | `36,256 B`, 1 tx, 4 inputs | `general-program.open-system.bch-2026.128` leader (unreviewed; Lean 4 certified) |
+| [`plonky3-batch/`](plonky3-batch) | Statement M1 fixed-proof Plonky3 `p3-batch-stark` (`d28-p2-1tx-cap5` and predecessors) | `75,297 B`, 1 tx, 8 inputs | `private-spend.fixed-proof.bch-2026.128` leader (unreviewed; Lean 4 certified); see [`SOUNDNESS-T8.md`](plonky3-batch/SOUNDNESS-T8.md) |
+| [`whir-m2-blake3-v2/`](whir-m2-blake3-v2) | Statement M2 (zero-Poseidon BLAKE3 Merkle membership + nullifier), 2-round WHIR + GKR | `77,484 B`, 1 tx, 8 inputs | `private-spend-blake3.open-system.bch-2026.128` leader (unreviewed; Lean 4 certified) |
+| [`bch-reccpu/`](bch-reccpu) | Program-pinned universal RISC-V (`RV32IM`) ELF32 recursive STARK + Multi-Chunk Binary-Tree IVC (`K <= 64` chunks / `262,080` cycles + `8,192` native Poseidon2 calls) settling compiled C and safe Rust `#![no_std]` binaries | `94,266 B` (1 tx, 10 inputs, single-chunk) or `112,601 B` (2 txs, atomic CashToken custody, multi-chunk IVC) | Active zkVM prototype on live BCHN `v29.2.0`; see [`bch-reccpu/REPORT.md`](bch-reccpu/REPORT.md) |
 
-Each folder has its own README files with the file list, the results and the commands to
-reproduce them. The soundness argument of `plonky3-batch` is
-[`plonky3-batch/SOUNDNESS-T8.md`](plonky3-batch/SOUNDNESS-T8.md).
+## Earlier Iterations, Predecessors & Compiler Tooling
+
+| folder | role |
+|---|---|
+| [`whir-m1/`](whir-m1), [`whir-m1-d13/`](whir-m1-d13) | Earlier M1 WHIR iterations leading to `whir-m1-d13-v2` (`52,311 B` -> `38,586 B` -> `35,925 B`). |
+| [`whir-m2-blake3/`](whir-m2-blake3) | First zero-Poseidon BLAKE3 WHIR submission (`89,161 B`, 11 inputs), superseded by `whir-m2-blake3-v2` (`77,484 B`, 8 inputs). |
+| [`minivm-v2/`](minivm-v2) | Earlier MiniVM build (withdrawn due to `SHR2` floor-division constraint gap; replaced by `minivm-v3`). |
+| [`rv32im/`](rv32im), [`recursive-whir/`](recursive-whir), [`recursive-rv32im/`](recursive-rv32im) | Stage 1-2 RV32IM and recursive WHIR milestones that preceded `bch-reccpu/`; see each folder's `REPORT.md` and `SPEC.md`. |
+| [`cashir/`](cashir) | Experimental CashVM IR / codegen framework (`REPORT.md`, `README.md`). |
+| [`plonky3-uni/`](plonky3-uni) | Plonky3 `p3-uni-stark` test AIRs (Fibonacci, MiMC) and shared generic verifier model imported by `plonky3-batch`. |
+| [`deep-fri-mimc/`](deep-fri-mimc) | First DEEP-ALI / DEEP-FRI STARK written for this project (MiMC-7 hash chain, non-ZK). |
 
 `plonky3-batch` imports the generic model functions of `plonky3-uni` (`verifier/model.mjs`,
 `prover/verify.mjs`). `plonky3-uni/field/verifier` reads the vectors of `deep-fri-mimc`.
-The three folders must stay siblings.
+Those three folders stay siblings.
+
+## Research Studies & Parameter Sweeps
+
+| folder / file | focus |
+|---|---|
+| [`ARCHITECTURE_NEXT.md`](ARCHITECTURE_NEXT.md) | Architecture notes on recursive STARK and zkVM tradeoffs. |
+| [`research-clean-sheet/`](research-clean-sheet) | STIR vs WHIR, Ligerito, Binius, and lattice comparisons on CashVM. |
+| [`research-31bit-whir/`](research-31bit-whir) | 31-bit field vs Goldilocks WHIR budget and soundness sweeps. |
+| [`research-m1-compact/`](research-m1-compact) | M1 parameter sweeps and compactness analysis. |
+| [`research-m2-sha/`](research-m2-sha) | SHA-256 / BLAKE3 M2 algebraicization and budget calculators. |
+| [`research-zkvm-whir/`](research-zkvm-whir) | Early zkVM WHIR feasibility study and calculators. |
+| [`research-hillclimb-v3/`](research-hillclimb-v3) | CashVM codegen and layout micro-benchmarks across WHIR and Plonky3 builds. |
 
 ## Moved from `research/` (2026-12-09)
 
-These folders were under `research/` up to commit `4571af9`. The files were moved with `git mv`
-and are otherwise unchanged, apart from the paths in imports, scripts and documents.
+The earliest three STARK folders were under `research/` up to commit `4571af9` and moved with
+`git mv`:
 
 | old path | new path |
 |---|---|
@@ -33,60 +58,28 @@ and are otherwise unchanged, apart from the paths in imports, scripts and docume
 | `research/pq-stark/` | `stark/plonky3-uni/` |
 | `research/pq-hash/` | `stark/deep-fri-mimc/` |
 
-The sub-folders inside each (`prover/`, `verifier/`, `onchain/`, `field/`) keep their names.
+Domain-separation strings, recorded vectors/logs, and `research/pq-pool/` / `research/pq-wrap/`
+remained untouched for reproducibility.
 
-What did **not** change:
+## Quick Checks
 
-- **Names that are part of the protocol or the build.** The domain-separation strings
-  (`verifier.cash/pq-hash/v1`, `verifier.cash/pq-hash/rc`, `verifier.cash/pq-hash/x_in`,
-  `pq-hash/thread`, `pq-stark/thread`, `pq-stark-batch/thread`), the vector format id
-  `pq-hash/vector/v1` and the Rust crate and binary names (`pq-stark-prover`,
-  `pq-stark-batch-prover`) are as before. Changing them would change the proofs, the scripts or
-  the build commands.
-- **Recorded data.** Files under `vectors/`, `results/` and `report/` are byte-identical to the
-  ones before the move. Some logs in them print vector paths as they were typed at the time
-  (for example `../../../pq-hash/prover/vectors/P100-0.json`).
-- **Older commits and branches.** A commit hash or a `wip/` branch cited in these documents that
-  predates the move has the folders at the old paths.
-- **Paths in zk-verifier-bench.** That repo has its own `research/pq-stark/` and
-  `research/pq-hash/` folders (reports, design notes, calculators). They did not move. In the
-  documents here, a `research/pq-stark/...` or `research/pq-hash/...` path that is labelled
-  "bench" or "zk-verifier-bench" is a path in that repo.
-- **Applications.** `research/pq-pool/` and `research/pq-wrap/` stay where they are, as a
-  record. They import code from `stark/plonky3-batch` and `stark/plonky3-uni`.
+The JS/CashVM scripts expect `@bitauth/libauth` 3.1.0-next.8 installed at the repo root
+(`pnpm install`, which also applies `patches/@bitauth__libauth@3.1.0-next.8.patch` for BCHN
+`OP_DEFINE` op-cost parity).
 
-## Quick check
+- **Active zkVM (`bch-reccpu`):** see [`bch-reccpu/REPORT.md`](bch-reccpu/REPORT.md) for single-chunk
+  (`node onchain/tx.mjs`), multi-chunk IVC (`node onchain/tx-ivc.mjs`), Rust prover (`cargo test --release`),
+  and live BCHN `v29.2.0` regtest commands.
+- **Legacy Plonky3 / DEEP-FRI quick check:**
+  ```sh
+  cd stark/plonky3-batch/onchain
+  node grade-a.mjs ../prover/vectors/S7/m1-s7-0-Z128_cap5.json
+  node s8-arith.mjs
 
-The generators need `@bitauth/libauth` 3.1.0-next.8 in a `node_modules` folder at the repo root
-(gitignored). The runs below take a few seconds each, on one thread. Each writes into the
-tracked `results/` folder of its script: restore it afterwards with `git checkout -- <folder>`.
-
-```sh
-cd stark/plonky3-batch/onchain
-node grade-a.mjs ../prover/vectors/S7/m1-s7-0-Z128_cap5.json
-#   1tx: ACCEPTED 1 tx, 12 inputs, 98690 B ...
-node s8-arith.mjs          # s8-arith: 69 cases; fixed ops and MULE: 0 wrong ...
-
-cd ../../plonky3-uni/verifier
-node test-model.mjs $(ls ../prover/vectors/*-[0-9].json)    # test-model: 1159 cases, 0 mismatches
-node grade-a.mjs ../prover/vectors/mimc-S128-0.json         # tx 2 inputs 17 bytes 123452 ...
-
-cd ../../deep-fri-mimc/verifier
-node grade-a.mjs ../prover/vectors/P100-0.json              # tx 1 inputs 10 bytes 77623 ...
-```
-
-**Op-cost depends on which libauth build is installed.** The recorded results were produced with
-an unpatched libauth 3.1.0-next.8. The scripts add the `OP_DEFINE` body bytes themselves to get
-the "BCHN-adjusted" op-cost. `pnpm install` at the repo root applies
-`patches/@bitauth__libauth@3.1.0-next.8.patch`, which makes libauth charge those bytes as well,
-so they are counted twice. Measured on 2026-12-09 for `m1-s7-0-Z128_cap5`, 1-transaction plan:
-64,105,734 with the unpatched build (equal to the recorded value) and 64,547,862 with the
-patched build. The difference, 442,128, is 12 inputs times the 36,844 `OP_DEFINE` body bytes
-each input executes. The transaction size (98,690 B) and the accept verdict were the same in
-both runs.
-
-A layout that pads inputs to buy op-cost budget also changes size with the patched build, because
-the pad is computed from the op-cost. Measured on 2026-12-09 for `deep-fri-mimc` `P100-0`:
-77,623 B (pad 6,337) with the unpatched build, as in the quick check above, and 77,796 B
-(pad 6,510) with the patched build. `mimc-S128-0` (123,452 B) has no pad and gave the same size
-with both builds.
+  cd ../../plonky3-uni/verifier
+  node test-model.mjs $(ls ../prover/vectors/*-[0-9].json)
+  ```
+  (Note: the legacy Dec 9 scripts above add `OP_DEFINE` body bytes themselves when run with the
+  patched `libauth`, so their printed op-cost reflects double-counted `OP_DEFINE` bytes while the
+  accept verdict and transaction layout remain identical; restore any rewritten files in `results/`
+  with `git checkout -- <folder>`.)
