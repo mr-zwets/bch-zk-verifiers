@@ -72,7 +72,7 @@ pub fn compress_schedule(state: &mut [u32; 8], w: &mut [u32; 64]) {
     let mut r = 0usize;
     while r < 64 {
         let big_s1 = e.rotate_right(6) ^ e.rotate_right(11) ^ e.rotate_right(25);
-        let ch = (e & f) ^ ((!e) & g);
+        let ch = g ^ (e & (f ^ g));
         let temp1 = h
             .wrapping_add(big_s1)
             .wrapping_add(ch)

@@ -1,0 +1,351 @@
+{
+  "contractName": "RollupVault",
+  "constructorInputs": [
+    { "name": "vaultCat", "type": "bytes32" },
+    { "name": "verifierCat", "type": "bytes32" },
+    { "name": "ticketGateHash", "type": "bytes32" },
+    { "name": "depositSuffix", "type": "bytes" },
+    { "name": "fexSuffix", "type": "bytes" }
+  ],
+  "abi": [
+    {
+      "name": "settleBatch",
+      "inputs": [
+        { "name": "newL2Root", "type": "bytes32" },
+        { "name": "newExitRoot", "type": "bytes32" },
+        { "name": "daBlob", "type": "bytes" },
+        { "name": "nDep", "type": "int" },
+        { "name": "nForc", "type": "int" },
+        { "name": "nWdr", "type": "int" },
+        { "name": "depMeta", "type": "bytes" },
+        { "name": "fexMeta", "type": "bytes" }
+      ]
+    },
+    {
+      "name": "enterEscapeByCensorship",
+      "inputs": [
+        { "name": "acct", "type": "bytes36", "struct": "AccountLeaf" },
+        { "name": "peerAcct", "type": "bytes36", "struct": "AccountLeaf" },
+        { "name": "s0", "type": "bytes32" },
+        { "name": "s1", "type": "bytes32" }
+      ]
+    },
+    { "name": "enterEscapeByInactivity", "inputs": [] },
+    {
+      "name": "escapeWithdraw",
+      "inputs": [
+        { "name": "acct", "type": "bytes36", "struct": "AccountLeaf" },
+        { "name": "peerAcct", "type": "bytes36", "struct": "AccountLeaf" },
+        { "name": "s0", "type": "bytes32" },
+        { "name": "s1", "type": "bytes32" }
+      ]
+    }
+  ],
+  "structs": [
+    {
+      "name": "VaultState",
+      "fields": [
+        {
+          "name": "version",
+          "type": "uint8",
+          "size": 1,
+          "offset": 0
+        },
+        {
+          "name": "mode",
+          "type": "uint8",
+          "size": 1,
+          "offset": 1
+        },
+        {
+          "name": "batchId",
+          "type": "uint32",
+          "size": 4,
+          "offset": 2
+        },
+        {
+          "name": "l2StateRoot",
+          "type": "bytes32",
+          "size": 32,
+          "offset": 6
+        },
+        {
+          "name": "exitRoot",
+          "type": "bytes32",
+          "size": 32,
+          "offset": 38
+        },
+        {
+          "name": "reserved",
+          "type": "bytes2",
+          "size": 2,
+          "offset": 70
+        },
+        {
+          "name": "claimedMask",
+          "type": "uint8",
+          "size": 1,
+          "offset": 72
+        },
+        {
+          "name": "claimedPad",
+          "type": "bytes31",
+          "size": 31,
+          "offset": 73
+        }
+      ],
+      "fixedSize": 104,
+      "hasDynamicTail": false
+    },
+    {
+      "name": "AccountLeaf",
+      "fields": [
+        {
+          "name": "acctId",
+          "type": "uint32",
+          "size": 4,
+          "offset": 0
+        },
+        {
+          "name": "exitEpoch",
+          "type": "bytes4",
+          "size": 4,
+          "offset": 4
+        },
+        {
+          "name": "l1ExitPkh",
+          "type": "bytes20",
+          "size": 20,
+          "offset": 8
+        },
+        {
+          "name": "balance",
+          "type": "uint64",
+          "size": 8,
+          "offset": 28
+        }
+      ],
+      "fixedSize": 36,
+      "hasDynamicTail": false
+    }
+  ],
+  "bytecode": "8201199d537f01147f777c0376a914880288ac88 OP_0 OP_DEFINE 5379547f7501007e817652976401005567010054687a7e547a7ea8785296529764517c7e537a6751547a7e7c687ea87c5496529764517c67517b687e7c7ea8 OP_1 OP_DEFINE OP_INPUTINDEX OP_0 OP_NUMEQUALVERIFY OP_DUP OP_1 OP_CAT OP_0 OP_UTXOTOKENCATEGORY OP_EQUALVERIFY OP_0 OP_UTXOTOKENAMOUNT OP_0 OP_NUMEQUALVERIFY OP_0 OP_OUTPUTBYTECODE OP_0 OP_UTXOBYTECODE OP_EQUALVERIFY OP_0 OP_OUTPUTTOKENCATEGORY OP_0 OP_UTXOTOKENCATEGORY OP_EQUALVERIFY OP_0 OP_OUTPUTTOKENAMOUNT OP_0 OP_NUMEQUALVERIFY OP_0 OP_OUTPUTVALUE d007 OP_GREATERTHANOREQUAL OP_VERIFY OP_0 OP_UTXOTOKENCOMMITMENT OP_1 OP_SPLIT OP_DROP OP_1 OP_EQUALVERIFY OP_5 OP_ROLL OP_DUP OP_0 OP_NUMEQUAL OP_IF OP_DROP OP_0 OP_UTXOTOKENCOMMITMENT OP_1 OP_SPLIT OP_NIP OP_1 OP_SPLIT OP_SWAP 00 OP_EQUALVERIFY OP_4 OP_SPLIT 40 OP_SPLIT OP_2 OP_SPLIT OP_SWAP 0000 OP_EQUALVERIFY OP_1 OP_SPLIT OP_SWAP 00 OP_EQUALVERIFY 00000000000000000000000000000000000000000000000000000000000000 OP_EQUALVERIFY OP_SWAP 00 OP_CAT OP_BIN2NUM OP_DUP ffffff7f OP_LESSTHAN OP_VERIFY OP_9 OP_PICK OP_SIZE OP_NIP 0004 OP_LESSTHANOREQUAL OP_VERIFY OP_10 OP_ROLL OP_DUP OP_0 OP_5 OP_WITHIN OP_VERIFY OP_11 OP_PICK OP_0 OP_3 OP_WITHIN OP_VERIFY OP_12 OP_PICK OP_0 OP_7 OP_WITHIN OP_VERIFY OP_DUP 18 OP_MUL OP_14 OP_PICK OP_SIZE OP_NIP OP_NUMEQUALVERIFY OP_14 OP_PICK OP_SIZE OP_NIP OP_12 OP_PICK 1c OP_MUL OP_NUMEQUALVERIFY aa20 OP_6 OP_ROLL OP_CAT 87 OP_CAT OP_1 OP_UTXOBYTECODE OP_EQUALVERIFY OP_4 OP_ROLL OP_1 OP_UTXOTOKENCATEGORY OP_EQUALVERIFY OP_1 OP_UTXOTOKENAMOUNT OP_0 OP_NUMEQUALVERIFY OP_0 OP_0 OP_2 OP_3 OP_PICK OP_0 OP_GREATERTHAN OP_IF OP_2DROP OP_DROP OP_11 OP_ROLL 18 OP_SPLIT OP_OVER OP_4 OP_SPLIT OP_OVER 00 OP_CAT OP_BIN2NUM OP_1 OP_8 OP_WITHIN OP_VERIFY OP_2 OP_UTXOTOKENCATEGORY OP_0 OP_EQUALVERIFY OP_2 OP_UTXOVALUE 1027 OP_2DUP OP_GREATERTHANOREQUAL OP_VERIFY aa20 14 OP_4 OP_PICK OP_CAT OP_4 OP_CAT OP_5 OP_PICK OP_CAT OP_12 OP_PICK OP_CAT OP_HASH256 OP_CAT 87 OP_CAT OP_2 OP_UTXOBYTECODE OP_EQUALVERIFY OP_OVER OP_8 OP_NUM2BIN OP_4 OP_ROLL OP_4 OP_ROLL OP_CAT OP_OVER OP_CAT OP_6 OP_PICK OP_1 OP_GREATERTHAN OP_IF OP_4 OP_ROLL 18 OP_SPLIT OP_OVER OP_4 OP_SPLIT OP_OVER 00 OP_CAT OP_BIN2NUM OP_1 OP_8 OP_WITHIN OP_VERIFY OP_3 OP_UTXOTOKENCATEGORY OP_0 OP_EQUALVERIFY OP_3 OP_UTXOVALUE OP_DUP OP_8 OP_PICK OP_GREATERTHANOREQUAL OP_VERIFY aa20 14 OP_3 OP_PICK OP_CAT OP_4 OP_CAT OP_4 OP_PICK OP_CAT OP_16 OP_PICK OP_CAT OP_HASH256 OP_CAT 87 OP_CAT OP_3 OP_UTXOBYTECODE OP_EQUALVERIFY OP_8 OP_ROLL OP_OVER OP_ADD OP_SWAP OP_8 OP_NUM2BIN OP_6 OP_ROLL OP_4 OP_ROLL OP_CAT OP_3 OP_ROLL OP_CAT OP_OVER OP_CAT OP_8 OP_PICK OP_2 OP_GREATERTHAN OP_IF OP_DROP OP_ROT 18 OP_SPLIT OP_OVER OP_4 OP_SPLIT OP_OVER 00 OP_CAT OP_BIN2NUM OP_1 OP_8 OP_WITHIN OP_VERIFY OP_4 OP_UTXOTOKENCATEGORY OP_0 OP_EQUALVERIFY OP_4 OP_UTXOVALUE OP_DUP OP_10 OP_PICK OP_GREATERTHANOREQUAL OP_VERIFY aa20 14 OP_3 OP_ROLL OP_CAT OP_4 OP_CAT OP_3 OP_ROLL OP_CAT OP_15 OP_PICK OP_CAT OP_HASH256 OP_CAT 87 OP_CAT OP_4 OP_UTXOBYTECODE OP_EQUALVERIFY OP_4 OP_ROLL OP_OVER OP_ADD OP_8 OP_ROLL OP_7 OP_ROLL OP_CAT OP_6 OP_ROLL OP_CAT OP_5 OP_ROLL OP_CAT OP_4 OP_ROLL OP_CAT OP_ROT OP_8 OP_NUM2BIN OP_CAT OP_4 OP_PICK OP_3 OP_GREATERTHAN OP_IF OP_ROT 18 OP_SPLIT OP_OVER OP_4 OP_SPLIT OP_OVER 00 OP_CAT OP_BIN2NUM OP_1 OP_8 OP_WITHIN OP_VERIFY OP_5 OP_UTXOTOKENCATEGORY OP_0 OP_EQUALVERIFY OP_5 OP_UTXOVALUE OP_DUP OP_8 OP_ROLL OP_GREATERTHANOREQUAL OP_VERIFY aa20 14 OP_3 OP_ROLL OP_CAT OP_4 OP_CAT OP_3 OP_ROLL OP_CAT OP_11 OP_PICK OP_CAT OP_HASH256 OP_CAT 87 OP_CAT OP_5 OP_UTXOBYTECODE OP_EQUALVERIFY OP_4 OP_ROLL OP_OVER OP_ADD OP_4 OP_ROLL OP_4 OP_ROLL OP_CAT OP_ROT OP_8 OP_NUM2BIN OP_CAT OP_6 OP_ELSE OP_3 OP_ROLL OP_DROP OP_5 OP_ENDIF OP_ELSE OP_TOALTSTACK OP_DROP OP_2SWAP OP_2DROP OP_2SWAP OP_2DROP OP_FROMALTSTACK OP_4 OP_ENDIF OP_ELSE OP_NIP OP_NIP OP_3 OP_ROLL OP_DROP OP_3 OP_ENDIF OP_14 OP_ROLL OP_14 OP_ROLL OP_14 OP_ROLL OP_14 OP_ROLL OP_14 OP_ROLL OP_14 OP_ROLL OP_14 OP_ROLL OP_14 OP_ROLL OP_14 OP_ROLL OP_14 OP_ROLL OP_14 OP_ROLL OP_13 OP_ROLL OP_13 OP_ROLL OP_13 OP_ROLL OP_ENDIF OP_14 OP_ROLL OP_SIZE OP_NIP OP_0 OP_NUMEQUALVERIFY OP_0 OP_0 OP_14 OP_PICK OP_0 OP_GREATERTHAN OP_IF OP_2DROP OP_DUP OP_UTXOTOKENCATEGORY OP_0 OP_EQUALVERIFY OP_DUP OP_UTXOVALUE 400d03 OP_2DUP OP_GREATERTHANOREQUAL OP_VERIFY OP_16 OP_ROLL 1c OP_SPLIT OP_OVER OP_4 OP_SPLIT 14 OP_SPLIT aa20 OP_4 OP_ROT OP_CAT 14 OP_CAT OP_ROT OP_CAT OP_4 OP_CAT OP_ROT OP_CAT OP_14 OP_PICK OP_CAT OP_HASH256 OP_CAT 87 OP_CAT OP_5 OP_PICK OP_UTXOBYTECODE OP_EQUALVERIFY OP_SWAP OP_3 OP_PICK OP_8 OP_NUM2BIN OP_CAT OP_16 OP_PICK OP_1 OP_GREATERTHAN OP_IF OP_4 OP_PICK OP_1ADD OP_DUP OP_UTXOTOKENCATEGORY OP_0 OP_EQUALVERIFY OP_DUP OP_UTXOVALUE OP_DUP OP_5 OP_ROLL OP_GREATERTHANOREQUAL OP_VERIFY OP_3 OP_ROLL 1c OP_SPLIT OP_OVER OP_4 OP_SPLIT 14 OP_SPLIT OP_6 OP_ROLL OP_UTXOBYTECODE aa20 OP_4 OP_3 OP_ROLL OP_CAT 14 OP_CAT OP_3 OP_ROLL OP_CAT OP_4 OP_CAT OP_3 OP_ROLL OP_CAT OP_16 OP_PICK OP_CAT OP_HASH256 OP_CAT 87 OP_CAT OP_EQUALVERIFY OP_3 OP_ROLL OP_ROT OP_CAT OP_2 OP_PICK OP_8 OP_NUM2BIN OP_CAT OP_4 OP_ROLL OP_2 OP_ADD OP_4 OP_ROLL OP_4 OP_ROLL OP_ADD OP_ELSE OP_ROT OP_DROP OP_3 OP_ROLL OP_1ADD OP_3 OP_ROLL OP_ENDIF OP_16 OP_ROLL OP_16 OP_ROLL OP_16 OP_ROLL OP_16 OP_ROLL OP_16 OP_ROLL OP_16 OP_ROLL OP_16 OP_ROLL OP_16 OP_ROLL OP_16 OP_ROLL OP_16 OP_ROLL OP_16 OP_ROLL OP_16 OP_ROLL OP_16 OP_ROLL OP_14 OP_ROLL OP_14 OP_ROLL OP_15 OP_ROLL OP_ENDIF OP_TOALTSTACK OP_15 OP_ROLL OP_SIZE OP_NIP OP_0 OP_NUMEQUALVERIFY OP_8 OP_ROLL OP_9 OP_ROLL OP_2DROP OP_OVER OP_1ADD OP_TXINPUTCOUNT OP_NUMEQUAL OP_IF OP_OVER OP_UTXOTOKENCATEGORY OP_0 OP_EQUALVERIFY OP_SWAP OP_UTXOBYTECODE OP_0 OP_INVOKE OP_ELSE OP_SWAP OP_TXINPUTCOUNT OP_NUMEQUALVERIFY OP_ENDIF OP_0 OP_0 OP_1 OP_14 OP_PICK OP_0 OP_GREATERTHAN OP_IF OP_2DROP OP_DROP OP_1 OP_OUTPUTTOKENCATEGORY OP_0 OP_EQUALVERIFY OP_1 OP_OUTPUTBYTECODE OP_DUP OP_0 OP_INVOKE OP_1 OP_OUTPUTVALUE e803 OP_2DUP OP_GREATERTHANOREQUAL OP_VERIFY OP_ROT OP_2 OP_PICK OP_8 OP_NUM2BIN OP_CAT OP_14 OP_PICK OP_1 OP_GREATERTHAN OP_IF OP_2 OP_OUTPUTTOKENCATEGORY OP_0 OP_EQUALVERIFY OP_2 OP_OUTPUTBYTECODE OP_DUP OP_0 OP_INVOKE OP_2 OP_OUTPUTVALUE OP_DUP OP_4 OP_PICK OP_GREATERTHANOREQUAL OP_VERIFY OP_4 OP_ROLL OP_OVER OP_ADD OP_2SWAP OP_CAT OP_ROT OP_8 OP_NUM2BIN OP_CAT OP_14 OP_PICK OP_2 OP_GREATERTHAN OP_IF OP_3 OP_OUTPUTTOKENCATEGORY OP_0 OP_EQUALVERIFY OP_3 OP_OUTPUTBYTECODE OP_DUP OP_0 OP_INVOKE OP_3 OP_OUTPUTVALUE OP_DUP OP_5 OP_PICK OP_GREATERTHANOREQUAL OP_VERIFY OP_3 OP_ROLL OP_OVER OP_ADD OP_2SWAP OP_CAT OP_ROT OP_8 OP_NUM2BIN OP_CAT OP_14 OP_PICK OP_3 OP_GREATERTHAN OP_IF OP_4 OP_OUTPUTTOKENCATEGORY OP_0 OP_EQUALVERIFY OP_4 OP_OUTPUTBYTECODE OP_DUP OP_0 OP_INVOKE OP_4 OP_OUTPUTVALUE OP_DUP OP_5 OP_PICK OP_GREATERTHANOREQUAL OP_VERIFY OP_3 OP_ROLL OP_OVER OP_ADD OP_2SWAP OP_CAT OP_ROT OP_8 OP_NUM2BIN OP_CAT OP_14 OP_PICK OP_4 OP_GREATERTHAN OP_IF OP_5 OP_OUTPUTTOKENCATEGORY OP_0 OP_EQUALVERIFY OP_5 OP_OUTPUTBYTECODE OP_DUP OP_0 OP_INVOKE OP_5 OP_OUTPUTVALUE OP_DUP OP_5 OP_PICK OP_GREATERTHANOREQUAL OP_VERIFY OP_3 OP_ROLL OP_OVER OP_ADD OP_2SWAP OP_CAT OP_ROT OP_8 OP_NUM2BIN OP_CAT OP_14 OP_PICK OP_5 OP_GREATERTHAN OP_IF OP_6 OP_OUTPUTTOKENCATEGORY OP_0 OP_EQUALVERIFY OP_6 OP_OUTPUTBYTECODE OP_DUP OP_0 OP_INVOKE OP_6 OP_OUTPUTVALUE OP_DUP OP_5 OP_ROLL OP_GREATERTHANOREQUAL OP_VERIFY OP_3 OP_ROLL OP_OVER OP_ADD OP_2SWAP OP_CAT OP_ROT OP_8 OP_NUM2BIN OP_CAT OP_7 OP_ELSE OP_ROT OP_DROP OP_6 OP_ENDIF OP_ELSE OP_ROT OP_DROP OP_5 OP_ENDIF OP_ELSE OP_ROT OP_DROP OP_4 OP_ENDIF OP_ELSE OP_ROT OP_DROP OP_3 OP_ENDIF OP_ELSE OP_NIP OP_2 OP_ENDIF OP_ENDIF OP_7 OP_PICK OP_4 OP_NUM2BIN 6a2c424348524c503101 OP_OVER OP_CAT OP_14 OP_PICK OP_SHA256 OP_CAT OP_TXOUTPUTCOUNT OP_9 OP_LESSTHANOREQUAL OP_VERIFY OP_2 OP_PICK OP_1ADD OP_DUP OP_TXOUTPUTCOUNT OP_NUMEQUAL OP_IF OP_DROP OP_ROT OP_DUP OP_OUTPUTTOKENCATEGORY OP_0 OP_EQUALVERIFY OP_DUP OP_OUTPUTBYTECODE OP_ROT OP_EQUAL OP_IF OP_OUTPUTVALUE OP_0 OP_NUMEQUALVERIFY OP_ELSE OP_OUTPUTBYTECODE OP_0 OP_INVOKE OP_ENDIF OP_ELSE OP_3 OP_PICK OP_2 OP_ADD OP_TXOUTPUTCOUNT OP_NUMEQUAL OP_IF OP_3 OP_ROLL OP_DUP OP_OUTPUTTOKENCATEGORY OP_0 OP_EQUALVERIFY OP_ROT OP_OVER OP_OUTPUTBYTECODE OP_EQUALVERIFY OP_OUTPUTVALUE OP_0 OP_NUMEQUALVERIFY OP_DUP OP_OUTPUTTOKENCATEGORY OP_0 OP_EQUALVERIFY OP_OUTPUTBYTECODE OP_0 OP_INVOKE OP_ELSE OP_2DROP OP_SWAP OP_TXOUTPUTCOUNT OP_NUMEQUALVERIFY OP_ENDIF OP_ENDIF 6263682d726f6c6c75702d7632 OP_10 OP_ROLL OP_CAT OP_SWAP OP_CAT OP_8 OP_ROLL 20 OP_SPLIT OP_DROP OP_CAT OP_8 OP_PICK OP_SIZE 20 OP_EQUALVERIFY OP_CAT OP_9 OP_PICK OP_SIZE 20 OP_EQUALVERIFY OP_CAT OP_10 OP_ROLL OP_SHA256 OP_CAT OP_6 OP_ROLL OP_1 OP_NUM2BIN OP_CAT OP_4 OP_ROLL OP_CAT OP_8 OP_ROLL OP_1 OP_NUM2BIN OP_CAT OP_FROMALTSTACK OP_CAT OP_8 OP_ROLL OP_1 OP_NUM2BIN OP_CAT OP_SWAP OP_CAT OP_SHA256 OP_1 OP_UTXOTOKENCOMMITMENT OP_EQUALVERIFY OP_ROT OP_0 OP_UTXOVALUE OP_ADD OP_ROT OP_ADD OP_SWAP OP_SUB OP_0 OP_OUTPUTVALUE OP_LESSTHANOREQUAL OP_VERIFY OP_1ADD OP_5 OP_NUM2BIN OP_4 OP_SPLIT 00 OP_EQUALVERIFY 0100 OP_SWAP OP_CAT OP_SWAP OP_CAT OP_SWAP OP_CAT 00000000000000000000000000000000000000000000000000000000000000000000 OP_CAT OP_0 OP_OUTPUTTOKENCOMMITMENT OP_EQUAL OP_ELSE OP_NIP OP_NIP OP_NIP OP_NIP OP_1 OP_UTXOTOKENCATEGORY OP_0 OP_EQUALVERIFY OP_DUP OP_3 OP_NUMEQUAL OP_IF OP_2DROP OP_0 OP_UTXOTOKENCOMMITMENT OP_DUP OP_1 OP_SPLIT OP_NIP OP_1 OP_SPLIT OP_SWAP OP_1 OP_EQUALVERIFY OP_2 OP_PICK OP_SIZE 24 OP_EQUALVERIFY OP_4 OP_SPLIT OP_SWAP 00 OP_CAT OP_BIN2NUM OP_DUP OP_8 OP_LESSTHAN OP_VERIFY OP_SWAP 18 OP_SPLIT 00 OP_CAT OP_BIN2NUM OP_DUP OP_0 OP_GREATERTHAN OP_VERIFY OP_TXINPUTCOUNT OP_2 OP_NUMEQUALVERIFY OP_1 OP_UTXOBYTECODE OP_0 OP_INVOKE OP_3 OP_ROLL 24 OP_SPLIT OP_NIP 20 OP_SPLIT OP_6 OP_ROLL OP_7 OP_ROLL OP_SIZE 24 OP_EQUALVERIFY OP_8 OP_ROLL OP_SIZE 20 OP_EQUALVERIFY OP_9 OP_ROLL OP_SIZE 20 OP_EQUALVERIFY OP_1 OP_INVOKE OP_ROT OP_EQUALVERIFY OP_1 OP_4 OP_PICK OP_2 OP_MOD OP_1 OP_NUMEQUAL OP_IF OP_DROP OP_2 OP_ENDIF OP_4 OP_PICK OP_2 OP_DIV OP_2 OP_MOD OP_1 OP_NUMEQUAL OP_IF OP_4 OP_MUL OP_ENDIF OP_4 OP_ROLL OP_4 OP_DIV OP_2 OP_MOD OP_1 OP_NUMEQUAL OP_IF OP_16 OP_MUL OP_ENDIF OP_SWAP OP_3 OP_SPLIT OP_SWAP OP_2 OP_SPLIT OP_NIP 00 OP_CAT OP_BIN2NUM OP_DUP OP_3 OP_PICK OP_DIV OP_2 OP_MOD OP_0 OP_NUMEQUALVERIFY OP_1 OP_OUTPUTTOKENCATEGORY OP_0 OP_EQUALVERIFY 76a914 OP_5 OP_ROLL OP_4 OP_SPLIT OP_NIP OP_CAT 88ac OP_CAT OP_1 OP_OUTPUTBYTECODE OP_EQUALVERIFY OP_1 OP_OUTPUTVALUE OP_DUP OP_5 OP_PICK OP_GREATERTHANOREQUAL OP_VERIFY OP_0 OP_OUTPUTVALUE OP_0 OP_UTXOVALUE OP_2DUP OP_8 OP_ROLL OP_SUB OP_GREATERTHANOREQUAL OP_VERIFY OP_SWAP OP_ROT OP_ADD OP_LESSTHANOREQUAL OP_VERIFY OP_TXOUTPUTCOUNT OP_3 OP_NUMEQUAL OP_IF OP_2 OP_OUTPUTTOKENCATEGORY OP_0 OP_EQUALVERIFY OP_2 OP_OUTPUTBYTECODE OP_0 OP_INVOKE OP_ELSE OP_TXOUTPUTCOUNT OP_2 OP_NUMEQUALVERIFY OP_ENDIF OP_ROT OP_ADD OP_2 OP_NUM2BIN OP_1 OP_SPLIT 00 OP_EQUALVERIFY OP_ROT 48 OP_SPLIT OP_DROP OP_SWAP OP_CAT OP_SWAP OP_CAT OP_0 OP_OUTPUTTOKENCOMMITMENT OP_EQUAL OP_ELSE OP_0 OP_OUTPUTVALUE OP_0 OP_UTXOVALUE OP_GREATERTHANOREQUAL OP_VERIFY OP_0 OP_UTXOTOKENCOMMITMENT OP_1 OP_SPLIT OP_NIP OP_1 OP_SPLIT OP_DROP 00 OP_EQUALVERIFY OP_TXVERSION OP_2 OP_GREATERTHANOREQUAL OP_VERIFY OP_DUP OP_1 OP_NUMEQUAL OP_IF OP_DROP OP_OVER OP_SIZE 24 OP_EQUALVERIFY OP_4 OP_SPLIT OP_SWAP 00 OP_CAT OP_BIN2NUM OP_DUP OP_1 OP_8 OP_WITHIN OP_VERIFY OP_SWAP OP_4 OP_SPLIT 14 OP_SPLIT 00 OP_CAT OP_BIN2NUM e803 OP_GREATERTHANOREQUAL OP_VERIFY OP_1 OP_INPUTSEQUENCENUMBER OP_DUP 9000 OP_GREATERTHANOREQUAL OP_VERIFY ffff00 OP_LESSTHANOREQUAL OP_VERIFY OP_1 OP_UTXOVALUE 400d03 OP_GREATERTHANOREQUAL OP_VERIFY aa20 OP_4 OP_3 OP_ROLL OP_CAT 14 OP_CAT OP_2 OP_PICK OP_CAT OP_4 OP_CAT OP_3 OP_ROLL OP_4 OP_NUM2BIN OP_CAT OP_3 OP_ROLL OP_CAT OP_HASH256 OP_CAT 87 OP_CAT OP_1 OP_UTXOBYTECODE OP_EQUALVERIFY OP_TXINPUTCOUNT OP_3 OP_NUMEQUAL OP_IF OP_2 OP_UTXOTOKENCATEGORY OP_0 OP_EQUALVERIFY OP_2 OP_UTXOBYTECODE OP_0 OP_INVOKE OP_ELSE OP_TXINPUTCOUNT OP_2 OP_NUMEQUALVERIFY OP_ENDIF OP_0 OP_UTXOTOKENCOMMITMENT OP_2 OP_SPLIT OP_NIP OP_ROT OP_3 OP_ROLL OP_SIZE 24 OP_EQUALVERIFY OP_4 OP_ROLL OP_SIZE 20 OP_EQUALVERIFY OP_5 OP_ROLL OP_SIZE 20 OP_EQUALVERIFY OP_1 OP_INVOKE OP_OVER 44 OP_SPLIT OP_DROP 24 OP_SPLIT OP_NIP OP_EQUALVERIFY OP_TXOUTPUTCOUNT OP_2 OP_NUMEQUAL OP_IF OP_1 OP_OUTPUTTOKENCATEGORY OP_0 OP_EQUALVERIFY 76a914 OP_ROT OP_CAT 88ac OP_CAT OP_1 OP_OUTPUTBYTECODE OP_EQUALVERIFY OP_ELSE OP_TXOUTPUTCOUNT OP_3 OP_NUMEQUAL OP_IF OP_1 OP_OUTPUTTOKENCATEGORY OP_0 OP_EQUALVERIFY 76a914 OP_ROT OP_CAT 88ac OP_CAT OP_1 OP_OUTPUTBYTECODE OP_EQUALVERIFY OP_2 OP_OUTPUTTOKENCATEGORY OP_0 OP_EQUALVERIFY OP_2 OP_OUTPUTBYTECODE OP_0 OP_INVOKE OP_ELSE OP_TXOUTPUTCOUNT OP_1 OP_NUMEQUALVERIFY OP_NIP OP_ENDIF OP_ENDIF 0101 OP_SWAP OP_CAT OP_0 OP_OUTPUTTOKENCOMMITMENT OP_EQUAL OP_ELSE OP_2 OP_NUMEQUALVERIFY OP_DROP e010 OP_CHECKSEQUENCEVERIFY OP_DROP OP_TXINPUTCOUNT OP_2 OP_NUMEQUALVERIFY OP_1 OP_UTXOBYTECODE OP_0 OP_INVOKE OP_TXOUTPUTCOUNT OP_2 OP_NUMEQUAL OP_IF OP_1 OP_OUTPUTTOKENCATEGORY OP_0 OP_EQUALVERIFY OP_1 OP_OUTPUTBYTECODE OP_0 OP_INVOKE OP_ELSE OP_TXOUTPUTCOUNT OP_1 OP_NUMEQUALVERIFY OP_ENDIF OP_0 OP_OUTPUTTOKENCOMMITMENT 0101 OP_0 OP_UTXOTOKENCOMMITMENT OP_2 OP_SPLIT OP_NIP OP_CAT OP_EQUAL OP_ENDIF OP_ENDIF OP_ENDIF",
+  "source": "pragma cashscript ^0.14.0;\n\nstruct VaultState {\n    uint8 version;\n    uint8 mode;\n    uint32 batchId;\n    bytes32 l2StateRoot;\n    bytes32 exitRoot;\n    bytes2 reserved;\n    uint8 claimedMask;\n    bytes31 claimedPad;\n}\n\nstruct AccountLeaf {\n    uint32 acctId;\n    bytes4 exitEpoch;\n    bytes20 l1ExitPkh;\n    uint64 balance;\n}\n\n// Branch-free P2PKH validator (1 symbolic path instead of 4).\nfunction requireP2PKH(bytes lock) {\n    require(lock.length == 25);\n    require(lock.split(3)[0] == 0x76a914);\n    require(lock.split(23)[1] == 0x88ac);\n}\n\n// Depth-2 paired-leaf SHA-256 Merkle root over 8 accounts (3 OP_SHA256 calls, zero user direction bits).\nfunction verifyExitMerkle(AccountLeaf acct, AccountLeaf peerAcct, bytes32 s0, bytes32 s1) returns (bytes32) {\n    bytes32 h0 = 0x0000000000000000000000000000000000000000000000000000000000000000;\n    if (acct.acctId % 2 == 0) {\n        h0 = sha256(0x00 + acct + peerAcct);\n    } else {\n        h0 = sha256(0x00 + peerAcct + acct);\n    }\n    bytes32 h1 = 0x0000000000000000000000000000000000000000000000000000000000000000;\n    if ((acct.acctId / 2) % 2 == 0) {\n        h1 = sha256(0x01 + h0 + s0);\n    } else {\n        h1 = sha256(0x01 + s0 + h0);\n    }\n    bytes32 root = 0x0000000000000000000000000000000000000000000000000000000000000000;\n    if ((acct.acctId / 4) % 2 == 0) {\n        root = sha256(0x01 + h1 + s1);\n    } else {\n        root = sha256(0x01 + s1 + h1);\n    }\n    return root;\n}\n\n// Prover-agnostic BCH-2026 CashTokens Rollup Vault & Bridge Covenant (Stage 4 v3.1).\n// Every function enforces <= 9 inputs and <= 9 outputs (100% inside cashcheck's 10 x 13 bound).\n// Nested guarded slots keep settleBatch strictly concrete-indexed (~600 paths << 4,096 cashcheck budget).\ncontract RollupVault(\n    bytes32 vaultCat,\n    bytes32 verifierCat,\n    bytes32 ticketGateHash,\n    bytes depositSuffix,\n    bytes fexSuffix\n) {\n    // Settle a proven L2 batch by consuming a 32-byte ProofTicket NFT at IN 1.\n    // Guarded compile-time constant slots: MAX_DEP = 4, MAX_FORC = 2, MAX_WDR = 6.\n    function settleBatch(\n        bytes32 newL2Root,\n        bytes32 newExitRoot,\n        bytes daBlob,\n        int nDep,\n        int nForc,\n        int nWdr,\n        bytes depMeta,\n        bytes fexMeta\n    ) {\n        require(this.activeInputIndex == 0);\n        require(tx.inputs[0].tokenCategory == vaultCat + 0x01);\n        require(tx.inputs[0].tokenAmount == 0);\n        require(tx.outputs[0].lockingBytecode == tx.inputs[0].lockingBytecode);\n        require(tx.outputs[0].tokenCategory == tx.inputs[0].tokenCategory);\n        require(tx.outputs[0].tokenAmount == 0);\n        require(tx.outputs[0].value >= 2000);\n\n        VaultState oldState = VaultState.unsafe(tx.inputs[0].nftCommitment);\n        bytes31 zero31 = 0x00000000000000000000000000000000000000000000000000000000000000;\n        require(oldState.version == 1);\n        require(oldState.mode == 0);\n        require(oldState.reserved == 0x0000);\n        require(oldState.claimedMask == 0);\n        require(oldState.claimedPad == zero31);\n        require(oldState.batchId < 2147483647);\n\n        require(daBlob.length <= 1024);\n        require(nDep >= 0 && nDep <= 4);\n        require(nForc >= 0 && nForc <= 2);\n        require(nWdr >= 0 && nWdr <= 6);\n        require(depMeta.length == 24 * nDep);\n        require(fexMeta.length == 28 * nForc);\n\n        // Strict ProofTicket input binding at IN 1.\n        require(tx.inputs[1].lockingBytecode == new LockingBytecodeP2SH32(ticketGateHash));\n        require(tx.inputs[1].tokenCategory == verifierCat);\n        require(tx.inputs[1].tokenAmount == 0);\n\n        // Nested DepositInbox slots (IN 2..5 -> 5 paths, leaving concrete fStart in {2..6}).\n        int depSum = 0;\n        bytes depItems = 0x;\n        bytes remDep = depMeta;\n        int fStart = 2;\n        if (nDep > 0) {\n            bytes dEntry0, remDep = remDep.split(24);\n            bytes dAcct0, bytes dPkh0 = dEntry0.split(4);\n            int dId0 = int(dAcct0 + 0x00);\n            require(dId0 >= 1 && dId0 < 8);\n            require(tx.inputs[2].tokenCategory == 0x);\n            int dVal0 = tx.inputs[2].value;\n            require(dVal0 >= 10000);\n            require(tx.inputs[2].lockingBytecode == new LockingBytecodeP2SH32(hash256(0x14 + dPkh0 + 0x04 + dAcct0 + depositSuffix)));\n            depSum = depSum + dVal0;\n            depItems = depItems + dAcct0 + dPkh0 + toPaddedBytes(dVal0, 8);\n            if (nDep > 1) {\n                bytes dEntry1, remDep = remDep.split(24);\n                bytes dAcct1, bytes dPkh1 = dEntry1.split(4);\n                int dId1 = int(dAcct1 + 0x00);\n                require(dId1 >= 1 && dId1 < 8);\n                require(tx.inputs[3].tokenCategory == 0x);\n                int dVal1 = tx.inputs[3].value;\n                require(dVal1 >= 10000);\n                require(tx.inputs[3].lockingBytecode == new LockingBytecodeP2SH32(hash256(0x14 + dPkh1 + 0x04 + dAcct1 + depositSuffix)));\n                depSum = depSum + dVal1;\n                depItems = depItems + dAcct1 + dPkh1 + toPaddedBytes(dVal1, 8);\n                if (nDep > 2) {\n                    bytes dEntry2, remDep = remDep.split(24);\n                    bytes dAcct2, bytes dPkh2 = dEntry2.split(4);\n                    int dId2 = int(dAcct2 + 0x00);\n                    require(dId2 >= 1 && dId2 < 8);\n                    require(tx.inputs[4].tokenCategory == 0x);\n                    int dVal2 = tx.inputs[4].value;\n                    require(dVal2 >= 10000);\n                    require(tx.inputs[4].lockingBytecode == new LockingBytecodeP2SH32(hash256(0x14 + dPkh2 + 0x04 + dAcct2 + depositSuffix)));\n                    depSum = depSum + dVal2;\n                    depItems = depItems + dAcct2 + dPkh2 + toPaddedBytes(dVal2, 8);\n                    if (nDep > 3) {\n                        bytes dEntry3, remDep = remDep.split(24);\n                        bytes dAcct3, bytes dPkh3 = dEntry3.split(4);\n                        int dId3 = int(dAcct3 + 0x00);\n                        require(dId3 >= 1 && dId3 < 8);\n                        require(tx.inputs[5].tokenCategory == 0x);\n                        int dVal3 = tx.inputs[5].value;\n                        require(dVal3 >= 10000);\n                        require(tx.inputs[5].lockingBytecode == new LockingBytecodeP2SH32(hash256(0x14 + dPkh3 + 0x04 + dAcct3 + depositSuffix)));\n                        depSum = depSum + dVal3;\n                        depItems = depItems + dAcct3 + dPkh3 + toPaddedBytes(dVal3, 8);\n                        fStart = 6;\n                    } else {\n                        fStart = 5;\n                    }\n                } else {\n                    fStart = 4;\n                }\n            } else {\n                fStart = 3;\n            }\n        }\n        require(remDep.length == 0);\n\n        // Nested ForcedExitQueue slots (IN[fStart..fStart+1] -> 3 paths, leaving concrete baseIn in {2..8}).\n        int fexSum = 0;\n        bytes fexItems = 0x;\n        bytes remFex = fexMeta;\n        int baseIn = fStart;\n        if (nForc > 0) {\n            bytes fEntry0, remFex = remFex.split(28);\n            bytes fAcct0, bytes fRest0 = fEntry0.split(4);\n            bytes fPkh0, bytes fNonce0 = fRest0.split(20);\n            require(tx.inputs[fStart].tokenCategory == 0x);\n            int fVal0 = tx.inputs[fStart].value;\n            require(fVal0 >= 200000);\n            require(tx.inputs[fStart].lockingBytecode == new LockingBytecodeP2SH32(hash256(0x04 + fNonce0 + 0x14 + fPkh0 + 0x04 + fAcct0 + fexSuffix)));\n            fexSum = fexSum + fVal0;\n            fexItems = fexItems + fAcct0 + fPkh0 + fNonce0 + toPaddedBytes(fVal0, 8);\n            if (nForc > 1) {\n                bytes fEntry1, remFex = remFex.split(28);\n                bytes fAcct1, bytes fRest1 = fEntry1.split(4);\n                bytes fPkh1, bytes fNonce1 = fRest1.split(20);\n                int fIdx1 = fStart + 1;\n                require(tx.inputs[fIdx1].tokenCategory == 0x);\n                int fVal1 = tx.inputs[fIdx1].value;\n                require(fVal1 >= 200000);\n                require(tx.inputs[fIdx1].lockingBytecode == new LockingBytecodeP2SH32(hash256(0x04 + fNonce1 + 0x14 + fPkh1 + 0x04 + fAcct1 + fexSuffix)));\n                fexSum = fexSum + fVal1;\n                fexItems = fexItems + fAcct1 + fPkh1 + fNonce1 + toPaddedBytes(fVal1, 8);\n                baseIn = fStart + 2;\n            } else {\n                baseIn = fStart + 1;\n            }\n        }\n        require(remFex.length == 0);\n\n        // Strict input count & optional single P2PKH tokenless fee input at concrete IN[baseIn].\n        if (tx.inputs.length == baseIn + 1) {\n            require(tx.inputs[baseIn].tokenCategory == 0x);\n            requireP2PKH(tx.inputs[baseIn].lockingBytecode);\n        } else {\n            require(tx.inputs.length == baseIn);\n        }\n\n        // Nested Withdrawal slots (OUT 1..6 -> 7 paths, leaving concrete trailStart in {1..7}).\n        int wdrSum = 0;\n        bytes wdrItems = 0x;\n        int trailStart = 1;\n        if (nWdr > 0) {\n            require(tx.outputs[1].tokenCategory == 0x);\n            bytes wLock0 = tx.outputs[1].lockingBytecode;\n            requireP2PKH(wLock0);\n            int wVal0 = tx.outputs[1].value;\n            require(wVal0 >= 1000);\n            wdrSum = wdrSum + wVal0;\n            wdrItems = wdrItems + wLock0 + toPaddedBytes(wVal0, 8);\n            if (nWdr > 1) {\n                require(tx.outputs[2].tokenCategory == 0x);\n                bytes wLock1 = tx.outputs[2].lockingBytecode;\n                requireP2PKH(wLock1);\n                int wVal1 = tx.outputs[2].value;\n                require(wVal1 >= 1000);\n                wdrSum = wdrSum + wVal1;\n                wdrItems = wdrItems + wLock1 + toPaddedBytes(wVal1, 8);\n                if (nWdr > 2) {\n                    require(tx.outputs[3].tokenCategory == 0x);\n                    bytes wLock2 = tx.outputs[3].lockingBytecode;\n                    requireP2PKH(wLock2);\n                    int wVal2 = tx.outputs[3].value;\n                    require(wVal2 >= 1000);\n                    wdrSum = wdrSum + wVal2;\n                    wdrItems = wdrItems + wLock2 + toPaddedBytes(wVal2, 8);\n                    if (nWdr > 3) {\n                        require(tx.outputs[4].tokenCategory == 0x);\n                        bytes wLock3 = tx.outputs[4].lockingBytecode;\n                        requireP2PKH(wLock3);\n                        int wVal3 = tx.outputs[4].value;\n                        require(wVal3 >= 1000);\n                        wdrSum = wdrSum + wVal3;\n                        wdrItems = wdrItems + wLock3 + toPaddedBytes(wVal3, 8);\n                        if (nWdr > 4) {\n                            require(tx.outputs[5].tokenCategory == 0x);\n                            bytes wLock4 = tx.outputs[5].lockingBytecode;\n                            requireP2PKH(wLock4);\n                            int wVal4 = tx.outputs[5].value;\n                            require(wVal4 >= 1000);\n                            wdrSum = wdrSum + wVal4;\n                            wdrItems = wdrItems + wLock4 + toPaddedBytes(wVal4, 8);\n                            if (nWdr > 5) {\n                                require(tx.outputs[6].tokenCategory == 0x);\n                                bytes wLock5 = tx.outputs[6].lockingBytecode;\n                                requireP2PKH(wLock5);\n                                int wVal5 = tx.outputs[6].value;\n                                require(wVal5 >= 1000);\n                                wdrSum = wdrSum + wVal5;\n                                wdrItems = wdrItems + wLock5 + toPaddedBytes(wVal5, 8);\n                                trailStart = 7;\n                            } else {\n                                trailStart = 6;\n                            }\n                        } else {\n                            trailStart = 5;\n                        }\n                    } else {\n                        trailStart = 4;\n                    }\n                } else {\n                    trailStart = 3;\n                }\n            } else {\n                trailStart = 2;\n            }\n        }\n\n        // Optional trailing outputs at concrete OUT[trailStart] and OUT[trailStart+1] (<= 9 total).\n        bytes4 oldBatchIdB = toPaddedBytes(oldState.batchId, 4);\n        bytes32 daHash = sha256(daBlob);\n        bytes beaconLock = 0x6a2c424348524c503101 + oldBatchIdB + daHash;\n        require(tx.outputs.length <= 9);\n        if (tx.outputs.length == trailStart + 1) {\n            require(tx.outputs[trailStart].tokenCategory == 0x);\n            if (tx.outputs[trailStart].lockingBytecode == beaconLock) {\n                require(tx.outputs[trailStart].value == 0);\n            } else {\n                requireP2PKH(tx.outputs[trailStart].lockingBytecode);\n            }\n        } else if (tx.outputs.length == trailStart + 2) {\n            require(tx.outputs[trailStart].tokenCategory == 0x);\n            require(tx.outputs[trailStart].lockingBytecode == beaconLock);\n            require(tx.outputs[trailStart].value == 0);\n            int chgIdx = trailStart + 1;\n            require(tx.outputs[chgIdx].tokenCategory == 0x);\n            requireP2PKH(tx.outputs[chgIdx].lockingBytecode);\n        } else {\n            require(tx.outputs.length == trailStart);\n        }\n\n        // Single-pass concatenated ProofTicket digest verification.\n        bytes32 expectedDigest = sha256(\n            0x6263682d726f6c6c75702d7632\n            + vaultCat\n            + oldBatchIdB\n            + oldState.l2StateRoot\n            + newL2Root\n            + newExitRoot\n            + daHash\n            + toPaddedBytes(nDep, 1) + depItems\n            + toPaddedBytes(nForc, 1) + fexItems\n            + toPaddedBytes(nWdr, 1) + wdrItems\n        );\n        require(tx.inputs[1].nftCommitment == expectedDigest);\n\n        // Satoshi conservation (deposits + forced-exit bonds swept in, withdrawals paid out).\n        require(tx.outputs[0].value >= tx.inputs[0].value + depSum + fexSum - wdrSum);\n\n        // Next VaultState transition.\n        VaultState nextState = VaultState({\n            version: 1,\n            mode: 0,\n            batchId: oldState.batchId + 1,\n            l2StateRoot: newL2Root,\n            exitRoot: newExitRoot,\n            reserved: 0x0000,\n            claimedMask: 0,\n            claimedPad: zero31\n        });\n        require(tx.outputs[0].nftCommitment == nextState);\n    }\n\n    // Monotonic ACTIVE -> ESCAPE transition proving an aged (>= 144 blocks) censored ForcedExitQueue UTXO\n    // belonging to a real active L2 account in oldState.exitRoot.\n    function enterEscapeByCensorship(AccountLeaf acct, AccountLeaf peerAcct, bytes32 s0, bytes32 s1) {\n        require(this.activeInputIndex == 0);\n        require(tx.inputs[0].tokenCategory == vaultCat + 0x01);\n        require(tx.inputs[0].tokenAmount == 0);\n        require(tx.outputs[0].lockingBytecode == tx.inputs[0].lockingBytecode);\n        require(tx.outputs[0].tokenCategory == tx.inputs[0].tokenCategory);\n        require(tx.outputs[0].tokenAmount == 0);\n        require(tx.outputs[0].value >= 2000);\n        require(tx.outputs[0].value >= tx.inputs[0].value);\n\n        VaultState oldState = VaultState.unsafe(tx.inputs[0].nftCommitment);\n        require(oldState.version == 1);\n        require(oldState.mode == 0);\n        require(acct.acctId >= 1 && acct.acctId < 8);\n        require(acct.balance >= 1000);\n\n        // Consensus BIP68 relative age >= 144 blocks on IN 1 (blocks 0-block ForcedExitQueue.cancel spoofing).\n        require(tx.version >= 2);\n        require(tx.inputs[1].sequenceNumber >= 144);\n        require(tx.inputs[1].sequenceNumber <= 65535);\n        require(tx.inputs[1].tokenCategory == 0x);\n        require(tx.inputs[1].value >= 200000);\n\n        bytes4 acctIdB = toPaddedBytes(acct.acctId, 4);\n        require(tx.inputs[1].lockingBytecode == new LockingBytecodeP2SH32(hash256(0x04 + acct.exitEpoch + 0x14 + acct.l1ExitPkh + 0x04 + acctIdB + fexSuffix)));\n\n        // Optional IN 2 P2PKH fee input (prevents fee-spike censorship bricking).\n        if (tx.inputs.length == 3) {\n            require(tx.inputs[2].tokenCategory == 0x);\n            requireP2PKH(tx.inputs[2].lockingBytecode);\n        } else {\n            require(tx.inputs.length == 2);\n        }\n\n        // 3-OP_SHA256 Merkle proof against oldState.exitRoot.\n        require(verifyExitMerkle(acct, peerAcct, s0, s1) == oldState.exitRoot);\n\n        // Outputs (<= 3): OUT 0 vault in ESCAPE, optional OUT 1 bond refund to P2PKH(acct.l1ExitPkh), optional OUT 2 change.\n        if (tx.outputs.length == 2) {\n            require(tx.outputs[1].tokenCategory == 0x);\n            require(tx.outputs[1].lockingBytecode == new LockingBytecodeP2PKH(acct.l1ExitPkh));\n        } else if (tx.outputs.length == 3) {\n            require(tx.outputs[1].tokenCategory == 0x);\n            require(tx.outputs[1].lockingBytecode == new LockingBytecodeP2PKH(acct.l1ExitPkh));\n            require(tx.outputs[2].tokenCategory == 0x);\n            requireP2PKH(tx.outputs[2].lockingBytecode);\n        } else {\n            require(tx.outputs.length == 1);\n        }\n\n        require(tx.outputs[0].nftCommitment == oldState.with({ mode: 1 }));\n    }\n\n    // Monotonic ACTIVE -> ESCAPE transition if the sequencer is silent for T_INACTIVITY_ESCAPE = 4,320 blocks (~30d).\n    function enterEscapeByInactivity() {\n        require(this.activeInputIndex == 0);\n        require(tx.inputs[0].tokenCategory == vaultCat + 0x01);\n        require(tx.inputs[0].tokenAmount == 0);\n        require(tx.outputs[0].lockingBytecode == tx.inputs[0].lockingBytecode);\n        require(tx.outputs[0].tokenCategory == tx.inputs[0].tokenCategory);\n        require(tx.outputs[0].tokenAmount == 0);\n        require(tx.outputs[0].value >= 2000);\n        require(tx.outputs[0].value >= tx.inputs[0].value);\n\n        require(tx.version >= 2);\n        require(this.age >= 4320);\n\n        VaultState oldState = VaultState.unsafe(tx.inputs[0].nftCommitment);\n        require(oldState.version == 1);\n        require(oldState.mode == 0);\n\n        require(tx.inputs.length == 2);\n        require(tx.inputs[1].tokenCategory == 0x);\n        requireP2PKH(tx.inputs[1].lockingBytecode);\n\n        if (tx.outputs.length == 2) {\n            require(tx.outputs[1].tokenCategory == 0x);\n            requireP2PKH(tx.outputs[1].lockingBytecode);\n        } else {\n            require(tx.outputs.length == 1);\n        }\n\n        require(tx.outputs[0].nftCommitment == oldState.with({ mode: 1 }));\n    }\n\n    // Permissionless L1 Merkle payout in ESCAPE mode (Accounts 0..7, including sequencer Account 0).\n    // Uses pure QF_LIA branch-selected bitmask so Z3 proves anti-double-claim monotonicity.\n    function escapeWithdraw(AccountLeaf acct, AccountLeaf peerAcct, bytes32 s0, bytes32 s1) {\n        require(this.activeInputIndex == 0);\n        require(tx.inputs[0].tokenCategory == vaultCat + 0x01);\n        require(tx.inputs[0].tokenAmount == 0);\n        require(tx.outputs[0].lockingBytecode == tx.inputs[0].lockingBytecode);\n        require(tx.outputs[0].tokenCategory == tx.inputs[0].tokenCategory);\n        require(tx.outputs[0].tokenAmount == 0);\n        require(tx.outputs[0].value >= 2000);\n\n        VaultState oldState = VaultState.unsafe(tx.inputs[0].nftCommitment);\n        require(oldState.version == 1);\n        require(oldState.mode == 1);\n        require(acct.acctId >= 0 && acct.acctId < 8);\n        int bal = acct.balance;\n        require(bal > 0);\n\n        require(tx.inputs.length == 2);\n        require(tx.inputs[1].tokenCategory == 0x);\n        requireP2PKH(tx.inputs[1].lockingBytecode);\n\n        require(verifyExitMerkle(acct, peerAcct, s0, s1) == oldState.exitRoot);\n\n        // Pure QF_LIA 8-bit claim mask update (bit in {1, 2, 4, 8, 16, 32, 64, 128}).\n        int bit = 1;\n        if (acct.acctId % 2 == 1) { bit = bit * 2; }\n        if ((acct.acctId / 2) % 2 == 1) { bit = bit * 4; }\n        if ((acct.acctId / 4) % 2 == 1) { bit = bit * 16; }\n        require((oldState.claimedMask / bit) % 2 == 0);\n        int nextMask = oldState.claimedMask + bit;\n\n        require(tx.outputs[1].tokenCategory == 0x);\n        require(tx.outputs[1].lockingBytecode == new LockingBytecodeP2PKH(acct.l1ExitPkh));\n        require(tx.outputs[1].value >= bal);\n        require(tx.outputs[0].value >= tx.inputs[0].value - bal);\n        require(tx.outputs[0].value + tx.outputs[1].value >= tx.inputs[0].value);\n\n        if (tx.outputs.length == 3) {\n            require(tx.outputs[2].tokenCategory == 0x);\n            requireP2PKH(tx.outputs[2].lockingBytecode);\n        } else {\n            require(tx.outputs.length == 2);\n        }\n\n        require(tx.outputs[0].nftCommitment == oldState.with({ claimedMask: nextMask }));\n    }\n}\n",
+  "fingerprint": "cf3b78063b951578dbaca62a5032d08a57e67db61644d7ad07fc4c5d2a2d88ed",
+  "debug": {
+    "bytecode": "148201199d537f01147f777c0376a914880288ac8800893f5379547f7501007e817652976401005567010054687a7e547a7ea8785296529764517c7e537a6751547a7e7c687ea87c5496529764517c67517b687e7c7ea85189c0009d76517e00ce8800d0009d00cd00c78800d100ce8800d3009d00cc02d007a26900cf517f755188557a76009c637500cf517f77517f7c010088547f01407f527f7c02000088517f7c0100881f00000000000000000000000000000000000000000000000000000000000000887c01007e817604ffffff7f9f6959798277020004a1695a7a760055a5695b790053a5695c790057a569760118955e7982779d5e7982775c79011c959d02aa20567a7e01877e51c788547a51ce8851d0009d000052537900a0636d755b7a01187f78547f7801007e815158a56952ce008852c60210276ea26902aa20011454797e547e55797e5c797eaa7e01877e52c788785880547a547a7e787e567951a063547a01187f78547f7801007e815158a56953ce008853c6765879a26902aa20011453797e547e54797e60797eaa7e01877e53c788587a78937c5880567a547a7e537a7e787e587952a063757b01187f78547f7801007e815158a56954ce008854c6765a79a26902aa200114537a7e547e537a7e5f797eaa7e01877e54c788547a7893587a577a7e567a7e557a7e547a7e7b58807e547953a0637b01187f78547f7801007e815158a56955ce008855c676587aa26902aa200114537a7e547e537a7e5b797eaa7e01877e55c788547a7893547a547a7e7b58807e5667537a755568676b75726d726d6c5468677777537a7553685e7a5e7a5e7a5e7a5e7a5e7a5e7a5e7a5e7a5e7a5e7a5d7a5d7a5d7a685e7a8277009d00005e7900a0636d76ce008876c603400d036ea269607a011c7f78547f01147f02aa20547b7e01147e7b7e547e7b7e5e797eaa7e01877e5579c7887c537958807e607951a06354798b76ce008876c676557aa269537a011c7f78547f01147f567ac702aa2054537a7e01147e537a7e547e537a7e60797eaa7e01877e88537a7b7e527958807e547a5293547a547a93677b75537a8b537a68607a607a607a607a607a607a607a607a607a607a607a607a607a5e7a5e7a5f7a686b5f7a8277009d587a597a6d788bc39c6378ce00887cc7008a677cc39d680000515e7900a0636d7551d1008851cd76008a51cc02e8036ea2697b527958807e5e7951a06352d1008852cd76008a52cc765479a269547a7893727e7b58807e5e7952a06353d1008853cd76008a53cc765579a269537a7893727e7b58807e5e7953a06354d1008854cd76008a54cc765579a269537a7893727e7b58807e5e7954a06355d1008855cd76008a55cc765579a269537a7893727e7b58807e5e7955a06356d1008856cd76008a56cc76557aa269537a7893727e7b58807e57677b755668677b755568677b755468677b7553686777526868577954800a6a2c424348524c503101787e5e79a87ec459a16952798b76c49c63757b76d1008876cd7b8763cc009d67cd008a686753795293c49c63537a76d100887b78cd88cc009d76d10088cd008a676d7cc49d68680d6263682d726f6c6c75702d76325a7a7e7c7e587a01207f757e5879820120887e5979820120887e5a7aa87e567a51807e547a7e587a51807e6c7e587a51807e7c7ea851cf887b00c6937b937c9400cca1698b5580547f0100880201007c7e7c7e7c7e22000000000000000000000000000000000000000000000000000000000000000000007e00d287677777777751ce008876539c636d00cf76517f77517f7c5188527982012488547f7c01007e8176589f697c01187f01007e817600a069c3529d51c7008a537a01247f7701207f567a577a82012488587a82012088597a82012088518a7b885154795297519c63755268547952965297519c63549568547a54965297519c636095687c537f7c527f7701007e81765379965297009d51d100880376a914557a547f777e0288ac7e51cd8851cc765579a26900cc00c66e587a94a2697c7b93a169c4539c6352d1008852cd008a67c4529d687b935280517f0100887b01487f757c7e7c7e00d2876700cc00c6a26900cf517f77517f75010088c252a26976519c63757882012488547f7c01007e81765158a5697c547f01147f01007e8102e803a26951cb76029000a26903ffff00a16951c603400d03a26902aa2054537a7e01147e52797e547e537a54807e537a7eaa7e01877e51c788c3539c6352ce008852c7008a67c3529d6800cf527f777b537a82012488547a82012088557a82012088518a7801447f7501247f7788c4529c6351d100880376a9147b7e0288ac7e51cd8867c4539c6351d100880376a9147b7e0288ac7e51cd8852d1008852cd008a67c4519d7768680201017c7e00d28767529d7502e010b275c3529d51c7008ac4529c6351d1008851cd008a67c4519d6800d202010100cf527f777e87686868",
+    "sourceMap": "22::26:1;;::::1;29::49::0;;::::1;73:16:73:37:0;:41::42;:8::44:1;74:46:74:61;:57:::0;:46:::1;73:41:73:42:0;74:16:74::1;:8::63;73:41:73:42:0;75:16:75:40:1;73:41:73:42:0;75:8:75:47:1;73:41:73:42:0;76:16:76:45:1;73:41:73:42:0;76:49:76:77:1;:8::79;73:41:73:42:0;77:16:77:43:1;73:41:73:42:0;74:16:74::1;77:8:77:75;73:41:73:42:0;78:16:78:41:1;73:41:73:42:0;78:8:78:48:1;73:41:73:42:0;79:16:79:35:1;:39::43:0;:16:::1;:8::45;73:41:73:42:0;81:48:81:74:1;83:16:83:32:0;:::37:1;;74:57:74:61:0;83:8:83:39:1;63:4:328:5:0;;;;;;;73:41:73:42;81:48:81:74:1;83:16:83:32:0;63:4:328:5;;83:16:83:32;63:4:328:5;84:16:84:34:1;83::83:32:0;84:8:84:36:1;91:37:91:38:0;63:4:328:5;81:30:81:75:1;63:4:328:5:0;84:16:84:29;63:4:328:5;85:16:85:43:1;:37:::0;:8::45:1;83:16:83:32:0;63:4:328:5;86:16:86:41:1;83::83:32:0;86:8:86:43:1;82:25:82:89:0;87:8:87:47:1;88:16:88:32;83::83::0;88::88::1;;:::45;:35:::0;:16:::1;:8::47;90:16:90:29;;;;:33::37:0;:16:::1;:8::39;63:4:328:5:0;;91:16:91:38:1;73:41:73:42:0;145:42:145:43;91:16:91:38:1;:8::40;92:16:92;;73:41:73:42:0;123:34:123:35;92:16:92:40:1;:8::42;93:16:93:38;;73:41:73:42:0;257:45:257:46;93:16:93:38:1;:8::40;94:34:94:43;:::36:0;:::43:1;:16::30;;;;:8::45;95:16:95:30;;;;:34::44;;:::36:0;:::44:1;:8::46;98:48:98:89;;;;;;83:16:83:32:0;98::98:44:1;:8::91;99:16:99:57;;83::83:32:0;99::99:42:1;:8::59;83:16:83:32:0;100::100:40:1;73:41:73:42:0;100:8:100:47:1;73:41:73:42:0;104:25:104:27;84:16:84:29;107:12:107:20:1;;73:41:73:42:0;107:12:107:20:1;:22:161:9:0;63:4:328:5;;;;94:34:94:36;63:4:328:5;;91:37:91:38;63:4:328:5;110:27:110:40:1;83:16:83:32:0;110:27:110:40:1;:23::41;83:16:83:32:0;111:40:111:41;:20:::1;:12::43;84:16:84:29:0;112:20:112:46:1;104:25:104:27:0;112:12:112:54:1;84:16:84:29:0;113:24:113:42:1;114:29:114:34:0;:20:::1;;:12::36;115:52:115:132;:86::90:0;:::98:1;;;:101::105:0;:86:::1;:::114;;;:::130;;;:78::131;:52::132;;;84:16:84:29:0;115:20:115:48:1;:12::134;117:51:117:74;111:40:111:41:0;117:51:117:74:1;:23::48;;;;;:::74;;118:16:118:24;;83::83:32:0;118::118:24:1;:26:158:13:0;63:4:328:5;;94:34:94:36;63:4:328:5;;91:37:91:38;63:4:328:5;121:31:121:44:1;83:16:83:32:0;121:31:121:44:1;:27::45;83:16:83:32:0;111:40:111:41;122:24:122:45:1;:16::47;123:34:123:35:0;:24::50:1;104:25:104:27:0;123:16:123:58:1;:34::35:0;124:28:124:46:1;125:24:125:38;;;;:16::40;126:56:126:136;115:86:115:90:0;126:90:126:102:1;;;115:101:115:105:0;126:90:126:109:1;:::118;;;:::134;;;:82::135;:56::136;;;123:34:123:35:0;126:24:126:52:1;:16::138;127:25:127:39;;;;128:55:128:78;111:40:111:41:0;128:55:128:78:1;:27::44;;;;;:::52;;;:::78;;129:20:129:28;;84:16:84:29:0;129:20:129:28:1;:30:155:17:0;63:4:328:5;;94:34:94:36;63:4:328:5;;91:37:91:38;63:4:328:5;132:35:132:48:1;83:16:83:32:0;132:35:132:48:1;:31::49;83:16:83:32:0;111:40:111:41;133:28:133:49:1;:20::51;91:37:91:38:0;134:28:134:54:1;104:25:104:27:0;134:20:134:62:1;91:37:91:38:0;135:32:135:50:1;136:28:136:42;;;;:20::44;137:60:137:140;115:86:115:90:0;137:94:137:106:1;;;115:101:115:105:0;137:94:137:113:1;:::122;;;:::138;;;:86::139;:60::140;;;91:37:91:38:0;137:28:137:56:1;:20::142;138:29:138:43;;;;150:35:150:86;;;;;;;;;;;;;;139:59:139:82;111:40:111:41:0;139:59:139:82:1;150:35:150:86;140:24:140:32;;123:34:123:35:0;140:24:140:32:1;:34:152:21:0;63:4:328:5;94:34:94:36;63:4:328:5;;91:37:91:38;63:4:328:5;143:39:143:52:1;83:16:83:32:0;143:39:143:52:1;:35::53;83:16:83:32:0;111:40:111:41;144:32:144:53:1;:24::55;145:42:145:43:0;:32::58:1;104:25:104:27:0;145:24:145:66:1;:42::43:0;146:36:146:54:1;147:32:147:46;;;;:24::48;148:64:148:144;115:86:115:90:0;148:98:148:110:1;;;115:101:115:105:0;148:98:148:117:1;:::126;;;:::142;;;:90::143;:64::144;;;145:42:145:43:0;148:32:148:60:1;:24::146;149:33:149:47;;;;150:35:150:86;;;;;:63;111:40:111:41:0;150:63:150:86:1;:35;88:16:88:32:0;152:27:154:21;63:4:328:5;;;145:42:145:43;152:27:154:21:1;155:23:157:17:0;63:4:328:5;;;;;;;91:37:91:38;155:23:157:17:1;158:19:160:13:0;63:4:328:5;;;;;123:34:123:35;158:19:160:13:1;63:4:328:5:0;;;;;;;;;;;;;;;;;;;;;;;;;;;;107:22:161:9:1;162:16:162:29;;;;73:41:73:42:0;162:8:162:36:1;73:41:73:42:0;104:25:104:27;169:12:169:21:1;;73:41:73:42:0;169:12:169:21:1;:23:194:9:0;63:4:328:5;173:20:173:51:1;;104:25:104:27:0;173:12:173:59:1;174:24:174:47;;175:29:175:35:0;:20:::1;;:12::37;63:4:328:5:0;;95:34:95:36;63:4:328:5;;91:37:91:38;63:4:328:5;172:54:172:56;63:4:328:5;176:57:176:150:1;115:101:115:105:0;176:91:176::1;;115:86:115:90:0;176:91:176:112:1;:::120;;115:101:115:105:0;176:91:176:127:1;:::136;;:::148;;;:83::149;:57::150;;;:20::53;;;:12::152;189:27:189:88;178:61:178:84;;111:40:111:41:0;178:61:178:84:1;189:27:189:88;179:16:179:25;;83::83:32:0;179::179:25:1;:27:191:13:0;183:28:183:38:1;;83:16;184:24:184:54;;104:25:104:27:0;184:16:184:62:1;185:28:185:50;;186:24:186:39;;;;:16::41;63:4:328:5:0;;95:34:95:36;63:4:328:5;;91:37:91:38;63:4:328:5;172:54:172:56;63:4:328:5;187:24:187:56:1;;;:60::153;115:101:115:105:0;187:94:187:108:1;;;115:86:115:90:0;187:94:187:115:1;:::123;;;115:101:115:105:0;187:94:187:130:1;:::139;;;:::151;;;:86::152;:60::153;;;:16::155;189:27:189:88;;;;:65;;111:40:111:41:0;189:65:189:88:1;:27;190:25:190:35;;84:16:84:29:0;190:25:190:35:1;188::188:39;;;;;191:19:193:13:0;63:4:328:5;;183:28:183:38:1;;83:16;63:4:328:5:0;;191:19:193:13:1;63:4:328:5:0;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;169:23:194:9:1;63:4:328:5:0;195:16:195:29:1;;;;73:41:73:42:0;195:8:195:36:1;63:4:328:5:0;;;;;198:32:198:42:1;83:16;198:12::28:0;:::42:1;:44:201:9:0;199:20:199:51:1;;104:25:104:27:0;199:12:199:59:1;200:25:200:58;;:12::60;;201:15:203:9:0;202:20:202:46:1;198:12:198:28:0;202::202:48:1;201:15:203:9;73:41:73:42:0;104:25:104:27;83:16:83:32;209:12:209:20:1;;73:41:73:42:0;209:12:209:20:1;:22:273:9:0;63:4:328:5;;83:16:83:32;210:20:210:47:1;104:25:104:27:0;210:12:210:55:1;83:16:83:32:0;211:27:211:56:1;212:12:212:33;;;83:16:83:32:0;213:24:213:43:1;214:29:214:33:0;:20:::1;;:12::35;216:23:216:66;:43;;111:40:111:41:0;216:43:216:66:1;:23;217:16:217:24;;83::83:32:0;217::217:24:1;:26:270:13:0;84:16:84:29;218:24:218:51:1;104:25:104:27:0;218:16:218:59:1;84::84:29:0;219:31:219:60:1;220:16:220:37;;;84::84:29:0;221:28:221:47:1;222:24:222:37;;;;:16::39;223:25:223;;;;224:27:224:44;;:47::70;111:40:111:41:0;224:47:224:70:1;:27;225:20:225:28;;84:16:84:29:0;225:20:225:28:1;:30:267:17:0;123:34:123:35;226:28:226:55:1;104:25:104:27:0;226:20:226:63:1;123:34:123:35:0;227:35:227:64:1;228:20:228:41;;;123:34:123:35:0;229:32:229:51:1;230:28:230:41;;;;:20::43;231:29:231;;;;232:31:232:48;;:51::74;111:40:111:41:0;232:51:232:74:1;:31;233:24:233:32;;123:34:123:35:0;233:24:233:32:1;:34:264:21:0;91:37:91:38;234:32:234:59:1;104:25:104:27:0;234:24:234:67:1;91:37:91:38:0;235:39:235:68:1;236:24:236:45;;;91:37:91:38:0;237:36:237:55:1;238:32:238:45;;;;:24::47;239:33:239;;;;240:35:240:52;;:55::78;111:40:111:41:0;240:55:240:78:1;:35;241:28:241:36;;91:37:91:38:0;241:28:241:36:1;:38:261:25:0;145:42:145:43;242:36:242:63:1;104:25:104:27:0;242:28:242:71:1;145:42:145:43:0;243:43:243:72:1;244:28:244:49;;;145:42:145:43:0;245:40:245:59:1;246:36:246:49;;;;:28::51;247:37:247;;;;248:39:248:56;;:59::82;111:40:111:41:0;248:59:248:82:1;:39;249:32:249:40;;145:42:145:43:0;249:32:249:40:1;:42:258:29:0;88:16:88:32;250:40:250:67:1;104:25:104:27:0;250:32:250:75:1;88:16:88:32:0;251:47:251:76:1;252:32:252:53;;;88:16:88:32:0;253:44:253:63:1;254:40:254:53;;;;:32::55;255:41:255;;;;256:43:256:60;;:63::86;111:40:111:41:0;256:63:256:86:1;:43;257:45:257:46:0;258:35:260:29;63:4:328:5;;88:16:88:32;258:35:260:29:1;261:31:263:25:0;63:4:328:5;;145:42:145:43;261:31:263:25:1;264:27:266:21:0;63:4:328:5;;91:37:91:38;264:27:266:21:1;267:23:269:17:0;63:4:328:5;;123:34:123:35;267:23:269:17:1;270:19:272:13:0;63:4:328:5;84:16:84:29;270:19:272:13:1;209:22:273:9;276:29:276:63;;91:37:91:38:0;276:29:276:63:1;278:27:278:49:0;:::63:1;;277:25:277:39;;;278:27:278:72;279:16:279:33:0;:37::38;:16:::1;:8::40;280:33:280:47;;83:16;280:12;279:16:279:33:0;280:12:280:47:1;:49:287:9:0;63:4:328:5;;281:20:281:56:1;;104:25:104:27:0;281:12:281:64:1;282:16:282:54;;:::68;;:70:284:13:0;283:24:283:52:1;73:41:73:42:0;283:16:283:59:1;284:19:286:13:0;282:16:282:54:1;285::285:69;;284:19:286:13;287:15:296:9:0;:40:287:54:1;;84:16:84:29:0;287:40:287:54:1;279:16:279:33:0;287:19:287:54:1;:56:294:9:0;63:4:328:5;;281:20:281:56:1;;104:25:104:27:0;281:20:288:64:1;282:16:282:68;:::54;;::289:74;283:24:283:52;73:41:73:42:0;283:24:290:55:1;292:20:292:52;;104:25:104:27:0;292:12:292:60:1;293:25:293:59;:12::61;;294:15:296:9:0;63:4:328:5;295:20:295:51:1;279:16:279:33:0;295:12:295:53:1;294:15:296:9;287;300:12:300:40:0;::301:22:1;;;::302:25;;::303:34;;81:30:81:75;300:12:303:34;;;::304:23;;64:8:64:25:0;;;300:12:304:23:1;::305:25;;65:8:65:27:0;;;300:12:305:25:1;277:25:277:39;;;300:12:306:20;307:14:307:36;;83:16:83:32:0;307:14:307:36:1;300:12;:::47;;;308:14:308:37;;83:16:83:32:0;308:14:308:37:1;300:12;:::48;;309:14:309:36;;83:16:83:32:0;309:14:309:36:1;300:12;:::47;;299:33:310:9;83:16:83:32:0;311::311:42:1;:8::62;314:39:314:66;73:41:73:42:0;314:39:314:57:1;:::66;:::75;;:::84;;73:41:73:42:0;79:16:79:35:1;314::314:84;:8::86;83:16:320:41;145:42:145:43:0;320:12:320:41:1;91:37:91:38:0;63:4:328:5;83:16:83:32;320:12:320:41:1;318::318:22;317:31:326:10;;;;;;;;73:41:73:42:0;327:16:327:43:1;:8::58;63:4:328:5;55::55:20:0;56::56:23;57::57:26;58::58:23;343:16:343:32;352::352:42:1;:46::48:0;:8::50:1;419:4:463:5:0;;;;;420:41:420:42;428:48:428:74:1;419:4:463:5:0;429:16:429:32;419:4:463:5;;429:16:429:32;419:4:463:5;430:16:430:34:1;421:57:421:61:0;430:8:430:36:1;419:4:463:5:0;;:28:419:44;;;431:16:431:27;419:4:463:5;431:16:431:27:1;429::429:32:0;431::431:27:1;;:36::51;:50:::0;:36:::1;:8::53;419:4:463:5:0;:28:419:44;:4:463:5;429:16:429:32;432:18:432:30:1;;433:16:433:23;420:41:420:42:0;433:16:433:23:1;:8::25;435:16:435:32:0;430::430:29;435:8:435:39:1;429:16:429:32:0;437:21:437:49:1;:8::51;;419:4:463:5:0;;428:30:428:75:1;419:4:463:5:0;;428:30:428:75:1;419:4:463:5:0;439:16:439:56:1;;;;419:46:419:66:0;;;439:16:439:56:1;;419:68:419:78:0;;;439:16:439:56:1;;419:80:419:90:0;;;439:16:439:56:1;;:::77;:8::79;429:16:429:32:0;443:12:443:27:1;;430:16:430:29:0;443:12:443:27:1;429:16:429:32:0;443:12:443::1;:34::52:0;419:4:463:5;430:16:430:29;443:34:443:52:1;444:13:444:28;;430:16:430:29:0;444:13:444:28:1;430:16:430:29:0;444:12:444:33:1;429:16:429:32:0;444:12:444:38:1;:40::58:0;431:16:431:27;444:48:444:55:1;:40::58;445:13:445:28;;431:16:431:27:0;445:13:445:28:1;430:16:430:29:0;445:12:445:33:1;429:16:429:32:0;445:12:445:38:1;:40::59:0;:54::56;:48:::1;:40::59;419:4:463:5:0;455:33:455:34;419:4:463:5;446:17:446:37:1;430:16:430:29:0;446:17:446:37:1;;429:16:429:32:0;446:17:446:37:1;;:::43;;;;430:16:430:29:0;446::446:48:1;420:41:420:42:0;446:8:446:55:1;429:16:429:32:0;449::449:43:1;436:46:436:48:0;449:8:449:51:1;450:49:450:89;;;431:16:431:27:0;450:49:450:89:1;;;;;429:16:429:32:0;450::450:45:1;:8::91;429:16:429:32:0;451::451:35:1;:::42;;;;:8::44;420:41:420:42:0;426:16:426:35:1;420:41:420:42:0;452:39:452:57:1;:16::63;:39;;;:16;:8::65;453:16:453:57;;;:::79;:8::81;455:12:455:29:0;:33::34;:12:::1;:36:458:9:0;430:16:430:29;456:20:456:47:1;436:46:436:48:0;456:12:456:55:1;430:16:430:29:0;457:25:457:54:1;:12::56;;458:15:460:9:0;455:12:455:29;430:16:430;459:12:459:44:1;458:15:460:9;447:23:447:49;;430:16:430:29:0;462:63:462:84:1;429:16:429:32:0;419:4:463:5;429:16:429:32;462:63:462:84:1;:47::87;446:17:446:37:0;462:47:462:87:1;;;;;;420:41:420:42:0;462:16:462:43:1;:8::89;419:4:463:5;333:41:333:42:0;339:16:339:35:1;333:41:333:42:0;340:39:340:57:1;:16;:8::59;333:41:333:42:0;342:48:342:74:1;343:16:343:32:0;344::344:34:1;;343::343:32:0;344::344:34:1;;343::343:32:0;344:8:344:36:1;349:16:349:26:0;344::344:29;349::349:31:1;:8::33;332:4:383:5:0;;;;;;:37:332:53;;;345:16:345:27;332:4:383:5;345:16:345:27:1;343::343:32:0;345::345:27:1;;:::51;343::343:32:0;345:50:345:51;:16:::1;:8::53;332:4:383:5:0;345:16:345:27;332:4:383:5;:37:332:53;:4:383:5;343:16:343:32;346::346:28:1;;:32::36:0;:16:::1;:8::38;343:16:343:32:0;350::350:43:1;:::50;:47:::0;:16:::1;:8::52;351:47:351::0;:16:::1;:8::54;343:16:343:32:0;353::353:34:1;:38::44:0;:16:::1;:8::46;356:48:356:158;:82::86:0;:::103:1;;;:106::110:0;:82:::1;:::127;;;:::86:0;:::134:1;355:25:355:54;;345:16:345:27:0;355:25:355:54:1;356:82:356:144;:::156;;;:74::157;:48::158;;;343:16:343:32:0;356::356:44:1;:8::160;359:12:359:28:0;:32::33;:12:::1;:35:362:9:0;344:16:344:29;360:20:360:46:1;352:46:352:48:0;360:12:360:54:1;344:16:344:29:0;361:25:361:53:1;:12::55;;362:15:364:9:0;359:12:359:28;344:16:344:29;363:12:363:43:1;362:15:364:9;333:41:333:42:0;342:48:342:74:1;344:16:344:29:0;332:4:383:5;;367:16:367:56:1;;;332:55:332:75:0;;;367:16:367:56:1;;332:77:332:87:0;;;367:16:367:56:1;;332:89:332:99:0;;;367:16:367:56:1;;:::77;342:30:342:75;367:16:367:77;;342:30:342:75;367:16:367:77;;:8::79;370:12:370:29:0;344:16:344;370:12:370:34:1;:36:373:9:0;343:16:343:32;371:20:371:47:1;352:46:352:48:0;371:12:371:55:1;372:53:372:93;;;;;343:16:343:32:0;372:20:372:49:1;:12::95;373:15:380:9:0;370:12:370:29;359:32:359:33;373:19:373:41:1;:43:378:9:0;343:16:343:32;371:20:371:47:1;352:46:352:48:0;371:20:374:55:1;372:53:372:93;;;;;343:16:343:32:0;372:20:372:49:1;::375:95;344:16:344:29:0;376:20:376:47:1;352:46:352:48:0;376:12:376:55:1;344:16:344:29:0;377:25:377:54:1;:12::56;;378:15:380:9:0;370:12:370:29;343:16:343:32;379:12:379:44:1;332:4:383:5:0;378:15:380:9:1;373;382:47:382:73;;;333:41:333:42:0;382:16:382:43:1;:8::75;332:4:383:5;386::415::0;;;397:28:397:32;:8::34:1;;403:16:403:32:0;396:30:396:31;403:8:403:39:1;400:16:400:32:0;405:21:405:49:1;:8::51;;407:12:407:29:0;396:30:396:31;407:12:407:34:1;:36:410:9:0;400:16:400:32;408:20:408:47:1;404:46:404:48:0;408:12:408:55:1;400:16:400:32:0;409:25:409:54:1;:12::56;;410:15:412:9:0;407:12:407:29;400:16:400:32;411:12:411:44:1;410:15:412:9;387:41:387:42:0;414:16:414:43:1;:47::73;387:41:387:42:0;399:48:399:74:1;400:16:414:73;;;414:47;:8::75;54:0:464:1;;",
+    "logs": [],
+    "requires": [
+      { "ip": 13, "line": 73 },
+      { "ip": 19, "line": 74 },
+      { "ip": 23, "line": 75 },
+      { "ip": 28, "line": 76 },
+      { "ip": 33, "line": 77 },
+      { "ip": 37, "line": 78 },
+      { "ip": 42, "line": 79 },
+      { "ip": 49, "line": 83 },
+      { "ip": 66, "line": 84 },
+      { "ip": 75, "line": 85 },
+      { "ip": 80, "line": 86 },
+      { "ip": 82, "line": 87 },
+      { "ip": 90, "line": 88 },
+      { "ip": 97, "line": 90 },
+      { "ip": 104, "line": 91 },
+      { "ip": 110, "line": 92 },
+      { "ip": 116, "line": 93 },
+      { "ip": 124, "line": 94 },
+      { "ip": 133, "line": 95 },
+      { "ip": 142, "line": 98 },
+      { "ip": 147, "line": 99 },
+      { "ip": 151, "line": 100 },
+      { "ip": 176, "line": 111 },
+      { "ip": 180, "line": 112 },
+      { "ip": 186, "line": 114 },
+      { "ip": 206, "line": 115 },
+      { "ip": 236, "line": 122 },
+      { "ip": 240, "line": 123 },
+      { "ip": 247, "line": 125 },
+      { "ip": 267, "line": 126 },
+      { "ip": 304, "line": 133 },
+      { "ip": 308, "line": 134 },
+      { "ip": 315, "line": 136 },
+      { "ip": 335, "line": 137 },
+      { "ip": 376, "line": 144 },
+      { "ip": 380, "line": 145 },
+      { "ip": 387, "line": 147 },
+      { "ip": 407, "line": 148 },
+      { "ip": 480, "line": 162 },
+      { "ip": 492, "line": 173 },
+      { "ip": 498, "line": 175 },
+      { "ip": 530, "line": 176 },
+      { "ip": 548, "line": 184 },
+      { "ip": 555, "line": 186 },
+      { "ip": 590, "line": 187 },
+      { "ip": 657, "line": 195 },
+      { "ip": 671, "line": 199 },
+      { "ip": 679, "line": 202 },
+      { "ip": 694, "line": 210 },
+      { "ip": 705, "line": 214 },
+      { "ip": 720, "line": 218 },
+      { "ip": 732, "line": 222 },
+      { "ip": 751, "line": 226 },
+      { "ip": 763, "line": 230 },
+      { "ip": 782, "line": 234 },
+      { "ip": 794, "line": 238 },
+      { "ip": 813, "line": 242 },
+      { "ip": 825, "line": 246 },
+      { "ip": 844, "line": 250 },
+      { "ip": 856, "line": 254 },
+      { "ip": 907, "line": 279 },
+      { "ip": 920, "line": 281 },
+      { "ip": 928, "line": 283 },
+      { "ip": 947, "line": 288 },
+      { "ip": 951, "line": 289 },
+      { "ip": 954, "line": 290 },
+      { "ip": 958, "line": 292 },
+      { "ip": 966, "line": 295 },
+      { "ip": 1022, "line": 311 },
+      { "ip": 1034, "line": 314 },
+      { "ip": 1041, "line": 320, "message": "Field 'batchId' out of range for uint32" },
+      { "ip": 1054, "line": 327 },
+      { "ip": 1062, "line": 352 },
+      { "ip": 1078, "line": 430 },
+      { "ip": 1093, "line": 431 },
+      { "ip": 1103, "line": 433 },
+      { "ip": 1106, "line": 435 },
+      { "ip": 1138, "line": 439 },
+      { "ip": 1191, "line": 446 },
+      { "ip": 1195, "line": 449 },
+      { "ip": 1207, "line": 450 },
+      { "ip": 1214, "line": 451 },
+      { "ip": 1224, "line": 452 },
+      { "ip": 1229, "line": 453 },
+      { "ip": 1237, "line": 456 },
+      { "ip": 1245, "line": 459 },
+      { "ip": 1254, "line": 462, "message": "Field 'claimedMask' out of range for uint8" },
+      { "ip": 1266, "line": 462 },
+      { "ip": 1272, "line": 340 },
+      { "ip": 1282, "line": 344 },
+      { "ip": 1286, "line": 349 },
+      { "ip": 1306, "line": 345 },
+      { "ip": 1317, "line": 346 },
+      { "ip": 1323, "line": 350 },
+      { "ip": 1326, "line": 351 },
+      { "ip": 1331, "line": 353 },
+      { "ip": 1358, "line": 356 },
+      { "ip": 1366, "line": 360 },
+      { "ip": 1374, "line": 363 },
+      { "ip": 1406, "line": 367 },
+      { "ip": 1414, "line": 371 },
+      { "ip": 1422, "line": 372 },
+      { "ip": 1431, "line": 374 },
+      { "ip": 1439, "line": 375 },
+      { "ip": 1443, "line": 376 },
+      { "ip": 1451, "line": 379 },
+      { "ip": 1461, "line": 382 },
+      { "ip": 1466, "line": 397 },
+      { "ip": 1470, "line": 403 },
+      { "ip": 1482, "line": 408 },
+      { "ip": 1490, "line": 411 },
+      { "ip": 1502, "line": 414 }
+    ],
+    "sourceTags": "978:980:pv;984:986:pv;1076:1078:pv;1117:1119:pv;1122:1124:pv;1127:1129:pv;1288:1290:pv;1379:1381:pv;1384:1386:pv;1389:1391:pv",
+    "functions": [
+      {
+        "id": 0,
+        "name": "requireP2PKH",
+        "inputs": [
+          { "name": "lock", "type": "bytes" }
+        ],
+        "bytecode": "8201199d537f01147f777c0376a914880288ac88",
+        "sourceMap": "23:12:23:23:1;:27::29:0;:4::31:1;24:23:24:24:0;22:0:26:1;:22:22:32;:0:26:1;;24:12:24:40:1;:32:::0;:4::42:1;25:33:25:39:0;:4::41:1",
+        "logs": [],
+        "requires": [
+          { "ip": 2, "line": 23 },
+          { "ip": 10, "line": 24 },
+          { "ip": 12, "line": 25 }
+        ]
+      },
+      {
+        "id": 1,
+        "name": "verifyExitMerkle",
+        "inputs": [
+          { "name": "acct", "type": "bytes36", "struct": "AccountLeaf" },
+          { "name": "peerAcct", "type": "bytes36", "struct": "AccountLeaf" },
+          { "name": "s0", "type": "bytes32" },
+          { "name": "s1", "type": "bytes32" }
+        ],
+        "bytecode": "5379547f7501007e817652976401005567010054687a7e547a7ea8785296529764517c7e537a6751547a7e7c687ea87c5496529764517c67517b687e7c7ea8",
+        "sourceMap": "31:8:31:19:1;;::::0;::::1;;::::0;::::1;;:::23;:22:::0;:8:::1;::33:5:0;::31:19;32:20:32:31:1;33:11:35:5:0;31:8:31:19;34:20:34:35:1;33:11:35:5;34:20:34:35;;:::42;;;:13::43;37:9:37:24;31:22:31:23:0;37:9:37:24:1;31:22:31:23:0;37:8:37:29:1;::39:5:0;38:20:38:24;:::29:1;;:::34;;39:11:41:5:0;38:20:38:24;40::40:29:1;;;:::34;39:11:41:5;40:20:40:34;:13::35;43:9:43:24;31:8:31:19:0;43:9:43:24:1;31:22:31:23:0;43:8:43:29:1;::45:5:0;38:20:38:24;44:22:44:31:1;45:11:47:5:0;38:20:38:24;46:22:46:31:1;45:11:47:5;46:22:46:31;:::36;;:15::37",
+        "logs": [],
+        "requires": []
+      }
+    ],
+    "proofObligations": [
+      {
+        "ip": 45,
+        "stackIndex": 0,
+        "struct": "VaultState",
+        "kind": "exactLength",
+        "bytes": 104,
+        "line": 81,
+        "column": 30
+      },
+      {
+        "ip": 59,
+        "stackIndex": 0,
+        "struct": "VaultState",
+        "kind": "exactLength",
+        "bytes": 104,
+        "line": 81,
+        "column": 30
+      },
+      {
+        "ip": 1070,
+        "stackIndex": 0,
+        "struct": "VaultState",
+        "kind": "exactLength",
+        "bytes": 104,
+        "line": 428,
+        "column": 30
+      },
+      {
+        "ip": 1275,
+        "stackIndex": 0,
+        "struct": "VaultState",
+        "kind": "exactLength",
+        "bytes": 104,
+        "line": 342,
+        "column": 30
+      },
+      {
+        "ip": 1378,
+        "stackIndex": 0,
+        "struct": "VaultState",
+        "kind": "exactLength",
+        "bytes": 104,
+        "line": 342,
+        "column": 30
+      },
+      {
+        "ip": 1497,
+        "stackIndex": 0,
+        "struct": "VaultState",
+        "kind": "exactLength",
+        "bytes": 104,
+        "line": 399,
+        "column": 30
+      }
+    ]
+  },
+  "compiler": {
+    "name": "cashc",
+    "version": "0.14.1",
+    "options": {
+      "enforceFunctionParameterTypes": true,
+      "enforceLocktimeGuard": true
+    }
+  },
+  "updatedAt": "2026-12-30T15:50:25.908Z"
+}

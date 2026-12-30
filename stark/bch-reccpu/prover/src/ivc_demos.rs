@@ -386,33 +386,76 @@ pub fn build_spv_header_chain_io(ctx_u64: [u64; 4]) -> (Vec<u32>, Vec<u32>, [u32
     (pub_in, wit, expected_out)
 }
 
+/// Read a binary witness file of little-endian `u32` words.
+pub fn load_witness_u32_le(path: &std::path::Path) -> Result<Vec<u32>, String> {
+    let raw = std::fs::read(path)
+        .map_err(|e| format!("failed to read witness {}: {}", path.display(), e))?;
+    if raw.len() % 4 != 0 {
+        return Err(format!(
+            "witness file {} length {} is not a multiple of 4 bytes",
+            path.display(),
+            raw.len()
+        ));
+    }
+    let mut out = Vec::with_capacity(raw.len() / 4);
+    for chunk in raw.chunks_exact(4) {
+        out.push(u32::from_le_bytes([chunk[0], chunk[1], chunk[2], chunk[3]]));
+    }
+    Ok(out)
+}
+
+/// Resolve & load a multi-chunk IVC Rust guest ELF + its witness & public inputs for live `ctx_u64`.
+/// Supports optional `--elf <path>` and `--witness <path>` overrides (used by `rust_rollup_bridge`).
+/// Returns `(elf, pub_inputs, priv_witness, expected_pub_out_opt, default_k)`.
+pub fn load_ivc_guest_with_overrides(
+    program: &str,
+    ctx_u64: [u64; 4],
+    elf_override: Option<&std::path::Path>,
+    witness_override: Option<&std::path::Path>,
+) -> Result<(ElfImage, Vec<u32>, Vec<u32>, Option<[u32; 8]>, usize), String> {
+    let guests_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../guests-rs/build");
+    let read_elf = |default_name: &str| -> Result<ElfImage, String> {
+        let elf_path = elf_override
+            .map(PathBuf::from)
+            .unwrap_or_else(|| guests_dir.join(default_name));
+        let bytes = std::fs::read(&elf_path)
+            .map_err(|e| format!("failed to read {}: {}", elf_path.display(), e))?;
+        ElfImage::parse(&bytes)
+    };
+    match program {
+        "rust_rollup_pq_32tx" | "rollup_pq_32tx" => {
+            let elf = read_elf("rust_rollup_pq_32tx.elf")?;
+            let (pub_in, wit, exp_out) = build_rollup_pq_32tx_io(ctx_u64);
+            Ok((elf, pub_in, wit, Some(exp_out), 8))
+        }
+        "rust_spv_header_chain" | "spv_header_chain" => {
+            let elf = read_elf("rust_spv_header_chain.elf")?;
+            let (pub_in, wit, exp_out) = build_spv_header_chain_io(ctx_u64);
+            Ok((elf, pub_in, wit, Some(exp_out), 16))
+        }
+        "rust_rollup_bridge" | "rollup_bridge" => {
+            let elf = read_elf("rust_rollup_bridge.elf")?;
+            let wit_path = witness_override.ok_or_else(|| {
+                "rust_rollup_bridge requires --witness <path-to-u32le-bin>".to_string()
+            })?;
+            let wit = load_witness_u32_le(wit_path)?;
+            Ok((elf, vec![0u32; 8], wit, None, 32))
+        }
+        other => Err(format!(
+            "unknown IVC guest '{}': expected 'rust_rollup_pq_32tx', 'rust_spv_header_chain', or 'rust_rollup_bridge'",
+            other
+        )),
+    }
+}
+
 /// Resolve & load a multi-chunk IVC Rust guest ELF + its witness & public inputs for live `ctx_u64`.
 /// Returns `(elf, pub_inputs, priv_witness, expected_pub_out, default_k)`.
 pub fn load_ivc_guest(
     program: &str,
     ctx_u64: [u64; 4],
 ) -> Result<(ElfImage, Vec<u32>, Vec<u32>, [u32; 8], usize), String> {
-    let guests_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../guests-rs/build");
-    match program {
-        "rust_rollup_pq_32tx" | "rollup_pq_32tx" => {
-            let elf_path = guests_dir.join("rust_rollup_pq_32tx.elf");
-            let bytes = std::fs::read(&elf_path)
-                .map_err(|e| format!("failed to read {}: {}", elf_path.display(), e))?;
-            let elf = ElfImage::parse(&bytes)?;
-            let (pub_in, wit, exp_out) = build_rollup_pq_32tx_io(ctx_u64);
-            Ok((elf, pub_in, wit, exp_out, 8))
-        }
-        "rust_spv_header_chain" | "spv_header_chain" => {
-            let elf_path = guests_dir.join("rust_spv_header_chain.elf");
-            let bytes = std::fs::read(&elf_path)
-                .map_err(|e| format!("failed to read {}: {}", elf_path.display(), e))?;
-            let elf = ElfImage::parse(&bytes)?;
-            let (pub_in, wit, exp_out) = build_spv_header_chain_io(ctx_u64);
-            Ok((elf, pub_in, wit, exp_out, 16))
-        }
-        other => Err(format!(
-            "unknown IVC guest '{}': expected 'rust_rollup_pq_32tx' or 'rust_spv_header_chain'",
-            other
-        )),
-    }
+    let (elf, pub_in, wit, exp_opt, default_k) =
+        load_ivc_guest_with_overrides(program, ctx_u64, None, None)?;
+    let exp_out = exp_opt.ok_or_else(|| format!("guest '{}' has no fixed expected output", program))?;
+    Ok((elf, pub_in, wit, exp_out, default_k))
 }

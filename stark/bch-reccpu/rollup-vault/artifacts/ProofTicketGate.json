@@ -1,0 +1,122 @@
+{
+  "contractName": "ProofTicketGate",
+  "constructorInputs": [
+    { "name": "vaultCat", "type": "bytes32" }
+  ],
+  "abi": [
+    { "name": "consume", "inputs": [] },
+    { "name": "burnStale", "inputs": [] }
+  ],
+  "structs": [
+    {
+      "name": "VaultState",
+      "fields": [
+        {
+          "name": "version",
+          "type": "uint8",
+          "size": 1,
+          "offset": 0
+        },
+        {
+          "name": "mode",
+          "type": "uint8",
+          "size": 1,
+          "offset": 1
+        },
+        {
+          "name": "batchId",
+          "type": "uint32",
+          "size": 4,
+          "offset": 2
+        },
+        {
+          "name": "l2StateRoot",
+          "type": "bytes32",
+          "size": 32,
+          "offset": 6
+        },
+        {
+          "name": "exitRoot",
+          "type": "bytes32",
+          "size": 32,
+          "offset": 38
+        },
+        {
+          "name": "reserved",
+          "type": "bytes2",
+          "size": 2,
+          "offset": 70
+        },
+        {
+          "name": "claimedMask",
+          "type": "uint8",
+          "size": 1,
+          "offset": 72
+        },
+        {
+          "name": "claimedPad",
+          "type": "bytes31",
+          "size": 31,
+          "offset": 73
+        }
+      ],
+      "fixedSize": 104,
+      "hasDynamicTail": false
+    }
+  ],
+  "bytecode": "OP_SWAP OP_DUP OP_0 OP_NUMEQUAL OP_IF OP_DROP OP_INPUTINDEX OP_1 OP_NUMEQUALVERIFY OP_1 OP_CAT OP_0 OP_UTXOTOKENCATEGORY OP_EQUALVERIFY OP_0 OP_UTXOTOKENCOMMITMENT OP_1 OP_SPLIT OP_SWAP OP_1 OP_EQUALVERIFY OP_1 OP_SPLIT OP_SWAP 00 OP_EQUALVERIFY OP_0 OP_OUTPUTTOKENCOMMITMENT OP_1 OP_SPLIT OP_SWAP OP_1 OP_EQUALVERIFY OP_1 OP_SPLIT OP_4 OP_SPLIT OP_DROP OP_SWAP 00 OP_EQUALVERIFY 00 OP_CAT OP_BIN2NUM OP_SWAP OP_4 OP_SPLIT OP_DROP 00 OP_CAT OP_BIN2NUM OP_1ADD OP_NUMEQUAL OP_ELSE OP_1 OP_NUMEQUALVERIFY OP_DROP OP_INPUTINDEX OP_0 OP_NUMEQUALVERIFY 9000 OP_CHECKSEQUENCEVERIFY OP_DROP OP_0 OP_UTXOTOKENCATEGORY OP_SIZE OP_NIP 20 OP_NUMEQUALVERIFY OP_0 OP_UTXOTOKENCOMMITMENT OP_SIZE OP_NIP 20 OP_NUMEQUALVERIFY OP_0 OP_UTXOTOKENAMOUNT OP_0 OP_NUMEQUALVERIFY OP_TXINPUTCOUNT OP_2 OP_LESSTHANOREQUAL OP_VERIFY OP_TXOUTPUTCOUNT OP_1 OP_NUMEQUALVERIFY OP_0 OP_OUTPUTTOKENCATEGORY OP_0 OP_EQUALVERIFY OP_0 OP_OUTPUTVALUE 2202 OP_GREATERTHANOREQUAL OP_ENDIF",
+  "source": "pragma cashscript ^0.14.0;\n\nstruct VaultState {\n    uint8 version;\n    uint8 mode;\n    uint32 batchId;\n    bytes32 l2StateRoot;\n    bytes32 exitRoot;\n    bytes2 reserved;\n    uint8 claimedMask;\n    bytes31 claimedPad;\n}\n\n// Single-use verifier handoff covenant holding the 32-byte immutable ProofTicket NFT\n// minted by VerifierMintGate (TX 2 OUT 1) and consumed by RollupVault.settleBatch (TX 3 IN 1).\ncontract ProofTicketGate(bytes32 vaultCat) {\n    // Consumed atomically by RollupVault.settleBatch at IN 1; ticket NFT is burned on TX 3.\n    function consume() {\n        require(this.activeInputIndex == 1);\n        require(tx.inputs[0].tokenCategory == vaultCat + 0x01);\n\n        VaultState oldState = VaultState.unsafe(tx.inputs[0].nftCommitment);\n        VaultState newState = VaultState.unsafe(tx.outputs[0].nftCommitment);\n        require(oldState.version == 1);\n        require(oldState.mode == 0);\n        require(newState.version == 1);\n        require(newState.mode == 0);\n        require(newState.batchId == oldState.batchId + 1);\n    }\n\n    // Permissionless cleanup of an unconsumed/stale ProofTicket after T_TICKET_STALE = 144 blocks.\n    function burnStale() {\n        require(this.activeInputIndex == 0);\n        require(this.age >= 144);\n        require(tx.inputs[0].tokenCategory.length == 32);\n        require(tx.inputs[0].nftCommitment.length == 32);\n        require(tx.inputs[0].tokenAmount == 0);\n        require(tx.inputs.length <= 2);\n        require(tx.outputs.length == 1);\n        require(tx.outputs[0].tokenCategory == 0x);\n        require(tx.outputs[0].value >= 546);\n    }\n}\n",
+  "fingerprint": "b43f1ce9c491042d960570588432fdaeef565a8479105e5b02cb5f024b62c6f3",
+  "debug": {
+    "bytecode": "7c76009c6375c0519d517e00ce8800cf517f7c5188517f7c01008800d2517f7c5188517f547f757c01008801007e817c547f7501007e818b9c67519d75c0009d029000b27500ce827701209d00cf827701209d00d0009dc352a169c4519d00d1008800cc022202a268",
+    "sourceMap": "18:4:29:5;;;;;;19:16:19:37;:41::42;:8::44:1;20:57:20:61:0;:46:::1;:26::27:0;:16::42:1;:8::63;:26::27:0;22:48:22:74:1;19:41:19:42:0;18:4:29:5;24:16:24:37:1;20:57:20:61:0;24:8:24:39:1;19:41:19:42:0;18:4:29:5;25:16:25:34:1;24::24:32:0;25:8:25:36:1;20:26:20:27:0;23:48:23:75:1;19:41:19:42:0;18:4:29:5;26:16:26:37:1;20:57:20:61:0;26:8:26:39:1;19:41:19:42:0;18:4:29:5;22:30:22:75:1;18:4:29:5:0;;27:16:27:34:1;24::24:32:0;27:8:27:36:1;24:16:24:32:0;28::28::1;;:36::52;22:30:22:75;28:36:28:52;;24:16:24:32:0;28:36:28:52:1;;19:41::56;28:8::58;18:4:29:5;32::42::0;;;33:16:33:37;:41::42;:8::44:1;34:28:34:31:0;:8::33:1;;33:41:33:42:0;35:16:35::1;:::49;;:53::55:0;:8::57:1;33:41:33:42:0;36:16:36::1;:::49;;35:53:35:55:0;36:8:36:57:1;33:41:33:42:0;37:16:37:40:1;33:41:33:42:0;37:8:37:47:1;38:16:38:32:0;:36::37;:16:::1;:8::39;39:16:39:33:0;:37::38;:8::40:1;33:41:33:42:0;40:16:40:43:1;:47::49:0;:8::51:1;33:41:33:42:0;41:16:41:35:1;:39::42:0;:8::44:1;16:0:43:1",
+    "logs": [],
+    "requires": [
+      { "ip": 9, "line": 19 },
+      { "ip": 14, "line": 20 },
+      { "ip": 21, "line": 24 },
+      { "ip": 26, "line": 25 },
+      { "ip": 33, "line": 26 },
+      { "ip": 41, "line": 27 },
+      { "ip": 54, "line": 28 },
+      { "ip": 60, "line": 33 },
+      { "ip": 62, "line": 34 },
+      { "ip": 69, "line": 35 },
+      { "ip": 75, "line": 36 },
+      { "ip": 79, "line": 37 },
+      { "ip": 83, "line": 38 },
+      { "ip": 86, "line": 39 },
+      { "ip": 90, "line": 40 },
+      { "ip": 95, "line": 41 }
+    ],
+    "proofObligations": [
+      {
+        "ip": 17,
+        "stackIndex": 0,
+        "struct": "VaultState",
+        "kind": "exactLength",
+        "bytes": 104,
+        "line": 22,
+        "column": 30
+      },
+      {
+        "ip": 29,
+        "stackIndex": 0,
+        "struct": "VaultState",
+        "kind": "exactLength",
+        "bytes": 104,
+        "line": 23,
+        "column": 30
+      }
+    ]
+  },
+  "compiler": {
+    "name": "cashc",
+    "version": "0.14.1",
+    "options": {
+      "enforceFunctionParameterTypes": true,
+      "enforceLocktimeGuard": true
+    }
+  },
+  "updatedAt": "2026-12-30T15:50:24.554Z"
+}

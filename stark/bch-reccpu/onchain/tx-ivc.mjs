@@ -97,9 +97,12 @@ export const GKR4_PROOF_BYTES = gkr4Geometry(L1P64_LOG_ROWS).proofBytes; // 8,28
 
 // Wave B Disjoint 4-Way Split of the ONE single `6,144 B` copy of `a_final` across TX 2's 4 inputs (0 B duplication!):
 export const AF_0_BYTES = 1408; // TX 2 IN 0 (HEAD)
-export const AF_1_BYTES = 256;  // TX 2 IN 1 (CODE_CORE)
-export const AF_2_BYTES = 192;  // TX 2 IN 2 (GKR4)
+export const AF_1_BYTES = 384;  // TX 2 IN 1 (CODE_CORE) — shifted +128 B from AF_2 for VerifierMintGate headroom!
+export const AF_2_BYTES = 64;   // TX 2 IN 2 (GKR4) — ~9,809 B <= 10,000 B standard scriptSig!
 export const AF_3_BYTES = PLONK64_FINAL_POLY_BYTES - AF_0_BYTES - AF_1_BYTES - AF_2_BYTES; // 4,288 B on TX 2 IN 3 (AIR)
+
+export const DEFAULT_MIN_VERIFIER_SATS = 20_000n;
+export const DEFAULT_PUB_BOND_SATS = 5_000_000n; // 0.05 BCH slashable anti-griefing bond on R_VAULT_PUB!
 
 // Exact leaf folding splits & worst-case UNSHARDED pruned Merkle sibling targets:
 //   Tree_w   (H=26, Q=21): 452 sibs = 14,464 B = 7,424 B (IN 1) + 7,040 B (IN 2)
@@ -180,8 +183,14 @@ export function headOffsetsPlonk64(cfg) {
 //   IN 7 (R_HELPER): DATA_AF+PF21     [a_final(6144), T0w1_All(3584), tpOut24(24)]
 //   IN 8 (R_HELPER): TREE2_2(5)       [sibs_t1_B(4608), T2_1_Lb(768), T2_2_All(1920)]
 
-function buildTx1Roles(tx1CodeLen, rtPreBytes, rStage2Suf) {
-  const roots96Off = pushPrefix(tx1CodeLen).length + tx1CodeLen + pushPrefix(96).length;
+function buildTx1Roles(tx1CodeLen, rtPreBytes, rStage2Suf, {
+  verifierMode = 'legacy',
+  vaultPref = VAULT_PREF,
+  pubBondSats = DEFAULT_PUB_BOND_SATS,
+} = {}) {
+  const isSeq = verifierMode === 'seq';
+  const isPub = verifierMode === 'pub';
+  const roots96Off = pushPrefix(tx1CodeLen).length + tx1CodeLen + (isSeq ? encLen(65) : 0) + pushPrefix(96).length;
   const shStartTx1 = roots96Off + 96;
   const readTx1Shared = () => [EXTRA.HFN_READ_SH, 'INVOKE'];
   const readTx1Root = (idx) => [roots96Off + 32 * idx, EXTRA.HFN_READ_RT, 'INVOKE'];
@@ -197,17 +206,16 @@ function buildTx1Roles(tx1CodeLen, rtPreBytes, rStage2Suf) {
   ];
 
   // TX1_ROLE.HUB (IN 0, R_VAULT): [code1(3), roots96(2), SHARED(1), T0p_All(0)]
-  // Wave B: Also computes `aux24_w = EVAL_FINAL_MLE(256) * W_final` and `t_val = EVAL_SHIFT_T(r_zc, r_sh)`
-  // right here on TX 1 IN 0 (moving ~4.4M ops from TX 2 IN 1 into TX 1 IN 0's idle budget!) and commits
-  // `outs168 = [tw0.S, tw1.S, tp.S, t10.S, t11.S, aux24_w, t_val]` into `commit1`!
+  // Note: for R_VAULT_SEQ, VAULT_PREF_SEQ verifies & pops sig65 in the top-level bare-P2S script BEFORE
+  // invoking code1_seq, so roleTx1Hub enters cleanly at DEPTH == 4 with zero OP_INVOKE scriptCode ambiguity!
   const roleTx1Hub = asm(
     'DEPTH', 4, 'NUMEQUALVERIFY',
     'SIZE', T0P_ALL_BYTES, 'NUMEQUALVERIFY', 'DROP',
     'DUP', 'SIZE', 'NIP', SHARED_PREF_LEN, 'GREATERTHAN', 'VERIFY',
     'OVER', 'SIZE', 'NIP', 96, 'NUMEQUALVERIFY',
     'ROT', 'DROP',                                            // [roots96(1), SHARED(0)]
-    // Enforce IN 1..8 are exact R_HELPER (= HELPER_PREF || (0 UTXOBYTECODE)[3..]) AND tokenless
-    0, 'UTXOBYTECODE', VAULT_PREF.length, 'SPLIT', 'NIP', HELPER_PREF, 'SWAP', 'CAT',
+    // Enforce IN 1..8 are exact R_HELPER (= HELPER_PREF || (0 UTXOBYTECODE)[vaultPref.length..]) AND tokenless
+    0, 'UTXOBYTECODE', vaultPref.length, 'SPLIT', 'NIP', HELPER_PREF, 'SWAP', 'CAT',
     1,
     'BEGIN',
       'DUP', 'UTXOBYTECODE', 2, 'PICK', 'EQUALVERIFY',
@@ -251,7 +259,9 @@ function buildTx1Roles(tx1CodeLen, rtPreBytes, rStage2Suf) {
     // Build P2SH32(redeemStage2(commit1, R_VAULT)) with CSV=6 permissionless revert branch
     Uint8Array.of(0x20), 'SWAP', 'CAT',
     0, 'UTXOBYTECODE',
-    'DUP', 'SIZE', 'NIP', 1, 'NUM2BIN', 'SWAP', 'CAT',
+    'DUP', 'SIZE', 'NIP', 1, 'NUM2BIN',
+    ...(vaultPref.length > 17 ? [Uint8Array.of(0x4c), 'SWAP', 'CAT'] : []), // OP_PUSHDATA1 when R_VAULT > 75 B!
+    'SWAP', 'CAT',
     'CAT', rStage2Suf, 'CAT',
     'HASH256', Uint8Array.of(0xaa, 0x20), 'SWAP', 'CAT', Uint8Array.of(0x87), 'CAT',
     // Enforce exact 4 outputs locked to P2SH32(redeemStage2), preserving Vault CashToken & satoshis on Output 0
@@ -261,7 +271,9 @@ function buildTx1Roles(tx1CodeLen, rtPreBytes, rStage2Suf) {
       'DUP', 'OUTPUTBYTECODE', 2, 'PICK', 'EQUALVERIFY',
       '1ADD', 'DUP', TX2_N_INPUTS, 'NUMEQUAL',
     'UNTIL', '2DROP',
-    0, 'OUTPUTVALUE', 0, 'UTXOVALUE', 'NUMEQUALVERIFY',
+    ...(isPub
+      ? [0, 'OUTPUTVALUE', 0, 'UTXOVALUE', Number(pubBondSats), 'ADD', 'GREATERTHANOREQUAL', 'VERIFY']
+      : [0, 'OUTPUTVALUE', 0, 'UTXOVALUE', 'NUMEQUALVERIFY']),
     0, 'OUTPUTTOKENCATEGORY', 0, 'UTXOTOKENCATEGORY', 'EQUALVERIFY',
     0, 'OUTPUTTOKENCOMMITMENT', 0, 'UTXOTOKENCOMMITMENT', 'EQUALVERIFY',
     0, 'OUTPUTTOKENAMOUNT', 0, 'UTXOTOKENAMOUNT', 'NUMEQUALVERIFY',
@@ -552,7 +564,11 @@ function buildTx1Roles(tx1CodeLen, rtPreBytes, rStage2Suf) {
 //   IN 2: GKR4(L=16)    [blob_gkr4(740), gkr4_bytes(8280), GKR_OUT(464), af_2(192), 1, redeemStage2]
 //   IN 3: L1_PLONK_AIR  [blob_air(3054), outEvals(1344), AIR_OUT(48), af_3(4288), 1, redeemStage2]
 
-function buildTx2Roles(cfg, off, initStPre, meta, p2shTailBytes) {
+function buildTx2Roles(cfg, off, initStPre, meta, p2shTailBytes, {
+  verifierMode = 'legacy',
+  minVerifierSats = DEFAULT_MIN_VERIFIER_SATS,
+} = {}) {
+  const useMintGate = verifierMode === 'seq' || verifierMode === 'pub';
   const th = (bits) => (bits > 0 ? (1 << (32 - bits)) >>> 0 : 0);
   const chkSh = (shD, offB, lenB) => (
     lenB === 24
@@ -637,9 +653,31 @@ function buildTx2Roles(cfg, off, initStPre, meta, p2shTailBytes) {
     'FROMALTSTACK', 24, 'ADD', EXTRA.HFN_ADD_SHARD, 'INVOKE',           // + outs168[offA+24..offA+48]
   ];
 
-  // ROLE_HEAD (TX2 IN 0): [pub96(5), proofHead(4), SHARED(3), outs168(2), af_0(1408)(1), commit1(0)]
+  // Optional Stage 4 VerifierMintGate (57 B exact, prepended BEFORE DEPTH 6 NUMEQUALVERIFY on IN 0):
+  // Enters at DEPTH == 7: [R_VAULT (61 B, top), commit1 (32 B), af_0, outs168, SHARED, proofHead, pub96]
+  // Consumes R_VAULT, enforces minting-NFT custody on OUT 0 + exact 1 immutable 32 B ProofTicket on OUT 1
+  // + optional tokenless OUT 2 (R_VAULT_PUB bond refund), exiting at DEPTH == 6 with commit1 on top!
+  const verifierMintGateOps = useMintGate ? [
+    0, 'OUTPUTBYTECODE', 'EQUALVERIFY',
+    0, 'OUTPUTVALUE', Number(minVerifierSats), 'GREATERTHANOREQUAL', 'VERIFY',
+    0, 'OUTPUTTOKENCATEGORY', 0, 'UTXOTOKENCATEGORY', 'DUP',
+    'ROT', 'EQUALVERIFY',
+    32, 'SPLIT', 2, 'EQUALVERIFY',
+    0, 'OUTPUTTOKENCOMMITMENT', 0, 'UTXOTOKENCOMMITMENT', 'EQUALVERIFY',
+    0, 'OUTPUTTOKENAMOUNT', 'NOT', 'VERIFY',
+    1, 'OUTPUTTOKENCATEGORY', 'EQUALVERIFY',
+    1, 'OUTPUTTOKENAMOUNT', 'NOT', 'VERIFY',
+    1, 'OUTPUTTOKENCOMMITMENT', 'SIZE', 'NIP', 32, 'NUMEQUALVERIFY',
+    'TXOUTPUTCOUNT', 2, 'NUMEQUAL', 'NOTIF',
+      'TXOUTPUTCOUNT', 3, 'NUMEQUALVERIFY',
+      2, 'OUTPUTTOKENCATEGORY', new Uint8Array(0), 'EQUALVERIFY',
+    'ENDIF',
+  ] : [];
+
+  // ROLE_HEAD (TX2 IN 0): [pub96(5), proofHead(4), SHARED(3), outs168(2), af_0(1408)(1), commit1(0)] (+ R_VAULT on top if useMintGate)
   const verifyNextQ = (qCount, treeH, stride) => [qCount, 1 << treeH, stride, EXTRA.HFN_VERIFY_Q, 'INVOKE'];
   const roleHead = asm(
+    ...verifierMintGateOps,
     'DEPTH', 6, 'NUMEQUALVERIFY',
     'TOALTSTACK',                                             // save commit1 (pushed by redeemStage2!) on altstack
     'SIZE', AF_0_BYTES, 'NUMEQUALVERIFY', 'DROP',             // exact size check on af_0
@@ -840,7 +878,15 @@ export function buildProgramIvc(cfg = PLONK64_PROD_CFG, {
   rtPre = null,
   finalEvalVariant = 'looped16',
   testStaticCtx = null,
+  verifierMode = 'legacy',
+  sequencerPk33 = null,
+  pubBondSats = DEFAULT_PUB_BOND_SATS,
+  minVerifierSats = DEFAULT_MIN_VERIFIER_SATS,
 } = {}) {
+  if (!['legacy', 'seq', 'pub'].includes(verifierMode)) {
+    throw new Error(`unknown verifierMode: ${verifierMode}`);
+  }
+  const useMintGate = verifierMode === 'seq' || verifierMode === 'pub';
   const progHashBytes = parseProgHash(progHash, 'buildProgramIvc');
   const isDev8 = cfg.foldPow[0] === 8 && cfg.queryPow[0] === 8;
   const rtPreHexUse = rtPre
@@ -935,11 +981,23 @@ export function buildProgramIvc(cfg = PLONK64_PROD_CFG, {
       -1, 'DEFINE', -1, 'INVOKE',
     );
   };
-  const expectedVaultLen = VAULT_PREF.length + makeTx1CommonSuf(5500, new Uint8Array(32)).length;
+  const vaultPref = verifierMode === 'seq'
+    ? (() => {
+        if (!(sequencerPk33 instanceof Uint8Array) || sequencerPk33.length !== 33) {
+          throw new Error('verifierMode="seq" requires 33-byte compressed sequencerPk33');
+        }
+        return asm(
+          'INPUTINDEX', 'NOT', 'VERIFY',
+          3, 'PICK', 'SIZE', 'NIP', 65, 'NUMEQUALVERIFY',
+          3, 'ROLL', sequencerPk33, 'CHECKSIGVERIFY',
+        );
+      })()
+    : VAULT_PREF;
+  const expectedVaultLen = vaultPref.length + makeTx1CommonSuf(5500, new Uint8Array(32)).length;
   const progPrefix = Uint8Array.from([...pushPrefix(PUB96_BYTES), ...progHashBytes]);
 
   const buildTx2ForTail = (p2shTail) => {
-    const tx2Roles = buildTx2Roles(cfg, off, initStPre, meta, p2shTail);
+    const tx2Roles = buildTx2Roles(cfg, off, initStPre, meta, p2shTail, {verifierMode, minVerifierSats});
     const tx2ExtraDefs = [
       asm(asm(...scWhirFoldBody), EXTRA.SC_WHIR_FOLD, 'DEFINE'),
       asm(testStaticCtx ? asm(testStaticCtx) : ctxCode(), EXTRA.HFN_CTX, 'DEFINE'),
@@ -970,8 +1028,9 @@ export function buildProgramIvc(cfg = PLONK64_PROD_CFG, {
     const suf = asm(
       'ROT', 'IF',
         // PRIMARY BRANCH (TX 2 4-input atomic settlement, selector = 1):
-        'DROP',
-        'INPUTINDEX', 'IF', 'DROP', 'ENDIF',
+        ...(useMintGate
+          ? ['INPUTINDEX', 'IF', '2DROP', 'ENDIF'] // -1 B: IN 0 keeps [R_VAULT(top), commit1]; IN 1..3 drop both!
+          : ['DROP', 'INPUTINDEX', 'IF', 'DROP', 'ENDIF']),
         'TXINPUTCOUNT', TX2_N_INPUTS, 'NUMEQUALVERIFY',
         0, 'UTXOBYTECODE',
         1,
@@ -994,7 +1053,9 @@ export function buildProgramIvc(cfg = PLONK64_PROD_CFG, {
         2, 'NUMEQUAL', 'IF', 1, 'OUTPUTTOKENCATEGORY', new Uint8Array(0), 'EQUALVERIFY', 'ENDIF',
         STAGE2_REVERT_CSV_BLOCKS, {raw: Uint8Array.of(0xb2)}, 'DROP',
         0, 'OUTPUTBYTECODE', 'EQUALVERIFY',
-        0, 'OUTPUTVALUE', 0, 'UTXOVALUE', 'NUMEQUALVERIFY',
+        ...(useMintGate
+          ? [0, 'OUTPUTVALUE', Number(minVerifierSats), 'GREATERTHANOREQUAL', 'VERIFY']
+          : [0, 'OUTPUTVALUE', 0, 'UTXOVALUE', 'NUMEQUALVERIFY']),
         0, 'OUTPUTTOKENCATEGORY', 0, 'UTXOTOKENCATEGORY', 'EQUALVERIFY',
         0, 'OUTPUTTOKENCOMMITMENT', 0, 'UTXOTOKENCOMMITMENT', 'EQUALVERIFY',
         0, 'OUTPUTTOKENAMOUNT', 0, 'UTXOTOKENAMOUNT', 'NUMEQUALVERIFY',
@@ -1025,7 +1086,7 @@ export function buildProgramIvc(cfg = PLONK64_PROD_CFG, {
     'INPUTINDEX',
     'DUP', 'NOT', 'IF', 'DROP', TX1_ROLE.HUB, 'INVOKE',
     'ELSE',
-      'DUP', 'UTXOBYTECODE', HELPER_PREF.length, 'SPLIT', 'NIP', VAULT_PREF, 'SWAP', 'CAT',
+      'DUP', 'UTXOBYTECODE', HELPER_PREF.length, 'SPLIT', 'NIP', vaultPref, 'SWAP', 'CAT',
       0, 'UTXOBYTECODE', 'EQUALVERIFY',
       'DUP', 5, 'LESSTHAN', 'IF', 'DROP', TX1_ROLE.T01, 'INVOKE',
       'ELSE', 7, 'NUMEQUAL', 'IF', TX1_ROLE.DATA, 'INVOKE',
@@ -1033,7 +1094,7 @@ export function buildProgramIvc(cfg = PLONK64_PROD_CFG, {
     'ENDIF',
   );
   const buildTx1ForLen = (estLen) => {
-    const r = buildTx1Roles(estLen, rtPreBytes, rStage2Suf);
+    const r = buildTx1Roles(estLen, rtPreBytes, rStage2Suf, {verifierMode, vaultPref, pubBondSats});
     const tx1ExtraDefs = [
       asm(asm(...buildFoldT0BaseK3Ops((x) => x)), EXTRA.FOLD_T0_BASE_K3, 'DEFINE'),
       asm(asm(...r.readShTx1Body), EXTRA.HFN_READ_SH, 'DEFINE'),
@@ -1074,12 +1135,12 @@ export function buildProgramIvc(cfg = PLONK64_PROD_CFG, {
   const hCode1 = sha256(code1Blob);
   const rCommonSuf = makeTx1CommonSuf(code1Blob.length, hCode1);
 
-  const lockingVault  = Uint8Array.from([...VAULT_PREF, ...rCommonSuf]);
+  const lockingVault  = Uint8Array.from([...vaultPref, ...rCommonSuf]);
   const lockingHelper = Uint8Array.from([...HELPER_PREF, ...rCommonSuf]);
   if (lockingVault.length !== expectedVaultLen) {
     throw new Error(`lockingVault length drift: ${lockingVault.length} != ${expectedVaultLen}`);
   }
-  if (lockingVault.length > 75 || lockingHelper.length > 201) {
+  if (lockingVault.length > 201 || lockingHelper.length > 201) {
     throw new Error(`R_VAULT=${lockingVault.length} B / R_HELPER=${lockingHelper.length} B out of bounds!`);
   }
 
@@ -1101,6 +1162,10 @@ export function buildProgramIvc(cfg = PLONK64_PROD_CFG, {
     rtPreHex: rtPreHexUse,
     cfg,
     bindNftCommitment,
+    verifierMode,
+    sequencerPk33,
+    pubBondSats,
+    minVerifierSats,
     off,
   };
 }
@@ -1116,6 +1181,9 @@ export function buildSpendTxsIvc(prog, proofBytes, pubStmtBytes, finalOutputs, {
   tx1Inputs = null,
   allowProgHashMismatch = false,
   vaultNftCommitment = null,
+  tx1VaultToken = null,
+  signTx1Seq = null,
+  helper1Sats = null,
 } = {}) {
   if (pubStmtBytes.length !== 128) throw new Error(`pubStmtBytes must be 128 B`);
   const proofProgHash = pubStmtBytes.subarray(0, PROG_HASH_BYTES);
@@ -1197,8 +1265,13 @@ export function buildSpendTxsIvc(prog, proofBytes, pubStmtBytes, finalOutputs, {
   const t2_2L = padExact(concatLeaves(parsed.t2Leaves, Q2_SPLIT2, parsed.q2Unique.length), T2_2_ALL_BYTES);
 
   // ---- TX 1 (9 inputs: IN 0 = R_VAULT, IN 1..8 = R_HELPER) ----
+  const isSeq = prog.verifierMode === 'seq';
+  const isPub = prog.verifierMode === 'pub';
+  const sig65Placeholder = new Uint8Array(65);
   const tx1Items = [
-    [prog.code1Blob, roots96, shared, t0pL],                                    // 0: TX1_HUB
+    isSeq
+      ? [prog.code1Blob, sig65Placeholder, roots96, shared, t0pL]               // 0: TX1_HUB (R_VAULT_SEQ)
+      : [prog.code1Blob, roots96, shared, t0pL],                                // 0: TX1_HUB (legacy / R_VAULT_PUB)
     [tw0Out48, sibsW.len2, sibsW.sibPadA, t0w0L],                               // 1: TREE_W_0
     [tw1Out48, sibsW.sibPadB, t2_0L, t2_1L.subarray(0, T2_1_LA_BYTES)],         // 2: TREE_W_1
     [t10Out48, sibsT1.len2, sibsT1.sibPadA, t1_0L],                             // 3: TREE1_0
@@ -1210,21 +1283,23 @@ export function buildSpendTxsIvc(prog, proofBytes, pubStmtBytes, finalOutputs, {
   ];
   const tx1Unl = tx1Items.map((its) => pushes(its));
   const tokOut = finalOutputs.find((o) => o.token);
-  const vaultToken = tokOut
+  const vaultToken = tx1VaultToken ?? (tokOut
     ? (vaultNftCommitment
         ? {...tokOut.token, nft: {capability: tokOut.token.nft?.capability ?? 'mutable', commitment: Uint8Array.from(vaultNftCommitment)}}
         : tokOut.token)
     : (vaultNftCommitment
         ? {amount: 0n, category: new Uint8Array(32).fill(0x5a), nft: {capability: 'mutable', commitment: Uint8Array.from(vaultNftCommitment)}}
-        : undefined);
+        : undefined));
+  const tx1Out0Sats = isPub ? vaultSats + prog.pubBondSats : vaultSats;
+  const h1Sats = helper1Sats ?? (isPub ? helperSats + prog.pubBondSats : helperSats);
   const tx1SourceOutputs = tx1Unl.map((_, i) => ({
     lockingBytecode: i === 0 ? prog.lockingVault : prog.lockingHelper,
-    valueSatoshis: i === 0 ? vaultSats : helperSats,
+    valueSatoshis: i === 0 ? vaultSats : (i === 1 ? h1Sats : helperSats),
     ...(i === 0 && vaultToken ? {token: vaultToken} : {}),
   }));
   const tx1Outputs = Array.from({length: TX2_N_INPUTS}, (_, i) => ({
     lockingBytecode: lockingStage2,
-    valueSatoshis: i === 0 ? vaultSats : stage2HelperSats,
+    valueSatoshis: i === 0 ? tx1Out0Sats : stage2HelperSats,
     ...(i === 0 && vaultToken ? {token: vaultToken} : {}),
   }));
   const tx1 = {
@@ -1238,6 +1313,15 @@ export function buildSpendTxsIvc(prog, proofBytes, pubStmtBytes, finalOutputs, {
     })),
     outputs: tx1Outputs,
   };
+  if (isSeq && signTx1Seq) {
+    const sig65 = signTx1Seq({tx: tx1, sourceOutputs: tx1SourceOutputs, coveredBytecode: prog.lockingVault});
+    if (!(sig65 instanceof Uint8Array) || sig65.length !== 65) {
+      throw new Error(`signTx1Seq must return 65-byte Schnorr sig+sighash, got ${sig65?.length}`);
+    }
+    tx1Items[0][1] = sig65;
+    tx1Unl[0] = pushes(tx1Items[0]);
+    tx1.inputs[0].unlockingBytecode = tx1Unl[0];
+  }
   const tx1Raw = encodeTransaction(tx1);
   const tx1TxidUi = hashTransactionUiOrder(tx1Raw);
 
@@ -1282,6 +1366,8 @@ export function buildSpendTxsIvc(prog, proofBytes, pubStmtBytes, finalOutputs, {
 export function buildRevertTxIvc(prog, tx1TxidUi, redeemStage2, vaultStage2Output, {
   feeInput = null,
   changeOutput = null,
+  bountyOutput = null,
+  revertVaultSats = null,
   sequenceNumber = STAGE2_REVERT_CSV_BLOCKS,
 } = {}) {
   const revertUnl = pushes([new Uint8Array(0), redeemStage2]);
@@ -1294,7 +1380,7 @@ export function buildRevertTxIvc(prog, tx1TxidUi, redeemStage2, vaultStage2Outpu
   const sourceOutputs = [vaultStage2Output];
   const outputs = [{
     lockingBytecode: prog.lockingVault,
-    valueSatoshis: vaultStage2Output.valueSatoshis,
+    valueSatoshis: revertVaultSats ?? vaultStage2Output.valueSatoshis,
     ...(vaultStage2Output.token ? {token: vaultStage2Output.token} : {}),
   }];
   if (feeInput) {
@@ -1306,6 +1392,8 @@ export function buildRevertTxIvc(prog, tx1TxidUi, redeemStage2, vaultStage2Outpu
     });
     sourceOutputs.push(feeInput.output);
     if (changeOutput) outputs.push(changeOutput);
+  } else if (bountyOutput) {
+    outputs.push(bountyOutput);
   }
   const tx = {version: 2, locktime: 0, inputs, outputs};
   const raw = encodeTransaction(tx);

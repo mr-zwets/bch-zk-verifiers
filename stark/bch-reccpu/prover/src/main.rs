@@ -8,8 +8,9 @@ use bch_reccpu_prover::inner_rv32im::{
     prove_inner_rv32_with_seed32, verify_inner_rv32, InnerRv32Proof, InnerWhirConfig, ProofDefect,
     PUB_STMT_BYTES,
 };
-use bch_reccpu_prover::ivc_demos::load_ivc_guest;
-use bch_reccpu_prover::ivc_tree::{prove_ivc_tree, IvcMode};
+use bch_reccpu_prover::emu::emulate_elf_chunked;
+use bch_reccpu_prover::ivc_demos::load_ivc_guest_with_overrides;
+use bch_reccpu_prover::ivc_tree::{next_ivc_chunk_count, prove_ivc_tree, IvcMode};
 use bch_reccpu_prover::l1_plonk::{pub_stmt_16_to_bytes, verify_l1_plonk_trace_direct, L1P_N_ROWS};
 use bch_reccpu_prover::l1_plonk_l0a::build_l0a_plonk_trace;
 use bch_reccpu_prover::l1_plonk_l0b::build_l0b_l1_plonk_trace;
@@ -17,7 +18,7 @@ use bch_reccpu_prover::outer_gkr4::OUTER_PUB_STMT_BYTES;
 use bch_reccpu_prover::outer_whir_plonk::{
     prove_outer_plonk, verify_outer_plonk, OuterPlonkConfig, OuterPlonkProof, L1P64_N_ROWS,
 };
-use bch_reccpu_prover::rv32im_air::{verify_trace_direct, InnerProfile};
+use bch_reccpu_prover::rv32im_air::{verify_trace_direct, InnerProfile, PublicStatement};
 use bch_reccpu_prover::sha256::hex_encode;
 
 fn parse_profile(val: &str) -> Option<InnerProfile> {
@@ -471,12 +472,64 @@ fn cmd_prove_3b_profile(
     );
 }
 
+fn cmd_emu_ivc(
+    program: &str,
+    ctx_hex: Option<&str>,
+    elf_path: Option<&str>,
+    witness_path: Option<&str>,
+) {
+    let ctx_f = ctx_hex.map(parse_ctx_hex).unwrap_or([F::ZERO; 4]);
+    let ctx_u64 = ctx_f.map(|x| x.0);
+    let (elf, pub_in, wit, exp_opt, _default_k) = load_ivc_guest_with_overrides(
+        program,
+        ctx_u64,
+        elf_path.map(Path::new),
+        witness_path.map(Path::new),
+    )
+    .expect("load_ivc_guest_with_overrides failed");
+
+    let max_cycles = 64 * 4095;
+    let exec = emulate_elf_chunked(&elf, &pub_in, &wit, &ctx_u64, max_cycles, 0)
+        .expect("emulate_elf_chunked failed");
+    let stmt0 = PublicStatement::from_elf_chunk(&elf, &exec.chunks[0], &pub_in, ctx_f)
+        .expect("PublicStatement::from_elf_chunk failed");
+    let mut prog_hash_bytes = [0u8; 40];
+    for i in 0..5 {
+        prog_hash_bytes[8 * i..8 * i + 8].copy_from_slice(&stmt0.prog_hash_gl16[i].0.to_le_bytes());
+    }
+    let mut pub_out_bytes = [0u8; 32];
+    for i in 0..8 {
+        let w = *exec.pub_outputs.get(&(i as u32)).unwrap_or(&0);
+        if let Some(exp) = exp_opt {
+            assert_eq!(w, exp[i], "emu-ivc pub_out[{}] mismatch", i);
+        }
+        pub_out_bytes[4 * i..4 * i + 4].copy_from_slice(&w.to_le_bytes());
+    }
+    let active_chunks = exec.chunks.len();
+    let k_chunks = next_ivc_chunk_count(active_chunks).unwrap_or(0);
+    println!(
+        "{{\"program\":\"{}\",\"exit_code\":{},\"total_cycles\":{},\"total_p2_calls\":{},\"active_chunks\":{},\"k_chunks\":{},\"rom_words\":{},\"init_words\":{},\"prog_hash_gl16\":\"{}\",\"pub_out_hex\":\"{}\"}}",
+        program,
+        exec.exit_code,
+        exec.total_cycles,
+        exec.total_p2_calls,
+        active_chunks,
+        k_chunks,
+        elf.code_words.len(),
+        elf.init_words.len(),
+        hex_encode(&prog_hash_bytes),
+        hex_encode(&pub_out_bytes),
+    );
+}
+
 fn cmd_prove_ivc(
     program: &str,
     pow_str: &str,
     out_dir: &str,
     ctx_hex: Option<&str>,
     forced_k: Option<usize>,
+    elf_path: Option<&str>,
+    witness_path: Option<&str>,
 ) {
     let mode = match pow_str {
         "prod" | "prod128" => IvcMode::Prod128,
@@ -486,16 +539,26 @@ fn cmd_prove_ivc(
     let ctx_f = ctx_hex.map(parse_ctx_hex).unwrap_or([F::ZERO; 4]);
     let ctx_u64 = ctx_f.map(|x| x.0);
 
-    let (elf, pub_in, wit, exp_out, _default_k) =
-        load_ivc_guest(program, ctx_u64).expect("load_ivc_guest failed");
+    let (elf, pub_in, wit, exp_opt, _default_k) = load_ivc_guest_with_overrides(
+        program,
+        ctx_u64,
+        elf_path.map(Path::new),
+        witness_path.map(Path::new),
+    )
+    .expect("load_ivc_guest_with_overrides failed");
     let out = prove_ivc_tree(&elf, &pub_in, &wit, ctx_u64, forced_k, mode)
         .expect("prove_ivc_tree failed");
 
     // Cross-check expected public outputs
     assert_eq!(out.pub_stmt.n_pub_out as usize, 8, "IVC guest must emit 8 pub_out words");
+    let mut pub_out_bytes = [0u8; 32];
     for k in 0..8 {
-        assert_eq!(out.pub_stmt.pub_out[k], (k as u32, exp_out[k]), "pub_out[{}] mismatch", k);
+        if let Some(exp_out) = exp_opt {
+            assert_eq!(out.pub_stmt.pub_out[k], (k as u32, exp_out[k]), "pub_out[{}] mismatch", k);
+        }
+        pub_out_bytes[4 * k..4 * k + 4].copy_from_slice(&out.pub_stmt.pub_out[k].1.to_le_bytes());
     }
+    let pub_out_hex = hex_encode(&pub_out_bytes);
 
     let outer_cfg = mode.outer_cfg();
     let outer_bin = out.proof.to_bytes(&outer_cfg);
@@ -528,6 +591,7 @@ fn cmd_prove_ivc(
             "  \"stage\": \"ivc\",\n",
             "  \"program\": \"{}\",\n",
             "  \"prog_hash_gl16\": \"{}\",\n",
+            "  \"pub_out_hex\": \"{}\",\n",
             "  \"pow\": \"{}\",\n",
             "  \"k_chunks\": {},\n",
             "  \"active_chunks\": {},\n",
@@ -552,6 +616,7 @@ fn cmd_prove_ivc(
         ),
         program,
         prog_hash_hex,
+        pub_out_hex,
         pow_str,
         st.k_chunks,
         st.active_chunks,
@@ -695,6 +760,8 @@ fn main() {
     let mut out_path: Option<String> = None;
     let mut dir_path: Option<String> = None;
     let mut ctx_hex: Option<String> = None;
+    let mut elf_path: Option<String> = None;
+    let mut witness_path: Option<String> = None;
     let mut seed_opt: Option<u64> = None;
     let mut forced_k: Option<usize> = None;
     let mut pow_bench_bits = 24u32;
@@ -725,6 +792,14 @@ fn main() {
             "--ctx" => {
                 i += 1;
                 ctx_hex = Some(args[i].clone());
+            }
+            "--elf" => {
+                i += 1;
+                elf_path = Some(args[i].clone());
+            }
+            "--witness" => {
+                i += 1;
+                witness_path = Some(args[i].clone());
             }
             "--stage" => {
                 i += 1;
@@ -789,10 +864,21 @@ fn main() {
             let out_dir = out_path.as_deref().expect("prove-5 requires --out <dir>");
             cmd_prove_5(&program, p_str, out_dir, ctx_hex.as_deref(), resolve_seed32());
         }
+        "emu-ivc" => {
+            cmd_emu_ivc(&program, ctx_hex.as_deref(), elf_path.as_deref(), witness_path.as_deref());
+        }
         "prove-ivc" => {
             let p_str = pow_str.as_deref().unwrap_or("dev8");
             let out_dir = out_path.as_deref().expect("prove-ivc requires --out <dir>");
-            cmd_prove_ivc(&program, p_str, out_dir, ctx_hex.as_deref(), forced_k);
+            cmd_prove_ivc(
+                &program,
+                p_str,
+                out_dir,
+                ctx_hex.as_deref(),
+                forced_k,
+                elf_path.as_deref(),
+                witness_path.as_deref(),
+            );
         }
         "verify-ivc" => {
             let in_dir = dir_path

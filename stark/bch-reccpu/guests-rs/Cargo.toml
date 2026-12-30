@@ -61,6 +61,12 @@ path = "src/bin/rust_spv_header_chain.rs"
 test = false
 bench = false
 
+[[bin]]
+name = "rust_rollup_bridge"
+path = "src/bin/rust_rollup_bridge.rs"
+test = false
+bench = false
+
 [profile.release]
 opt-level = "z"
 lto = "fat"

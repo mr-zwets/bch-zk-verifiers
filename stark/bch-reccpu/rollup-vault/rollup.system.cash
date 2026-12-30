@@ -1,0 +1,149 @@
+system RollupBridge {
+  token vault { closed: true; fungibleSupply: false; }
+  token verifier { untrusted: true; }
+
+  external VerifierSeq: verifier minting commitment.length == 0;
+  external VerifierPub: verifier minting commitment.length == 0;
+
+  param depositSuffix: bytes;
+  param fexSuffix: bytes;
+  param sampleDepAcctId: bytes4;
+  param sampleDepRefundPkh: bytes20;
+  param sampleFexAcctId: bytes4;
+  param sampleFexDestPkh: bytes20;
+  param sampleFexNonce: bytes4;
+
+  struct VaultState {
+    uint8 version; uint8 mode; uint32 batchId;
+    bytes32 l2StateRoot; bytes32 exitRoot; bytes2 reserved;
+    uint8 claimedMask; bytes31 claimedPad;
+  }
+
+  contract RollupVault from "./artifacts-stock/RollupVault.json" {
+    holds: vault mutable VaultState unique;
+    wire {
+      vaultCat: category(vault);
+      verifierCat: category(verifier);
+      ticketGateHash: scriptHash(ProofTicketGate);
+      depositSuffix: param(depositSuffix);
+      fexSuffix: param(fexSuffix);
+    }
+    anyAddress settleBatch output 1, 2, 3, 4, 5, 6: "L2 withdrawal recipients committed in ProofTicket digest";
+  }
+  contract ProofTicketGate from "./artifacts/ProofTicketGate.json" {
+    holds: verifier none commitment.length == 32;
+    wire { vaultCat: category(vault); }
+  }
+  contract DepositInbox from "./artifacts/DepositInbox.json" {
+    wire {
+      vaultCat: category(vault);
+      verifierCat: category(verifier);
+      l2AcctId: param(sampleDepAcctId);
+      refundPkh: param(sampleDepRefundPkh);
+    }
+  }
+  contract ForcedExitQueue from "./artifacts/ForcedExitQueue.json" {
+    wire {
+      vaultCat: category(vault);
+      verifierCat: category(verifier);
+      l2AcctId: param(sampleFexAcctId);
+      destPkh: param(sampleFexDestPkh);
+      reqNonce: param(sampleFexNonce);
+    }
+  }
+
+  genesis {
+    RollupVault: 1 {
+      assert(value >= 2000);
+      assert(VaultState.version == 1);
+      assert(VaultState.mode == 0);
+      assert(VaultState.batchId == 0);
+      assert(VaultState.claimedMask == 0);
+    }
+  }
+
+  // --- RollupVault rules (every VaultState field asserted -> 0 openFields) ---
+  rule SettleBatchConservation on RollupVault.settleBatch {
+    inputs: [0: RollupVault.settleBatch, 1: ProofTicketGate.consume, 2..*: any];
+    outputs: [0: RollupVault, 1..*: noToken(vault, verifier)];
+    assert(out[0].value >= 2000);
+    assert(out[0].VaultState.version == 1);
+    assert(out[0].VaultState.mode == 0);
+    assert(out[0].VaultState.batchId == in[0].VaultState.batchId + 1);
+    assert(out[0].VaultState.l2StateRoot == newL2Root);
+    assert(out[0].VaultState.exitRoot == newExitRoot);
+    assert(out[0].VaultState.reserved == 0);
+    assert(out[0].VaultState.claimedMask == 0);
+    assert(out[0].VaultState.claimedPad == 0);
+  }
+  rule EscapeModeMonotonic on RollupVault.enterEscapeByCensorship {
+    inputs: [0: RollupVault.enterEscapeByCensorship, 1: any, 2?: any];
+    outputs: [0: RollupVault, 1..*: noToken(vault, verifier)];
+    assert(out[0].value >= in[0].value);
+    assert(out[0].VaultState.version == 1);
+    assert(out[0].VaultState.mode == 1);
+    assert(out[0].VaultState.batchId == in[0].VaultState.batchId);
+    assert(out[0].VaultState.l2StateRoot == in[0].VaultState.l2StateRoot);
+    assert(out[0].VaultState.exitRoot == in[0].VaultState.exitRoot);
+    assert(out[0].VaultState.reserved == in[0].VaultState.reserved);
+    assert(out[0].VaultState.claimedMask == in[0].VaultState.claimedMask);
+    assert(out[0].VaultState.claimedPad == in[0].VaultState.claimedPad);
+  }
+  rule EscapeInactivitySafe on RollupVault.enterEscapeByInactivity {
+    inputs: [0: RollupVault.enterEscapeByInactivity, 1: any];
+    outputs: [0: RollupVault, 1?: noToken(vault, verifier), 2..*: nothing];
+    assert(out[0].value >= in[0].value);
+    assert(out[0].VaultState.version == 1);
+    assert(out[0].VaultState.mode == 1);
+    assert(out[0].VaultState.batchId == in[0].VaultState.batchId);
+    assert(out[0].VaultState.l2StateRoot == in[0].VaultState.l2StateRoot);
+    assert(out[0].VaultState.exitRoot == in[0].VaultState.exitRoot);
+    assert(out[0].VaultState.reserved == in[0].VaultState.reserved);
+    assert(out[0].VaultState.claimedMask == in[0].VaultState.claimedMask);
+    assert(out[0].VaultState.claimedPad == in[0].VaultState.claimedPad);
+  }
+  rule EscapeWithdrawConservation on RollupVault.escapeWithdraw {
+    inputs: [0: RollupVault.escapeWithdraw, 1: any];
+    outputs: [0: RollupVault, 1: noToken(vault, verifier), 2?: noToken(vault, verifier), 3..*: nothing];
+    assert(out[0].value >= 2000);
+    assert(out[0].VaultState.version == 1);
+    assert(out[0].VaultState.mode == 1);
+    assert(out[0].VaultState.batchId == in[0].VaultState.batchId);
+    assert(out[0].VaultState.l2StateRoot == in[0].VaultState.l2StateRoot);
+    assert(out[0].VaultState.exitRoot == in[0].VaultState.exitRoot);
+    assert(out[0].VaultState.reserved == in[0].VaultState.reserved);
+    assert(out[0].VaultState.claimedMask >= in[0].VaultState.claimedMask + 1);
+    assert(out[0].VaultState.claimedPad == in[0].VaultState.claimedPad);
+    assert(out[0].value + out[1].value >= in[0].value);
+  }
+
+  // --- Companion & Queue rules (all 7 functions covered -> 0 withoutRule / unguardedMoney / secondRuns) ---
+  rule TicketConsume on ProofTicketGate.consume {
+    inputs: [0: RollupVault.settleBatch, 1: ProofTicketGate.consume, 2..*: any];
+    outputs: [0: RollupVault, 1..*: noToken(vault, verifier)];
+  }
+  rule TicketBurnStale on ProofTicketGate.burnStale {
+    inputs: [0: ProofTicketGate.burnStale, 1?: any];
+    outputs: [0: noToken(vault, verifier), 1..*: nothing];
+  }
+  rule DepositSweep on DepositInbox.sweep {
+    inputs: [0: RollupVault.settleBatch, 1: ProofTicketGate.consume, 2..*: any];
+    outputs: [0: RollupVault, 1..*: noToken(vault, verifier)];
+    repeats: DepositInbox.sweep;
+  }
+  rule DepositRefund on DepositInbox.refund {
+    inputs: [0: DepositInbox.refund, 1..*: any];
+  }
+  rule ForcedExitInclude on ForcedExitQueue.include {
+    inputs: [0: RollupVault.settleBatch, 1: ProofTicketGate.consume, 2..*: any];
+    outputs: [0: RollupVault, 1..*: noToken(vault, verifier)];
+    repeats: ForcedExitQueue.include;
+  }
+  rule ForcedExitTrigger on ForcedExitQueue.triggerEscape {
+    inputs: [0: RollupVault, 1: ForcedExitQueue.triggerEscape, 2?: any];
+    outputs: [0: RollupVault, 1..*: noToken(vault, verifier)];
+  }
+  rule ForcedExitCancel on ForcedExitQueue.cancel {
+    inputs: [0: ForcedExitQueue.cancel, 1..*: any];
+  }
+}

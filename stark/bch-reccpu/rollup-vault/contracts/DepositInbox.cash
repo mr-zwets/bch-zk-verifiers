@@ -1,0 +1,49 @@
+pragma cashscript ^0.14.0;
+
+struct VaultState {
+    uint8 version;
+    uint8 mode;
+    uint32 batchId;
+    bytes32 l2StateRoot;
+    bytes32 exitRoot;
+    bytes2 reserved;
+    uint8 claimedMask;
+    bytes31 claimedPad;
+}
+
+// Per-deposit escrow covenant.
+// Compiled P2SH32 redeemScript (cashc reverse constructor order):
+//   0x14 || refundPkh(20) || 0x04 || l2AcctId(4) || depositSuffix
+// where depositSuffix = 0x20 || verifierCat(32) || 0x20 || vaultCat(32) || baseBody.
+contract DepositInbox(
+    bytes32 vaultCat,
+    bytes32 verifierCat,
+    bytes4 unused l2AcctId,
+    bytes20 refundPkh
+) {
+    // Swept atomically into RollupVault.settleBatch at IN 2..5.
+    function sweep() {
+        require(this.activeInputIndex >= 2);
+        require(tx.inputs[0].tokenCategory == vaultCat + 0x01);
+        require(tx.inputs[1].tokenCategory == verifierCat);
+        require(tx.inputs[1].nftCommitment.length == 32);
+
+        VaultState oldState = VaultState.unsafe(tx.inputs[0].nftCommitment);
+        VaultState newState = VaultState.unsafe(tx.outputs[0].nftCommitment);
+        require(oldState.version == 1);
+        require(oldState.mode == 0);
+        require(newState.version == 1);
+        require(newState.mode == 0);
+        require(newState.batchId == oldState.batchId + 1);
+    }
+
+    // Permissionless depositor refund after T_DEPOSIT_REFUND = 144 blocks (~24h).
+    // Locked to activeInputIndex == 0 to block co-spending with RollupVault.
+    function refund(pubkey pk, sig s) {
+        require(this.activeInputIndex == 0);
+        require(this.age >= 144);
+        require(tx.outputs[0].value >= 546);
+        require(hash160(pk) == refundPkh);
+        require(checkSig(s, pk));
+    }
+}

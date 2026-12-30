@@ -1,0 +1,464 @@
+pragma cashscript ^0.14.0;
+
+struct VaultState {
+    uint8 version;
+    uint8 mode;
+    uint32 batchId;
+    bytes32 l2StateRoot;
+    bytes32 exitRoot;
+    bytes2 reserved;
+    uint8 claimedMask;
+    bytes31 claimedPad;
+}
+
+struct AccountLeaf {
+    uint32 acctId;
+    bytes4 exitEpoch;
+    bytes20 l1ExitPkh;
+    uint64 balance;
+}
+
+// Branch-free P2PKH validator (1 symbolic path instead of 4).
+function requireP2PKH(bytes lock) {
+    require(lock.length == 25);
+    require(lock.split(3)[0] == 0x76a914);
+    require(lock.split(23)[1] == 0x88ac);
+}
+
+// Depth-2 paired-leaf SHA-256 Merkle root over 8 accounts (3 OP_SHA256 calls, zero user direction bits).
+function verifyExitMerkle(AccountLeaf acct, AccountLeaf peerAcct, bytes32 s0, bytes32 s1) returns (bytes32) {
+    bytes32 h0 = 0x0000000000000000000000000000000000000000000000000000000000000000;
+    if (acct.acctId % 2 == 0) {
+        h0 = sha256(0x00 + acct + peerAcct);
+    } else {
+        h0 = sha256(0x00 + peerAcct + acct);
+    }
+    bytes32 h1 = 0x0000000000000000000000000000000000000000000000000000000000000000;
+    if ((acct.acctId / 2) % 2 == 0) {
+        h1 = sha256(0x01 + h0 + s0);
+    } else {
+        h1 = sha256(0x01 + s0 + h0);
+    }
+    bytes32 root = 0x0000000000000000000000000000000000000000000000000000000000000000;
+    if ((acct.acctId / 4) % 2 == 0) {
+        root = sha256(0x01 + h1 + s1);
+    } else {
+        root = sha256(0x01 + s1 + h1);
+    }
+    return root;
+}
+
+// Prover-agnostic BCH-2026 CashTokens Rollup Vault & Bridge Covenant (Stage 4 v3.1).
+// Every function enforces <= 9 inputs and <= 9 outputs (100% inside cashcheck's 10 x 13 bound).
+// Nested guarded slots keep settleBatch strictly concrete-indexed (~600 paths << 4,096 cashcheck budget).
+contract RollupVault(
+    bytes32 vaultCat,
+    bytes32 verifierCat,
+    bytes32 ticketGateHash,
+    bytes depositSuffix,
+    bytes fexSuffix
+) {
+    // Settle a proven L2 batch by consuming a 32-byte ProofTicket NFT at IN 1.
+    // Guarded compile-time constant slots: MAX_DEP = 4, MAX_FORC = 2, MAX_WDR = 6.
+    function settleBatch(
+        bytes32 newL2Root,
+        bytes32 newExitRoot,
+        bytes daBlob,
+        int nDep,
+        int nForc,
+        int nWdr,
+        bytes depMeta,
+        bytes fexMeta
+    ) {
+        require(this.activeInputIndex == 0);
+        require(tx.inputs[0].tokenCategory == vaultCat + 0x01);
+        require(tx.inputs[0].tokenAmount == 0);
+        require(tx.outputs[0].lockingBytecode == tx.inputs[0].lockingBytecode);
+        require(tx.outputs[0].tokenCategory == tx.inputs[0].tokenCategory);
+        require(tx.outputs[0].tokenAmount == 0);
+        require(tx.outputs[0].value >= 2000);
+
+        VaultState oldState = VaultState.unsafe(tx.inputs[0].nftCommitment);
+        bytes31 zero31 = 0x00000000000000000000000000000000000000000000000000000000000000;
+        require(oldState.version == 1);
+        require(oldState.mode == 0);
+        require(oldState.reserved == 0x0000);
+        require(oldState.claimedMask == 0);
+        require(oldState.claimedPad == zero31);
+        require(oldState.batchId < 2147483647);
+
+        require(daBlob.length <= 1024);
+        require(nDep >= 0 && nDep <= 4);
+        require(nForc >= 0 && nForc <= 2);
+        require(nWdr >= 0 && nWdr <= 6);
+        require(depMeta.length == 24 * nDep);
+        require(fexMeta.length == 28 * nForc);
+
+        // Strict ProofTicket input binding at IN 1.
+        require(tx.inputs[1].lockingBytecode == new LockingBytecodeP2SH32(ticketGateHash));
+        require(tx.inputs[1].tokenCategory == verifierCat);
+        require(tx.inputs[1].tokenAmount == 0);
+
+        // Nested DepositInbox slots (IN 2..5 -> 5 paths, leaving concrete fStart in {2..6}).
+        int depSum = 0;
+        bytes depItems = 0x;
+        bytes remDep = depMeta;
+        int fStart = 2;
+        if (nDep > 0) {
+            bytes dEntry0, remDep = remDep.split(24);
+            bytes dAcct0, bytes dPkh0 = dEntry0.split(4);
+            int dId0 = int(dAcct0 + 0x00);
+            require(dId0 >= 1 && dId0 < 8);
+            require(tx.inputs[2].tokenCategory == 0x);
+            int dVal0 = tx.inputs[2].value;
+            require(dVal0 >= 10000);
+            require(tx.inputs[2].lockingBytecode == new LockingBytecodeP2SH32(hash256(0x14 + dPkh0 + 0x04 + dAcct0 + depositSuffix)));
+            depSum = depSum + dVal0;
+            depItems = depItems + dAcct0 + dPkh0 + toPaddedBytes(dVal0, 8);
+            if (nDep > 1) {
+                bytes dEntry1, remDep = remDep.split(24);
+                bytes dAcct1, bytes dPkh1 = dEntry1.split(4);
+                int dId1 = int(dAcct1 + 0x00);
+                require(dId1 >= 1 && dId1 < 8);
+                require(tx.inputs[3].tokenCategory == 0x);
+                int dVal1 = tx.inputs[3].value;
+                require(dVal1 >= 10000);
+                require(tx.inputs[3].lockingBytecode == new LockingBytecodeP2SH32(hash256(0x14 + dPkh1 + 0x04 + dAcct1 + depositSuffix)));
+                depSum = depSum + dVal1;
+                depItems = depItems + dAcct1 + dPkh1 + toPaddedBytes(dVal1, 8);
+                if (nDep > 2) {
+                    bytes dEntry2, remDep = remDep.split(24);
+                    bytes dAcct2, bytes dPkh2 = dEntry2.split(4);
+                    int dId2 = int(dAcct2 + 0x00);
+                    require(dId2 >= 1 && dId2 < 8);
+                    require(tx.inputs[4].tokenCategory == 0x);
+                    int dVal2 = tx.inputs[4].value;
+                    require(dVal2 >= 10000);
+                    require(tx.inputs[4].lockingBytecode == new LockingBytecodeP2SH32(hash256(0x14 + dPkh2 + 0x04 + dAcct2 + depositSuffix)));
+                    depSum = depSum + dVal2;
+                    depItems = depItems + dAcct2 + dPkh2 + toPaddedBytes(dVal2, 8);
+                    if (nDep > 3) {
+                        bytes dEntry3, remDep = remDep.split(24);
+                        bytes dAcct3, bytes dPkh3 = dEntry3.split(4);
+                        int dId3 = int(dAcct3 + 0x00);
+                        require(dId3 >= 1 && dId3 < 8);
+                        require(tx.inputs[5].tokenCategory == 0x);
+                        int dVal3 = tx.inputs[5].value;
+                        require(dVal3 >= 10000);
+                        require(tx.inputs[5].lockingBytecode == new LockingBytecodeP2SH32(hash256(0x14 + dPkh3 + 0x04 + dAcct3 + depositSuffix)));
+                        depSum = depSum + dVal3;
+                        depItems = depItems + dAcct3 + dPkh3 + toPaddedBytes(dVal3, 8);
+                        fStart = 6;
+                    } else {
+                        fStart = 5;
+                    }
+                } else {
+                    fStart = 4;
+                }
+            } else {
+                fStart = 3;
+            }
+        }
+        require(remDep.length == 0);
+
+        // Nested ForcedExitQueue slots (IN[fStart..fStart+1] -> 3 paths, leaving concrete baseIn in {2..8}).
+        int fexSum = 0;
+        bytes fexItems = 0x;
+        bytes remFex = fexMeta;
+        int baseIn = fStart;
+        if (nForc > 0) {
+            bytes fEntry0, remFex = remFex.split(28);
+            bytes fAcct0, bytes fRest0 = fEntry0.split(4);
+            bytes fPkh0, bytes fNonce0 = fRest0.split(20);
+            require(tx.inputs[fStart].tokenCategory == 0x);
+            int fVal0 = tx.inputs[fStart].value;
+            require(fVal0 >= 200000);
+            require(tx.inputs[fStart].lockingBytecode == new LockingBytecodeP2SH32(hash256(0x04 + fNonce0 + 0x14 + fPkh0 + 0x04 + fAcct0 + fexSuffix)));
+            fexSum = fexSum + fVal0;
+            fexItems = fexItems + fAcct0 + fPkh0 + fNonce0 + toPaddedBytes(fVal0, 8);
+            if (nForc > 1) {
+                bytes fEntry1, remFex = remFex.split(28);
+                bytes fAcct1, bytes fRest1 = fEntry1.split(4);
+                bytes fPkh1, bytes fNonce1 = fRest1.split(20);
+                int fIdx1 = fStart + 1;
+                require(tx.inputs[fIdx1].tokenCategory == 0x);
+                int fVal1 = tx.inputs[fIdx1].value;
+                require(fVal1 >= 200000);
+                require(tx.inputs[fIdx1].lockingBytecode == new LockingBytecodeP2SH32(hash256(0x04 + fNonce1 + 0x14 + fPkh1 + 0x04 + fAcct1 + fexSuffix)));
+                fexSum = fexSum + fVal1;
+                fexItems = fexItems + fAcct1 + fPkh1 + fNonce1 + toPaddedBytes(fVal1, 8);
+                baseIn = fStart + 2;
+            } else {
+                baseIn = fStart + 1;
+            }
+        }
+        require(remFex.length == 0);
+
+        // Strict input count & optional single P2PKH tokenless fee input at concrete IN[baseIn].
+        if (tx.inputs.length == baseIn + 1) {
+            require(tx.inputs[baseIn].tokenCategory == 0x);
+            requireP2PKH(tx.inputs[baseIn].lockingBytecode);
+        } else {
+            require(tx.inputs.length == baseIn);
+        }
+
+        // Nested Withdrawal slots (OUT 1..6 -> 7 paths, leaving concrete trailStart in {1..7}).
+        int wdrSum = 0;
+        bytes wdrItems = 0x;
+        int trailStart = 1;
+        if (nWdr > 0) {
+            require(tx.outputs[1].tokenCategory == 0x);
+            bytes wLock0 = tx.outputs[1].lockingBytecode;
+            requireP2PKH(wLock0);
+            int wVal0 = tx.outputs[1].value;
+            require(wVal0 >= 1000);
+            wdrSum = wdrSum + wVal0;
+            wdrItems = wdrItems + wLock0 + toPaddedBytes(wVal0, 8);
+            if (nWdr > 1) {
+                require(tx.outputs[2].tokenCategory == 0x);
+                bytes wLock1 = tx.outputs[2].lockingBytecode;
+                requireP2PKH(wLock1);
+                int wVal1 = tx.outputs[2].value;
+                require(wVal1 >= 1000);
+                wdrSum = wdrSum + wVal1;
+                wdrItems = wdrItems + wLock1 + toPaddedBytes(wVal1, 8);
+                if (nWdr > 2) {
+                    require(tx.outputs[3].tokenCategory == 0x);
+                    bytes wLock2 = tx.outputs[3].lockingBytecode;
+                    requireP2PKH(wLock2);
+                    int wVal2 = tx.outputs[3].value;
+                    require(wVal2 >= 1000);
+                    wdrSum = wdrSum + wVal2;
+                    wdrItems = wdrItems + wLock2 + toPaddedBytes(wVal2, 8);
+                    if (nWdr > 3) {
+                        require(tx.outputs[4].tokenCategory == 0x);
+                        bytes wLock3 = tx.outputs[4].lockingBytecode;
+                        requireP2PKH(wLock3);
+                        int wVal3 = tx.outputs[4].value;
+                        require(wVal3 >= 1000);
+                        wdrSum = wdrSum + wVal3;
+                        wdrItems = wdrItems + wLock3 + toPaddedBytes(wVal3, 8);
+                        if (nWdr > 4) {
+                            require(tx.outputs[5].tokenCategory == 0x);
+                            bytes wLock4 = tx.outputs[5].lockingBytecode;
+                            requireP2PKH(wLock4);
+                            int wVal4 = tx.outputs[5].value;
+                            require(wVal4 >= 1000);
+                            wdrSum = wdrSum + wVal4;
+                            wdrItems = wdrItems + wLock4 + toPaddedBytes(wVal4, 8);
+                            if (nWdr > 5) {
+                                require(tx.outputs[6].tokenCategory == 0x);
+                                bytes wLock5 = tx.outputs[6].lockingBytecode;
+                                requireP2PKH(wLock5);
+                                int wVal5 = tx.outputs[6].value;
+                                require(wVal5 >= 1000);
+                                wdrSum = wdrSum + wVal5;
+                                wdrItems = wdrItems + wLock5 + toPaddedBytes(wVal5, 8);
+                                trailStart = 7;
+                            } else {
+                                trailStart = 6;
+                            }
+                        } else {
+                            trailStart = 5;
+                        }
+                    } else {
+                        trailStart = 4;
+                    }
+                } else {
+                    trailStart = 3;
+                }
+            } else {
+                trailStart = 2;
+            }
+        }
+
+        // Optional trailing outputs at concrete OUT[trailStart] and OUT[trailStart+1] (<= 9 total).
+        bytes4 oldBatchIdB = toPaddedBytes(oldState.batchId, 4);
+        bytes32 daHash = sha256(daBlob);
+        bytes beaconLock = 0x6a2c424348524c503101 + oldBatchIdB + daHash;
+        require(tx.outputs.length <= 9);
+        if (tx.outputs.length == trailStart + 1) {
+            require(tx.outputs[trailStart].tokenCategory == 0x);
+            if (tx.outputs[trailStart].lockingBytecode == beaconLock) {
+                require(tx.outputs[trailStart].value == 0);
+            } else {
+                requireP2PKH(tx.outputs[trailStart].lockingBytecode);
+            }
+        } else if (tx.outputs.length == trailStart + 2) {
+            require(tx.outputs[trailStart].tokenCategory == 0x);
+            require(tx.outputs[trailStart].lockingBytecode == beaconLock);
+            require(tx.outputs[trailStart].value == 0);
+            int chgIdx = trailStart + 1;
+            require(tx.outputs[chgIdx].tokenCategory == 0x);
+            requireP2PKH(tx.outputs[chgIdx].lockingBytecode);
+        } else {
+            require(tx.outputs.length == trailStart);
+        }
+
+        // Single-pass concatenated ProofTicket digest verification.
+        bytes32 expectedDigest = sha256(
+            0x6263682d726f6c6c75702d7632
+            + vaultCat
+            + oldBatchIdB
+            + oldState.l2StateRoot
+            + newL2Root
+            + newExitRoot
+            + daHash
+            + toPaddedBytes(nDep, 1) + depItems
+            + toPaddedBytes(nForc, 1) + fexItems
+            + toPaddedBytes(nWdr, 1) + wdrItems
+        );
+        require(tx.inputs[1].nftCommitment == expectedDigest);
+
+        // Satoshi conservation (deposits + forced-exit bonds swept in, withdrawals paid out).
+        require(tx.outputs[0].value >= tx.inputs[0].value + depSum + fexSum - wdrSum);
+
+        // Next VaultState transition.
+        VaultState nextState = VaultState({
+            version: 1,
+            mode: 0,
+            batchId: oldState.batchId + 1,
+            l2StateRoot: newL2Root,
+            exitRoot: newExitRoot,
+            reserved: 0x0000,
+            claimedMask: 0,
+            claimedPad: zero31
+        });
+        require(tx.outputs[0].nftCommitment == nextState);
+    }
+
+    // Monotonic ACTIVE -> ESCAPE transition proving an aged (>= 144 blocks) censored ForcedExitQueue UTXO
+    // belonging to a real active L2 account in oldState.exitRoot.
+    function enterEscapeByCensorship(AccountLeaf acct, AccountLeaf peerAcct, bytes32 s0, bytes32 s1) {
+        require(this.activeInputIndex == 0);
+        require(tx.inputs[0].tokenCategory == vaultCat + 0x01);
+        require(tx.inputs[0].tokenAmount == 0);
+        require(tx.outputs[0].lockingBytecode == tx.inputs[0].lockingBytecode);
+        require(tx.outputs[0].tokenCategory == tx.inputs[0].tokenCategory);
+        require(tx.outputs[0].tokenAmount == 0);
+        require(tx.outputs[0].value >= 2000);
+        require(tx.outputs[0].value >= tx.inputs[0].value);
+
+        VaultState oldState = VaultState.unsafe(tx.inputs[0].nftCommitment);
+        require(oldState.version == 1);
+        require(oldState.mode == 0);
+        require(acct.acctId >= 1 && acct.acctId < 8);
+        require(acct.balance >= 1000);
+
+        // Consensus BIP68 relative age >= 144 blocks on IN 1 (blocks 0-block ForcedExitQueue.cancel spoofing).
+        require(tx.version >= 2);
+        require(tx.inputs[1].sequenceNumber >= 144);
+        require(tx.inputs[1].sequenceNumber <= 65535);
+        require(tx.inputs[1].tokenCategory == 0x);
+        require(tx.inputs[1].value >= 200000);
+
+        bytes4 acctIdB = toPaddedBytes(acct.acctId, 4);
+        require(tx.inputs[1].lockingBytecode == new LockingBytecodeP2SH32(hash256(0x04 + acct.exitEpoch + 0x14 + acct.l1ExitPkh + 0x04 + acctIdB + fexSuffix)));
+
+        // Optional IN 2 P2PKH fee input (prevents fee-spike censorship bricking).
+        if (tx.inputs.length == 3) {
+            require(tx.inputs[2].tokenCategory == 0x);
+            requireP2PKH(tx.inputs[2].lockingBytecode);
+        } else {
+            require(tx.inputs.length == 2);
+        }
+
+        // 3-OP_SHA256 Merkle proof against oldState.exitRoot.
+        require(verifyExitMerkle(acct, peerAcct, s0, s1) == oldState.exitRoot);
+
+        // Outputs (<= 3): OUT 0 vault in ESCAPE, optional OUT 1 bond refund to P2PKH(acct.l1ExitPkh), optional OUT 2 change.
+        if (tx.outputs.length == 2) {
+            require(tx.outputs[1].tokenCategory == 0x);
+            require(tx.outputs[1].lockingBytecode == new LockingBytecodeP2PKH(acct.l1ExitPkh));
+        } else if (tx.outputs.length == 3) {
+            require(tx.outputs[1].tokenCategory == 0x);
+            require(tx.outputs[1].lockingBytecode == new LockingBytecodeP2PKH(acct.l1ExitPkh));
+            require(tx.outputs[2].tokenCategory == 0x);
+            requireP2PKH(tx.outputs[2].lockingBytecode);
+        } else {
+            require(tx.outputs.length == 1);
+        }
+
+        require(tx.outputs[0].nftCommitment == oldState.with({ mode: 1 }));
+    }
+
+    // Monotonic ACTIVE -> ESCAPE transition if the sequencer is silent for T_INACTIVITY_ESCAPE = 4,320 blocks (~30d).
+    function enterEscapeByInactivity() {
+        require(this.activeInputIndex == 0);
+        require(tx.inputs[0].tokenCategory == vaultCat + 0x01);
+        require(tx.inputs[0].tokenAmount == 0);
+        require(tx.outputs[0].lockingBytecode == tx.inputs[0].lockingBytecode);
+        require(tx.outputs[0].tokenCategory == tx.inputs[0].tokenCategory);
+        require(tx.outputs[0].tokenAmount == 0);
+        require(tx.outputs[0].value >= 2000);
+        require(tx.outputs[0].value >= tx.inputs[0].value);
+
+        require(tx.version >= 2);
+        require(this.age >= 4320);
+
+        VaultState oldState = VaultState.unsafe(tx.inputs[0].nftCommitment);
+        require(oldState.version == 1);
+        require(oldState.mode == 0);
+
+        require(tx.inputs.length == 2);
+        require(tx.inputs[1].tokenCategory == 0x);
+        requireP2PKH(tx.inputs[1].lockingBytecode);
+
+        if (tx.outputs.length == 2) {
+            require(tx.outputs[1].tokenCategory == 0x);
+            requireP2PKH(tx.outputs[1].lockingBytecode);
+        } else {
+            require(tx.outputs.length == 1);
+        }
+
+        require(tx.outputs[0].nftCommitment == oldState.with({ mode: 1 }));
+    }
+
+    // Permissionless L1 Merkle payout in ESCAPE mode (Accounts 0..7, including sequencer Account 0).
+    // Uses pure QF_LIA branch-selected bitmask so Z3 proves anti-double-claim monotonicity.
+    function escapeWithdraw(AccountLeaf acct, AccountLeaf peerAcct, bytes32 s0, bytes32 s1) {
+        require(this.activeInputIndex == 0);
+        require(tx.inputs[0].tokenCategory == vaultCat + 0x01);
+        require(tx.inputs[0].tokenAmount == 0);
+        require(tx.outputs[0].lockingBytecode == tx.inputs[0].lockingBytecode);
+        require(tx.outputs[0].tokenCategory == tx.inputs[0].tokenCategory);
+        require(tx.outputs[0].tokenAmount == 0);
+        require(tx.outputs[0].value >= 2000);
+
+        VaultState oldState = VaultState.unsafe(tx.inputs[0].nftCommitment);
+        require(oldState.version == 1);
+        require(oldState.mode == 1);
+        require(acct.acctId >= 0 && acct.acctId < 8);
+        int bal = acct.balance;
+        require(bal > 0);
+
+        require(tx.inputs.length == 2);
+        require(tx.inputs[1].tokenCategory == 0x);
+        requireP2PKH(tx.inputs[1].lockingBytecode);
+
+        require(verifyExitMerkle(acct, peerAcct, s0, s1) == oldState.exitRoot);
+
+        // Pure QF_LIA 8-bit claim mask update (bit in {1, 2, 4, 8, 16, 32, 64, 128}).
+        int bit = 1;
+        if (acct.acctId % 2 == 1) { bit = bit * 2; }
+        if ((acct.acctId / 2) % 2 == 1) { bit = bit * 4; }
+        if ((acct.acctId / 4) % 2 == 1) { bit = bit * 16; }
+        require((oldState.claimedMask / bit) % 2 == 0);
+        int nextMask = oldState.claimedMask + bit;
+
+        require(tx.outputs[1].tokenCategory == 0x);
+        require(tx.outputs[1].lockingBytecode == new LockingBytecodeP2PKH(acct.l1ExitPkh));
+        require(tx.outputs[1].value >= bal);
+        require(tx.outputs[0].value >= tx.inputs[0].value - bal);
+        require(tx.outputs[0].value + tx.outputs[1].value >= tx.inputs[0].value);
+
+        if (tx.outputs.length == 3) {
+            require(tx.outputs[2].tokenCategory == 0x);
+            requireP2PKH(tx.outputs[2].lockingBytecode);
+        } else {
+            require(tx.outputs.length == 2);
+        }
+
+        require(tx.outputs[0].nftCommitment == oldState.with({ claimedMask: nextMask }));
+    }
+}
