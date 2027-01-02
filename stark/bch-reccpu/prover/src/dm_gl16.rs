@@ -1478,7 +1478,15 @@ impl Gl16Transcript {
         }
     }
 
+    /// Absorb field elements into the additive duplex sponge.
+    ///
+    /// Note: callers MUST use fixed-length schedules or explicit length/domain framing
+    /// (`CVE-2026-32129`), because the sponge does not append an internal `10*` pad.
+    /// Empty slices are a strict no-op so they cannot reset `Squeeze(q)` back to `Squeeze(0)`.
     pub fn absorb(&mut self, elems: &[F]) {
+        if elems.is_empty() {
+            return;
+        }
         let mut pos = match self.mode {
             SpongeMode::Absorb(p) => p,
             SpongeMode::Squeeze(_) => 0,
@@ -1962,5 +1970,23 @@ mod tests {
             bad[2][1][0] = bad[2][1][0].add(F::ONE);
             assert!(!Merkle3Tree::verify_path(t_compact.root(), idx, leaves_small[idx], &bad));
         }
+    }
+
+    #[test]
+    fn test_gl16_transcript_empty_absorb_is_noop() {
+        let mut t1 = Gl16Transcript::init();
+        t1.absorb(&[F(42), F(99)]);
+        let a1 = t1.squeeze_f();
+        t1.absorb(&[]);
+        let a2 = t1.squeeze_f();
+
+        let mut t2 = Gl16Transcript::init();
+        t2.absorb(&[F(42), F(99)]);
+        let b1 = t2.squeeze_f();
+        let b2 = t2.squeeze_f();
+
+        assert_eq!(a1, b1);
+        assert_eq!(a2, b2);
+        assert_ne!(a1, a2);
     }
 }

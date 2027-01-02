@@ -26,3 +26,6 @@ pub mod ivc_plonk;
 pub mod ivc_plonk_ver;
 pub mod ivc_stmt;
 pub mod ivc_tree;
+
+#[cfg(test)]
+mod lacuna_fuzz;
